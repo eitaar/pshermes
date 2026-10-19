@@ -84,9 +84,13 @@ The condition in which pshermes cannot establish whether a child task completed,
 
 A configurable rule that decides whether a tool invocation is permitted, denied, or needs user approval based on its risk and scope.
 
-### Runtime Credential Store
+### Canonical Environment Configuration
 
-A runner-owned store of its own secret keys and authentication credentials. Possession of a credential does not grant another runner access to it.
+The authoritative source for secrets and environment configuration used to provision local agent runners.
+
+### Managed Runner Environment
+
+A runner's locally materialized environment configuration derived from the canonical source rather than an independent authority for secret values.
 
 ### Runtime Tool Settings
 
@@ -144,7 +148,27 @@ A durable destination for child-task progress and outcomes awaiting consumption 
 
 An approval bounded by tool, action scope, and validity constraints rather than unrestricted or permanent execution permission.
 
+### Prewarm Predictor
+
+A Control Plane classifier that estimates whether a currently inactive runner will be needed soon, before there is an actual execution request.
+
+### Predictor Signal
+
+Information used for speculative startup or shutdown decisions, such as conversation intent, model–harness eligibility, idle duration, or machine resource pressure.
+
+### Model–Harness Lookup Table
+
+A configured mapping that associates model identifiers or task roles with preferred eligible harness runners.
+
+### Prewarm Lease
+
+A temporary period during which a speculative runner is considered useful to keep ready, without creating a user task or granting execution permissions.
+
+### Runtime Event Checkpoint
+
+A point at which an event-derived session view can be reconciled with the owning runtime's authoritative history.
+
 ## Not yet defined
 
-The ownership and discovery of Model–Harness mappings; prediction and prewarm budgets; native session re-identification; event ordering and repair; snapshot retention limits; cancellation acknowledgments; task-result delivery races; scoped grant invalidation; runtime-owned credential access by shared-tool brokers remain open design questions.
+Classifier contract and model cost budget, model–harness mapping precedence and change handling, precise lease/TTL combination rules, per-runner secret-copy lifecycle and rotation, session event ordering and intermediate-event loss, child-task cancellation and acknowledgment, task-result delivery races, and scoped grant invalidation remain design questions.
 
