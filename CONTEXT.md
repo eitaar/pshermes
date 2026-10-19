@@ -388,7 +388,23 @@ The set of native tools and plugin capabilities verified at a runner's startup a
 
 The working directory assigned to a delegated child execution and used to evaluate ordinary workspace-local tool activity for that child, independent of the parent's working directory.
 
+### Cross-workspace Delegation Approval
+
+A user authorization required when a parent session assigns a child task to a workspace outside the parent's already authorized workspace scope.
+
+### Protected Workspace Resource
+
+A configured sensitive file or resource that requires explicit human approval even when it is inside the runner's otherwise auto-approved working directory.
+
+### Quarantined In-flight Task
+
+An execution already active when its runner enters MCP restart quarantine, which is permitted to continue under applicable approval policies but cannot initiate new independent work for that runner.
+
+### Approval Audit Gap Marker
+
+A durable notice, written after audit storage recovers, identifying an interval in which approval decisions may have occurred without corresponding durable audit entries.
+
 ## Not yet defined
 
-Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace-boundary verification, separately protected paths (Q87), and explicit child workspace authorization (Q86); in-flight actions and restart behavior during MCP quarantine (Q88); degraded audit notification, replay gaps and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and cross-workspace approval prompt scope, protected resource matching and secret read redaction; handling new calls to a removed MCP during a quarantined task (Q90); durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 
