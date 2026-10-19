@@ -154,7 +154,7 @@ A Control Plane classifier that estimates whether a runner that is not yet ready
 
 ### Predictor Signal
 
-Information used for speculative startup or shutdown decisions, such as conversation intent, model–harness eligibility, idle duration, or machine resource pressure.
+Information used by the Control Plane's optional prediction model to decide whether to prepare a not-yet-ready runner for possible future work.
 
 ### Model–Harness Lookup Table
 
@@ -168,7 +168,31 @@ A bounded idle period during which a speculative runner is kept ready without cr
 
 A point at which an event-derived session view can be reconciled with the owning runtime's authoritative history.
 
+### Optional Prewarming
+
+A configurable optimization that starts an eligible runner before the first actual work request, using a prediction model. Disabling it leaves normal runner execution available.
+
+### Cold Start
+
+Starting a runner only when work actually needs it, without assuming that the runner has been prewarmed.
+
+### Warm Pool
+
+A set of idle prepared runner processes eligible for later assignment to work. A process assigned to active work is not concurrently assigned to another independent task under the exclusive-use policy.
+
+### Runner Lease
+
+An exclusive claim on a prepared runner process for an active execution, released only when the execution has stopped and the process can safely be reused.
+
+### Parent Release Signal
+
+An instruction from the originating agent runtime that an unused speculative child runner is no longer needed. It is not permission to terminate an active child task.
+
+### Per-Runner Prewarm Limit
+
+A configured bound on how many speculative idle instances of a specific agent runtime pshermes may keep ready.
+
 ## Not yet defined
 
-Classifier contract, cost/rate budgets, prediction scheduling for already-warm runners versus eviction, prediction failure handling, process allocation and sharing, model–harness mapping precedence and change handling, concrete TTL values, secret-copy lifecycle and rotation, session event ordering and intermediate-event loss, child-task cancellation and acknowledgment, task-result delivery races, and scoped grant invalidation remain design questions.
+Prewarm default setting and predictor availability checks; the parent-to-Control-Plane release signaling contract; treatment of a missing or closed parent and TTL precedence; process reset and session isolation before reuse; per-runner pool sizing and concurrent capacity; model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
 

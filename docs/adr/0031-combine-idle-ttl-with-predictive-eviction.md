@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0039
 ---
 
 # Apply a maximum idle TTL with prediction-informed early eviction
