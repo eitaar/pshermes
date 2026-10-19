@@ -9,3 +9,5 @@ Acknowledged Child Task Inbox results retain their full content for a configurab
 A result is eligible for this cleanup only after the originating parent runtime explicitly acknowledges that exact task result (ADR-0118). Unacknowledged entries must not be marked handled or silently evicted simply to satisfy the acknowledged-result quota; when unacknowledged content dominates available storage, pshermes must surface that constraint rather than pretend all results remain durably stored. Native conversation history retains its independent authority (ADR-0001), and Inbox retention never edits a native transcript.
 
 Precise time and byte defaults, whether quota applies to metadata/attachments, backpressure or alerts upon exhaustion, sensitive-result removal, and cleanup under concurrent ACK are still open.
+
+ADR-0128's projection cache is distinct from the Task Inbox: evicting timeline entries does not delete unacknowledged task results.

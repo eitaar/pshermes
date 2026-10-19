@@ -568,6 +568,22 @@ Placement of a delayed native or Control Plane event at its selected occurrence-
 
 The initial configurable common post-parent-closure hard cap of thirty minutes, further restricted by each inherited grant's earlier original expiry.
 
+### Bounded Durable Event Projection
+
+A capacity- and age-limited local cache of normalized runner and Control Plane events shown in the unified timeline, without ownership of canonical conversations.
+
+### Active-child Deletion Barrier
+
+A rule preventing permanent parent-session deletion while a child remains active or cannot be confirmed stopped, separate from simply closing the parent conversation.
+
+### Verified Native Input Correlation
+
+Evidence from a native message or turn identity sufficient to recover a deferred input's delivery status without retransmission.
+
+### External Credential Revocation Response
+
+Containment of affected local native runners while a user invalidates a compromised MCP credential at its issuing provider.
+
 ## Not yet defined
 
 Exact YOLO transition timeout duration, minimal native state handshake, conflict-resolution UI for external edits, partial rollback containment, and emergency YOLO termination; restored persistent global intent blocks work until every required harness is verified; committed MCP deletion is rolled forward after crash while pre-commit failures abort, and native restart is deferred; Q104 remains open on whether Top-level YOLO bypasses restart-required MCP Quarantine; approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, the precise curated Hermes YOLO defaults, and authorization identity for cross-workspace session grants; MCP removal requires verified global quiescence and a no-new-work admission boundary plus pre-commit validation for every affected runner; native configuration still becomes effective at the user's later runner restart; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; native event timestamp reliability, clock skew, per-source ordering and duplicate suppression; detached-child grant revocation and close/reopen races; exact acknowledged-result retention period and storage quotas, quota exhaustion when unacknowledged results dominate, acknowledgment idempotency; atomic draft-edit versus dispatch races, session reconnection failure and explicit resume transmission; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
