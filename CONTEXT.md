@@ -224,7 +224,19 @@ An explicitly declared and typed optional interface, such as session resumption,
 
 Failure to launch or establish required readiness for an additional runner, after the configured attempt policy. An authorized request that experiences this failure is not silently queued or reassigned to a different runtime.
 
+### Static Capability Manifest
+
+A versioned declaration of optional capabilities and their support requirements supplied by a Runner Adapter, without probing its connected native runtime dynamically at startup.
+
+### First-Come Warm Admission
+
+A non-preemptive policy that awards the next available speculative reservation to the earliest eligible request, subject to per-runner limits.
+
+### Parent Exit Reclamation
+
+Release of an unused speculative reservation after its originating parent has exited, without canceling any independently running child task.
+
 ## Not yet defined
 
-The exact Core Adapter Contract and optional capability schemas, compatibility negotiation and missing-capability UX; handling competing parent reservations when the per-runner speculative limit is exhausted; attribution and lifecycle of a parent's warm reservation; startup failure detection and resource admission; precise parent release-tool arguments; parent disappearance and TTL precedence; restart success criteria and cleanup of old per-task state; model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
+The exact Core Adapter Contract and typed capability schemas; manifest compatibility across native runtime version changes; fallback when streaming is unavailable (Q54); fairness on reservation contention; distinctions among UI close, parent session termination, and unexpected parent process exit; precise parent release-tool arguments; startup failure detection and resource admission; restart success criteria; model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
 
