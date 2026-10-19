@@ -2,8 +2,8 @@
 status: accepted
 ---
 
-# Apply idle TTL and prediction to reclaim speculative runners
+# Apply a maximum idle TTL with prediction-informed early eviction
 
-A locally prewarmed but unused runner may be released without routine user notification when its idle duration and predicted future usefulness indicate that keeping it ready is no longer worthwhile. This combines a deterministic idle TTL with adaptive decisions driven by the same configurable prediction system used for prewarming; TTL-only behavior is too insensitive to ongoing conversation, while prediction-only behavior risks unlimited idle processes. A runner with active sessions, child tasks, or required parent liveness is never evicted merely because prewarm demand falls.
+For an unused speculative runner, pshermes uses a configured maximum idle TTL: reaching that limit makes it eligible to exit even when the original prewarm prediction was positive. Before the maximum is reached, the Control Plane may evict early when the predictor and observed conversation state imply demand has dropped. This bounds speculative resource retention while allowing earlier reclamation when context changes.
 
-Whether TTL is a minimum grace period, maximum bound, or conditional threshold, how to handle memory pressure, and hysteresis against repeated start/stop cycles are unsettled.
+A runner with active sessions, child tasks, or required parent liveness is never terminated just because a speculative idle TTL expires; the TTL applies only while the process is actually idle. No routine notification is required for quiet speculative process release. The precise eviction reevaluation mechanism is not decided: Q34 stops *prewarm-target prediction* once the relevant runner is already ready, while eviction may require different observations. The relationship between model calls after warmup and eviction remains an explicit open decision.

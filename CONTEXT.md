@@ -150,7 +150,7 @@ An approval bounded by tool, action scope, and validity constraints rather than 
 
 ### Prewarm Predictor
 
-A Control Plane classifier that estimates whether a currently inactive runner will be needed soon, before there is an actual execution request.
+A Control Plane classifier that estimates whether a runner that is not yet ready will be needed soon, before there is an actual execution request.
 
 ### Predictor Signal
 
@@ -162,7 +162,7 @@ A configured mapping that associates model identifiers or task roles with prefer
 
 ### Prewarm Lease
 
-A temporary period during which a speculative runner is considered useful to keep ready, without creating a user task or granting execution permissions.
+A bounded idle period during which a speculative runner is kept ready without creating a user task or granting execution permissions.
 
 ### Runtime Event Checkpoint
 
@@ -170,5 +170,5 @@ A point at which an event-derived session view can be reconciled with the owning
 
 ## Not yet defined
 
-Classifier contract and model cost budget, model–harness mapping precedence and change handling, precise lease/TTL combination rules, per-runner secret-copy lifecycle and rotation, session event ordering and intermediate-event loss, child-task cancellation and acknowledgment, task-result delivery races, and scoped grant invalidation remain design questions.
+Classifier contract, cost/rate budgets, prediction scheduling for already-warm runners versus eviction, prediction failure handling, process allocation and sharing, model–harness mapping precedence and change handling, concrete TTL values, secret-copy lifecycle and rotation, session event ordering and intermediate-event loss, child-task cancellation and acknowledgment, task-result delivery races, and scoped grant invalidation remain design questions.
 
