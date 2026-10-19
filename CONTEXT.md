@@ -456,7 +456,27 @@ A global mode transition that is considered effective only when every managed ru
 
 The user's stored choice to keep Top-level YOLO enabled across Control Plane restarts, distinct from proof that all native runner instances have adopted the mode.
 
+### Live YOLO Transition
+
+A global execution-profile change applied to a runner's existing native session without replacing that session's agent loop or restarting the runner, when its native integration supports the transition.
+
+### YOLO Transition Rollback
+
+A recovery attempt to return all affected native runners and central policy state to their prior execution profiles after an incomplete global-mode switch.
+
+### User-initiated Global YOLO Activation
+
+An explicit decision from a local human-controlled pshermes UI or CLI to enable the Top-level YOLO execution profile, not a request that any agent can authorize on its own.
+
+### Globally Quiescent Agent Work
+
+A point at which no managed Pi, Hermes, or dsh job, delegated child execution, or native tool call is active, and the Control Plane can reliably verify that absence of work.
+
+### Idle-only MCP Removal
+
+A centrally managed MCP registration deletion permitted only during a verified globally quiescent period, before native runner settings are refreshed at a user-initiated restart.
+
 ## Not yet defined
 
-Top-level YOLO transition behavior for already-running sessions, global state roll-forward/rollback, unsupported runner responses, restoring native configurations, and emergency mode termination (Q102 onward); approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, the precise curated Hermes YOLO defaults, and authorization identity for cross-workspace session grants; invoking a removed MCP requires a verifiable denial gate and may force interruption if no safe gate is available; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Details of global YOLO transition consistency, live native compatibility, rollback failure containment, persisted-intent restoration, and emergency mode termination; Q104 remains open on whether Top-level YOLO bypasses restart-required MCP Quarantine; approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, the precise curated Hermes YOLO defaults, and authorization identity for cross-workspace session grants; MCP removal requires verified global quiescence and a no-new-work admission boundary; stale native MCP configuration remains restart-pending after removal; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 
