@@ -8,4 +8,4 @@ All child tasks already active when their originating parent session closes use 
 
 The hard cap is finite, begins when parent closure is recorded, and is not prolonged by merely keeping the child running, another child starting, or an explicit denial later being lifted. Grants retain their original tool/action/resource constraints and revocation semantics (ADRs 0114, 0019, 0094); centrally managed policy Deny still wins in the ordinary profile. A Control Plane restart expires all grants regardless of remaining cap duration.
 
-Reopening the same parent session does not reset, renew, or relax a running child's post-closure deadline (ADR-0121). Thirty minutes remains only an example, not an accepted default. The exact configured duration and how to record closure/reopening races remain open.
+Reopening the same parent session does not reset, renew, or relax a running child's post-closure deadline (ADR-0121). The initial common default hard cap is now **30 minutes**, user-configurable and always limited by the earlier original grant expiry (ADR-0127). How to persist configuration, handle closure/reopening races and explicit revocation propagation remain open.
