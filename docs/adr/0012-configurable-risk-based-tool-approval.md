@@ -4,6 +4,6 @@ status: accepted
 
 # Use configurable risk-based approval for tool execution
 
-pshermes uses risk-based approval rules driven by configuration rather than requesting approval for every shared tool call or relying only on static allowlists. The shared-tool broker applies its configured risk/permission checks; native runtime-specific tools continue to use their runtime's policy. Higher-impact operations can require an explicit user approval even when a capability appears in the shared catalog.
+pshermes uses configuration-driven risk rules rather than requiring a human to answer every eligible native tool call. For pshermes-managed sessions, native approval bridges submit covered pre-execution tool calls for a central decision by default (ADR-0069). The central decision can automatically permit permitted low-risk operations or escalate others to human approval; native harness policy remains independently enforcing. Centrally synchronized MCP registration is not execution authorization (ADR-0068).
 
 Applicable explicit denials override grants (ADR-0019), and temporary approval grants may be used for the originating session (ADR-0067), subject to bounded tool/action/resource scopes. Risk categories, unavailable-user behavior, and fine-grained expiry/revocation still require definition.

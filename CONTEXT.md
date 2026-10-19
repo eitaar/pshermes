@@ -50,15 +50,39 @@ Asynchronously delegated work executed by a target runtime, logically linked to 
 
 ### Tool Catalog
 
-The set of available tools and extensions discoverable across agent runtimes. Discoverability alone does not authorize execution.
+A central inventory of discoverable tool registrations and related capabilities. Catalog visibility does not itself grant permission to use any tool.
+
+### Shared MCP Registration
+
+An MCP server registration maintained by pshermes for distribution to selected local agent runtimes; it is configuration, not a Control Plane-executed tool call.
+
+### MCP Configuration Projection
+
+The runner-specific MCP client configuration derived from pshermes' central MCP registrations and synchronized to the runner while preserving independently managed settings.
+
+### Native MCP Execution
+
+A tool call executed by an agent runtime through its own MCP client, without forwarding the execution through pshermes.
+
+### Central Approval Coordinator
+
+The decision service that evaluates a native runtime's pre-execution approval requests against central policy and any applicable session-scoped grants, returning allow, deny, or a request for human approval.
+
+### Native Approval Bridge
+
+A runner-specific integration that intercepts eligible native tool calls before execution, obtains an approval decision from the Central Approval Coordinator, and applies the result through that runner's native gating mechanism.
+
+### Approval Coverage
+
+The set of native tool execution paths for which a runner's approval bridge can reliably enforce a pre-execution decision. Paths outside this set must not be described as centrally enforced.
 
 ### Runtime Tool Permission
 
 A policy grant or restriction specifying which tools a given agent runtime may use. Permissions are not automatically equivalent across runtimes, even when they share a catalog.
 
-### Tool Broker
+### Tool Broker (superseded term)
 
-The access boundary that enforces permissions when agent runtimes invoke shared tools. Runtime-specific tools remain subject to their native permission controls.
+A previously proposed central execution intermediary for shared tool calls. pshermes does not use this mechanism for Shared MCP registrations; native runtimes invoke MCP tools directly.
 
 ### Global Session ID
 
@@ -310,5 +334,5 @@ A temporary permission bounded to a single originating session and an explicitly
 
 ## Not yet defined
 
-The scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Central approval coverage, native hook reliability, unavailable-decision fail-closed behavior, approval-response correlation, and any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 

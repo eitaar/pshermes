@@ -4,6 +4,6 @@ status: accepted
 
 # A tool call is denied if any applicable enforcing policy denies it
 
-A shared tool call is blocked when either the broker policy or any participating native runtime policy explicitly denies execution. A user approval or a positive grant in another policy does not override that denial. Where multiple policies require approval, their requirements must all be satisfied. This favors predictable least privilege over opportunistic policy bypass.
+For any tool call that is covered by the pshermes Native Approval Bridge (ADR-0069), the action is denied if either the Central Approval Coordinator or any applicable native runtime policy denies it. A user approval or positive grant in one system never overrides another system's explicit denial; all applicable approvals must be satisfied. This favors least privilege over opportunistic policy bypass.
 
-This applies where policies can actually be enforced; pshermes must not claim broker enforcement for native execution paths that bypass the broker. Rule precedence within policy configuration, approval scope, and logging remain open.
+This rule applies only where pre-execution interception actually exists. pshermes must not claim centralized enforcement for native tool paths that do not pass through an effective gate, or for actions outside tool execution. Rule precedence, approval scope and audit logging remain open.
