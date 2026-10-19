@@ -252,7 +252,31 @@ A verification boundary that checks whether an installed native runner's version
 
 The state in which a runner has completed its actual connection and initialization protocol and can accept the required operations; merely having a running operating-system process does not establish readiness.
 
+### Normalized Runner Event
+
+A runtime-independent representation of conversational or task activity, derived from a native runner event, that uses common names and fields across runners.
+
+### Native Event Payload
+
+The runner-specific event content retained alongside a normalized event when its original details are useful for debugging or richer integrations.
+
+### Supported Version Range
+
+A declared interval or set of compatible native runner versions for which an adapter can expose particular functionality.
+
+### Conversational Capability Profile
+
+A named group of capabilities needed for interactive chat, distinct from the lifecycle operations required of every adapter.
+
+### Session-pinned Harness Mapping
+
+The model-to-harness assignments selected for an originating session and kept stable for subsequent new delegations from that session, regardless of later table edits.
+
+### Managed Runner Environment File
+
+A runner-visible environment configuration file provisioned from pshermes' canonical environment source, rather than an independent source of secret values.
+
 ## Not yet defined
 
-The detailed event schema and minimum streaming event types for conversational runners; whether non-conversational runners can omit streaming; manifest compatibility range semantics and updates; exact handshake/readiness probe; runtime behavior if streaming fails mid-session; the exact Core Adapter Contract and typed capability signatures; fairness on reservation contention; UI close versus actual parent process exit; precise parent release-tool arguments; startup failure retry thresholds; model–harness mapping precedence; secret-copy lifecycle; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
+The exact normalized event schema, native-payload retention/redaction and minimum event kinds; version-range format, pre-release behavior, and runner upgrade detection; exact chat-capability method signatures and handling degraded streaming; explicit overrides to pinned mapping, table aliases and missing entries; .env copy atomicity, revocation, unmanaged-key conflict handling and deletion; protocol readiness probes; parent disappearance versus UI close; parent release-tool arguments; startup attempt bounds; intermediate-event ordering and repair; task-result delivery races; and approval grant invalidation remain open design questions.
 
