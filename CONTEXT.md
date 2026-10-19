@@ -352,7 +352,27 @@ A durable local record of an approval request's identity, policy decision, actor
 
 A per-session preference, such as Hermes YOLO state, indicating a request for reduced manual confirmations; it does not independently override an explicit central policy denial or prove a native approval gate is present.
 
+### Restart-invalidated Approval
+
+A pending pre-execution approval request that becomes unusable after the Central Approval Coordinator restarts, regardless of a former UI prompt.
+
+### Workspace-local Ordinary Action
+
+A tool operation whose relevant effects are verifiably confined to the current workspace and are not covered by an explicit restrictive policy.
+
+### Pending MCP Configuration Change
+
+A central MCP registration edit awaiting the runner's next explicitly initiated restart before its native client configuration reflects the change.
+
+### Approval Audit Degraded Mode
+
+An operating condition in which central approval decisions remain enforced but durable audit-record writes cannot be completed and audit completeness is no longer guaranteed.
+
+### Uncovered Tool Capability
+
+A native tool execution path that has not been demonstrated to pass through an effective pshermes pre-execution approval gate.
+
 ## Not yet defined
 
-Central approval coverage and native hook reliability, particularly Hermes YOLO behavior and native MCP interception; the precise unattended-approval deadline, handling multiple pending prompts, response identity and expiry; path-resolution and command-effect analysis for deterministic rules; authorization scope and parent-to-child propagation; audit log retention and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace-boundary verification, special protected files, unknown or indirect command effects (Q82); an active runner's stale MCP registration behavior after manual-restart-required changes (Q83); degraded audit notification, replay gaps and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 

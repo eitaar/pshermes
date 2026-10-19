@@ -8,4 +8,4 @@ pshermes persists central tool approval decisions and the relevant decision prov
 
 Audit records should identify the request, originating runtime/session/task, decision type, policy or grant identifier, decision outcome, and time while minimizing and redacting tool arguments, secrets, and unrelated personal data. Logging must not make a failed, unknown, or expired approval count as authorized. The audit record does not replace native canonical conversation history, event projections, or user-grant state.
 
-Exact storage engine, retention duration, file permissions, maximum size, error handling when audit persistence fails, and correlation between retries and native executions remain open.
+Audit write failure does not itself halt otherwise enforceable tool decisions: pshermes enters a clearly signaled degraded audit mode while retaining central approval checks (ADR-0078). Such decisions are not represented as durably audited. Storage engine, retention duration, file permissions, log bounds, recovery and correlation between retries and native executions remain open.
