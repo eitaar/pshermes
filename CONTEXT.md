@@ -296,7 +296,19 @@ Optional diagnostic retention of native runner event data while debug mode is en
 
 An update to a runner's existing environment file that changes only pshermes-managed credential entries and preserves other runner-specific entries.
 
+### Local Native Debug Log
+
+A bounded, redacted local diagnostic record of runner-native events captured only while debug mode is enabled. It is not the canonical conversation history.
+
+### Managed Environment Key
+
+An environment variable entry in a runner's configuration whose value is owned by the canonical pshermes environment source rather than the runner's unmanaged settings.
+
+### Session-scoped Approval Grant
+
+A temporary permission bounded to a single originating session and an explicitly approved tool, action, and resource scope. It cannot override a policy denial.
+
 ## Not yet defined
 
-The exact mandatory set and fields of Essential Normalized Events (Q65), including text/tool/error/turn completion boundaries and native payload sanitization; debug event retention bounds and redaction; specific Pi RPC, Hermes TUI Gateway JSON-RPC, and dsh internal-service compatibility and reconnect behavior; adapter fault containment despite in-process execution; environment variable collision handling and atomic merge behavior; version-range format and runner upgrade detection; exact chat-capability method signatures and handling degraded streaming; explicit overrides to pinned mapping; protocol readiness probes; parent disappearance versus UI close; parent release-tool arguments; intermediate-event ordering and repair; task-result delivery races; and approval grant invalidation remain open design questions.
+The scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 
