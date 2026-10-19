@@ -276,7 +276,19 @@ The model-to-harness assignments selected for an originating session and kept st
 
 A runner-visible environment configuration file provisioned from pshermes' canonical environment source, rather than an independent source of secret values.
 
+### Embedded Runner Adapter
+
+A runtime-specific integration module executed within the local pshermes Control Plane process. The native runner itself may remain a separate process connected by its own transport.
+
+### Debug Event Capture
+
+Optional diagnostic retention of native runner event data while debug mode is enabled, distinct from the transient native payload needed to normalize live events.
+
+### Managed Environment Merge
+
+An update to a runner's existing environment file that changes only pshermes-managed credential entries and preserves other runner-specific entries.
+
 ## Not yet defined
 
-The exact normalized event schema, native-payload retention/redaction and minimum event kinds; version-range format, pre-release behavior, and runner upgrade detection; exact chat-capability method signatures and handling degraded streaming; explicit overrides to pinned mapping, table aliases and missing entries; .env copy atomicity, revocation, unmanaged-key conflict handling and deletion; protocol readiness probes; parent disappearance versus UI close; parent release-tool arguments; startup attempt bounds; intermediate-event ordering and repair; task-result delivery races; and approval grant invalidation remain open design questions.
+The exact mandatory set and fields of Essential Normalized Events (Q65), including text/tool/error/turn completion boundaries and native payload sanitization; debug event retention bounds and redaction; Pi adapter's RPC versus ACP transport; adapter fault containment despite in-process execution; environment variable collision handling and atomic merge behavior; version-range format and runner upgrade detection; exact chat-capability method signatures and handling degraded streaming; explicit overrides to pinned mapping; protocol readiness probes; parent disappearance versus UI close; parent release-tool arguments; intermediate-event ordering and repair; task-result delivery races; and approval grant invalidation remain open design questions.
 
