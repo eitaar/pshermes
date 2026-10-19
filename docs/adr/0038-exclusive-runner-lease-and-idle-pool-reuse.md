@@ -9,3 +9,5 @@ A prepared Pi (or other) runner process can be assigned to a single active deleg
 This does not discard native conversation histories (ADR-0001), or authorize interrupting a runner that remains needed by a parent session (ADR-0025). The exact native cleanup/reset contract, whether a runner can be safely reused without restart, and allocation on capacity exhaustion remain open.
 
 Round 9 clarification (ADR-0043): exclusivity and logical pool reuse remain accepted, but the *same operating-system process is not reused across completed tasks*. After a task finishes, the process is recycled; a clean replacement may fill the same warm-pool slot if it is still needed.
+
+Round 10 clarification (ADR-0047): idle speculative capacity is reserved per originating parent, not freely shared with other parents. Reuse means refilling that parent's warm slot after process recycling; it does not grant a different parent access to a reserved idle process.

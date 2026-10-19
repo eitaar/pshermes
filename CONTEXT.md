@@ -182,11 +182,11 @@ A started local agent runner process with its adapter ready to accept work, but 
 
 ### Warm Pool
 
-A set of idle prepared runner processes eligible for later assignment to work. A process assigned to active work is not concurrently assigned to another independent task under the exclusive-use policy.
+A collection of idle prepared runner processes reserved by their originating parent sessions. Each reserved process is available only to its own parent until released or retired. A process assigned to active work is not concurrently assigned to another independent task.
 
 ### Runner Pool Slot
 
-A logical place reserved for a runner type in the warm pool. It can be refilled by a new process after the previous process finishes work and is recycled.
+A logical place for a runner type within a parent's warm reservation. It can be refilled by a new process after the previous process finishes work and is recycled.
 
 ### Process Recycling
 
@@ -194,7 +194,7 @@ Terminating the process that handled completed work and starting a clean replace
 
 ### Runner Lease
 
-An exclusive claim on a prepared runner process for an active execution, released only when the execution has stopped and the process can safely be reused.
+An exclusive claim on a prepared runner process for active execution. It prevents concurrent assignment; after work finishes, the process is recycled before the reserved pool slot may be reused.
 
 ### Parent Release Signal
 
@@ -202,9 +202,29 @@ An instruction from the originating agent runtime, issued through an explicit ag
 
 ### Per-Runner Prewarm Limit
 
-A configured bound on how many speculative idle instances of a specific agent runtime pshermes may keep ready.
+A configured bound on the total number of speculative idle instances of a specific agent runtime, across all parent reservations. The limit does not reserve a guaranteed slot for every parent.
+
+### Parent Warm Reservation
+
+A parent's exclusive claim to an idle prewarmed process or its pool slot, unavailable for speculative use by other parents. It is separate from the lease protecting active execution.
+
+### Runner Adapter
+
+The integration boundary exposing a local agent runtime to the pshermes Control Plane without replacing that runtime's native agent loop.
+
+### Core Adapter Contract
+
+The small set of lifecycle, health, and capability-discovery operations that every Runner Adapter must support.
+
+### Typed Runner Capability
+
+An explicitly declared and typed optional interface, such as session resumption, event streaming, or cancellation, that a Runner Adapter supports beyond its core contract.
+
+### Runner Startup Failure
+
+Failure to launch or establish required readiness for an additional runner, after the configured attempt policy. An authorized request that experiences this failure is not silently queued or reassigned to a different runtime.
 
 ## Not yet defined
 
-Precise parent release-tool arguments, tool availability and authorization; parent disappearance and TTL precedence; restart success criteria and cleanup of old per-task state; runner allocation under severe local resource pressure; minimal-vs-capability-driven adapter API (Q47); model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
+The exact Core Adapter Contract and optional capability schemas, compatibility negotiation and missing-capability UX; handling competing parent reservations when the per-runner speculative limit is exhausted; attribution and lifecycle of a parent's warm reservation; startup failure detection and resource admission; precise parent release-tool arguments; parent disappearance and TTL precedence; restart success criteria and cleanup of old per-task state; model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
 
