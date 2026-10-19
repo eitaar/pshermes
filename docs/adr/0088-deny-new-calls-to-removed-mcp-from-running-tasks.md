@@ -1,0 +1,11 @@
+---
+status: accepted
+---
+
+# Deny subsequent tool calls to removed MCP registrations from already-running tasks
+
+When pshermes deletes a managed MCP registration, new invocations of that MCP server are denied even if an existing task continues in a quarantined native runner that still has the previous MCP configuration loaded. Already-started tool calls may settle according to native execution behavior; a new call after removal is not grandfathered by task start time. This favors immediate central revocation intent over guaranteeing that a task can keep using its original MCP dependencies.
+
+Because MCP tool execution remains native (ADR-0068), enforcement requires a verified native pre-execution approval gate or another effective native disablement path. If the runner cannot reliably prevent additional calls to the removed registration, pshermes must not claim successful revocation or allow an affected task to proceed as though the removed capability is blocked; it must contain or stop affected execution through supported native controls. This is a narrowing of the in-flight completion allowance in ADR-0086, not a change to the choice of manual safe restart in ADR-0077. A paused or cancelled native task must not be falsely marked completed and uncertain outcomes must never be automatically retried.
+
+Mapping a changing native MCP tool name to its former registration, in-flight races, connection shutdown, and loss of approval bridge health require explicit implementation validation.

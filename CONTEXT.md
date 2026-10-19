@@ -404,7 +404,23 @@ An execution already active when its runner enters MCP restart quarantine, which
 
 A durable notice, written after audit storage recovers, identifying an interval in which approval decisions may have occurred without corresponding durable audit entries.
 
+### Removed MCP Invocation
+
+A new native tool call against an MCP registration deleted from pshermes but still loaded by a quarantined runner.
+
+### Protected Resource Preset
+
+A built-in group of sensitive resource patterns used to require explicit human approval for matching tool operations, with configurable user extensions and adjustments.
+
+### Session Workspace Delegation Grant
+
+A temporary authorization scoped to one originating parent session and one identified target workspace, allowing further child delegations into that workspace while the authorization remains valid.
+
+### YOLO-eligible Approval Rule
+
+An explicit deterministic central policy rule whose human-approval requirement may be satisfied automatically for a verified Hermes YOLO session without overriding protected-resource prompts or applicable denials.
+
 ## Not yet defined
 
-Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and cross-workspace approval prompt scope, protected resource matching and secret read redaction; handling new calls to a removed MCP during a quarantined task (Q90); durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, default protected-resource patterns, and authorization identity for cross-workspace session grants; invoking a removed MCP requires a verifiable denial gate and may force interruption if no safe gate is available; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 
