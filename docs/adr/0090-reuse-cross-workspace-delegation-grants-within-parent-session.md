@@ -8,4 +8,4 @@ A user-granted cross-workspace delegation authorization is reusable for later ch
 
 The grant authorizes a *delegation destination*, not arbitrary tool operations within that destination, broad path access, or reuse by a different parent session. Tool decisions remain subject to the child's own workspace-relative policies (ADR-0083), protected resources (ADR-0085), inherited tool-grant bounds (ADR-0072), and explicit denials (ADR-0019). The target must be verified using a reliable workspace identity; simple string prefix matching must not confer extra directory access. Behavior after the parent session closes is intentionally left to Q70.
 
-Grant duration defaults, configuration scope, destination identity matching, and revocation propagation are still open.
+Cross-workspace session grants are also invalidated by Control Plane restart (ADR-0094), even where the originating native session can be resumed. Grant duration defaults, configuration scope, destination identity matching, and revocation propagation remain open.

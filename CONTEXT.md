@@ -420,7 +420,27 @@ A temporary authorization scoped to one originating parent session and one ident
 
 An explicit deterministic central policy rule whose human-approval requirement may be satisfied automatically for a verified Hermes YOLO session without overriding protected-resource prompts or applicable denials.
 
+### Managed MCP Name Collision
+
+A runner's native MCP configuration entry whose name matches a centrally managed MCP registration but whose connection definition differs.
+
+### Live Approval Policy Revision
+
+A changed version of pshermes' central approval rules used to evaluate subsequent, not already-dispatched native tool requests.
+
+### Ephemeral Session Approval Grant
+
+An approval grant whose authority exists only within the current Control Plane lifetime, without revival from previously recorded approvals after a restart.
+
+### Curated YOLO-eligible Rule Set
+
+The built-in, explicitly enumerated subset of central Ask policy rules eligible for automatic resolution under Hermes session YOLO, excluding protected and unclassified effects.
+
+### Top-level YOLO Mode
+
+A separately requested pshermes-wide unrestricted execution profile intended to affect all managed agent runtimes, distinct from any one runtime's native YOLO preference and the ordinary centrally enforced profile.
+
 ## Not yet defined
 
-Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, default protected-resource patterns, and authorization identity for cross-workspace session grants; invoking a removed MCP requires a verifiable denial gate and may force interruption if no safe gate is available; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Scope, activation, duration, precedence and native-runtime compatibility of the proposed Top-level YOLO Mode (Q98 onward); approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, the precise curated Hermes YOLO defaults, and authorization identity for cross-workspace session grants; invoking a removed MCP requires a verifiable denial gate and may force interruption if no safe gate is available; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the still-undecided Q65 unified event scope, Q70 parent-session closure grant behavior, and Q71 native session recovery policy, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 
