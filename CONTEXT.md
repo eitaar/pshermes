@@ -96,6 +96,30 @@ The configuration of a particular runtime's tool behavior and availability, dist
 
 Whether an agent runtime is currently able to accept a new session or continue work.
 
+### Session Rebinding
+
+Re-association of an existing Global Session ID with a replacement or recovered Native Session ID.
+
+### History Gap
+
+An interval of previously observed session content that is absent from the owning runtime's currently available authoritative history.
+
+### Task Reattachment
+
+Recovery of a connection to an existing native child execution without creating or starting another execution attempt.
+
+### Detached Child Task
+
+A child task whose originating session has been closed but whose execution and retained parent link remain available.
+
+### Policy Denial
+
+A tool-execution prohibition imposed by an applicable permission policy, distinct from a request for user approval.
+
+### Scoped Credential Injection
+
+Provision of an authorized credential from the central store to a native tool or runtime for a limited purpose rather than unrestricted sharing.
+
 ## Not yet defined
 
-Native session re-identification and missing history, child-task cancellation and result delivery races, approval conflict precedence, runtime use of centrally held credentials, and post-start-failure alternate-runtime selection remain open design decisions.
+Runtime supervision and startup retry bounds; criteria for safe session rebinding; retention and presentation of incomplete history; child-task cancellation and result-delivery timing; approval scope and revocation; secret lifetime and native-tool credential exposure remain open design decisions.
