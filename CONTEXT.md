@@ -212,6 +212,14 @@ A parent's exclusive claim to an idle prewarmed process or its pool slot, unavai
 
 The integration boundary exposing a local agent runtime to the pshermes Control Plane without replacing that runtime's native agent loop.
 
+### Native Runner Integration
+
+A connection from pshermes to an agent runtime through that runtime's own process-control interface or internal service API, without requiring a shared cross-runtime transport protocol.
+
+### Runner Transport
+
+The native interface and message channel used by an Adapter to communicate with a runner or its internal services. Different runtime adapters may use different transports.
+
 ### Core Adapter Contract
 
 The small set of lifecycle, health, and capability-discovery operations that every Runner Adapter must support.
@@ -290,5 +298,5 @@ An update to a runner's existing environment file that changes only pshermes-man
 
 ## Not yet defined
 
-The exact mandatory set and fields of Essential Normalized Events (Q65), including text/tool/error/turn completion boundaries and native payload sanitization; debug event retention bounds and redaction; Pi adapter's RPC versus ACP transport; adapter fault containment despite in-process execution; environment variable collision handling and atomic merge behavior; version-range format and runner upgrade detection; exact chat-capability method signatures and handling degraded streaming; explicit overrides to pinned mapping; protocol readiness probes; parent disappearance versus UI close; parent release-tool arguments; intermediate-event ordering and repair; task-result delivery races; and approval grant invalidation remain open design questions.
+The exact mandatory set and fields of Essential Normalized Events (Q65), including text/tool/error/turn completion boundaries and native payload sanitization; debug event retention bounds and redaction; specific Pi RPC, Hermes TUI Gateway JSON-RPC, and dsh internal-service compatibility and reconnect behavior; adapter fault containment despite in-process execution; environment variable collision handling and atomic merge behavior; version-range format and runner upgrade detection; exact chat-capability method signatures and handling degraded streaming; explicit overrides to pinned mapping; protocol readiness probes; parent disappearance versus UI close; parent release-tool arguments; intermediate-event ordering and repair; task-result delivery races; and approval grant invalidation remain open design questions.
 
