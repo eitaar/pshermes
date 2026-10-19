@@ -170,15 +170,27 @@ A point at which an event-derived session view can be reconciled with the owning
 
 ### Optional Prewarming
 
-A configurable optimization that starts an eligible runner before the first actual work request, using a prediction model. Disabling it leaves normal runner execution available.
+An opt-in optimization, disabled by default, that starts an eligible runner before the first actual work request using a prediction model. Disabling it leaves normal runner execution available.
 
 ### Cold Start
 
 Starting a runner only when work actually needs it, without assuming that the runner has been prewarmed.
 
+### Warm Process
+
+A started local agent runner process with its adapter ready to accept work, but without any speculative task or conversation execution. A warm process does not imply that model inference has already happened.
+
 ### Warm Pool
 
 A set of idle prepared runner processes eligible for later assignment to work. A process assigned to active work is not concurrently assigned to another independent task under the exclusive-use policy.
+
+### Runner Pool Slot
+
+A logical place reserved for a runner type in the warm pool. It can be refilled by a new process after the previous process finishes work and is recycled.
+
+### Process Recycling
+
+Terminating the process that handled completed work and starting a clean replacement process when the warm pool still needs that slot, rather than treating the previous task's process as a clean idle runner.
 
 ### Runner Lease
 
@@ -186,7 +198,7 @@ An exclusive claim on a prepared runner process for an active execution, release
 
 ### Parent Release Signal
 
-An instruction from the originating agent runtime that an unused speculative child runner is no longer needed. It is not permission to terminate an active child task.
+An instruction from the originating agent runtime, issued through an explicit agent-facing tool, that an unused speculative child runner is no longer needed. It is not permission to terminate an active child task.
 
 ### Per-Runner Prewarm Limit
 
@@ -194,5 +206,5 @@ A configured bound on how many speculative idle instances of a specific agent ru
 
 ## Not yet defined
 
-Prewarm default setting and predictor availability checks; the parent-to-Control-Plane release signaling contract; treatment of a missing or closed parent and TTL precedence; process reset and session isolation before reuse; per-runner pool sizing and concurrent capacity; model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
+Precise parent release-tool arguments, tool availability and authorization; parent disappearance and TTL precedence; restart success criteria and cleanup of old per-task state; runner allocation under severe local resource pressure; minimal-vs-capability-driven adapter API (Q47); model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
 
