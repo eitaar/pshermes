@@ -236,7 +236,23 @@ A non-preemptive policy that awards the next available speculative reservation t
 
 Release of an unused speculative reservation after its originating parent has exited, without canceling any independently running child task.
 
+### Conversational Runner
+
+A runner serving interactive chat sessions rather than only background or single-shot delegated work.
+
+### Streaming Event Capability
+
+A capability that exposes incremental conversation activity through a runner's adapter, including the events needed by a conversational client.
+
+### Compatibility Gate
+
+A verification boundary that checks whether an installed native runner's version is supported by its adapter's static capability declaration before enabling the affected capabilities.
+
+### Protocol Readiness
+
+The state in which a runner has completed its actual connection and initialization protocol and can accept the required operations; merely having a running operating-system process does not establish readiness.
+
 ## Not yet defined
 
-The exact Core Adapter Contract and typed capability schemas; manifest compatibility across native runtime version changes; fallback when streaming is unavailable (Q54); fairness on reservation contention; distinctions among UI close, parent session termination, and unexpected parent process exit; precise parent release-tool arguments; startup failure detection and resource admission; restart success criteria; model–harness mapping precedence; secret-copy lifecycle and rotation; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
+The detailed event schema and minimum streaming event types for conversational runners; whether non-conversational runners can omit streaming; manifest compatibility range semantics and updates; exact handshake/readiness probe; runtime behavior if streaming fails mid-session; the exact Core Adapter Contract and typed capability signatures; fairness on reservation contention; UI close versus actual parent process exit; precise parent release-tool arguments; startup failure retry thresholds; model–harness mapping precedence; secret-copy lifecycle; event ordering and intermediate-event loss; child-task cancellation and acknowledgment; task-result delivery races; and scoped grant invalidation remain open design questions.
 
