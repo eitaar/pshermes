@@ -6,28 +6,48 @@ This file defines pshermes domain terms. It records shared language, not impleme
 
 ### Client
 
-A user-facing entry point into pshermes. A client is distinct from the agent runtime that handles a request.
+A user-facing entry point into pshermes, distinct from the runtime handling a request.
 
 ### Agent Runtime
 
-An independently operating agent execution system that owns its own agent loop. In pshermes, dsh, Pi, and Hermes are distinct agent runtimes.
+An independently operating agent execution system. dsh, Pi, and Hermes are distinct agent runtimes.
 
 ### Agent Loop
 
-A runtime's own execution cycle for model inference, tool use, and continued interaction. The Control Plane is not an agent loop.
+A runtime's own execution cycle for inference, tool use, and continuation. The Control Plane is not an agent loop.
 
 ### Control Plane
 
-The coordination boundary responsible for connecting clients, sessions, selected runtimes, and work delegated between runtimes. It does not execute a replacement agent loop.
+The coordination boundary linking clients, runtime sessions, delegated work, and shared tool discovery and access policy. It is distinct from each runtime's agent loop.
 
 ### Session
 
-An ongoing interaction bound to one agent runtime. For the initial pshermes design, a session does not switch its runtime mid-conversation.
+An ongoing interaction bound to a single agent runtime. A child task does not change which runtime owns its originating session.
+
+### Canonical Conversation History
+
+The authoritative conversation record maintained by the runtime that owns a session. A pshermes view or index of that history is not the authoritative record.
+
+### Session Index
+
+Cross-runtime metadata and references that let pshermes identify and reach sessions without taking ownership of their canonical histories.
 
 ### Delegation
 
-A request for work to be carried out by a different runtime from the one handling the originating session. The relationship between the original session and delegated execution will be defined during design.
+A request initiated by one runtime for another runtime to perform work without transferring ownership of the originating session.
 
-## Terms awaiting clarification
+### Child Task
 
-The ownership of conversation history, the lifecycle of delegated work, and tool-access boundaries remain open decisions. Keep these separate from the definitions above until the design discussion resolves them.
+Delegated work executed by a target runtime, logically linked to an originating session, and reporting its outcome back to the origin. It is not a continuation of the original runtime's agent loop.
+
+### Tool Catalog
+
+The set of available tools and extensions discoverable across agent runtimes. Discoverability alone does not authorize execution.
+
+### Runtime Tool Permission
+
+A policy grant or restriction specifying which tools a given agent runtime may use. Permissions are not automatically equivalent across runtimes, even when they share a catalog.
+
+## Not yet defined
+
+The exact session synchronization and recovery contracts, child-task lifecycle and retry semantics, permission enforcement and approval flows, and handling of cross-runtime credentials remain design questions.
