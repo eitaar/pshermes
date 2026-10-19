@@ -1,0 +1,11 @@
+---
+status: accepted
+---
+
+# Persist a local audit trail of approval requests and outcomes
+
+pshermes persists central tool approval decisions and the relevant decision provenance to a local approval audit log rather than retaining them only as session-temporary UI state. This supports tracing automatic, human, and denied decisions across pshermes restarts, at the cost of durable sensitive metadata and storage management.
+
+Audit records should identify the request, originating runtime/session/task, decision type, policy or grant identifier, decision outcome, and time while minimizing and redacting tool arguments, secrets, and unrelated personal data. Logging must not make a failed, unknown, or expired approval count as authorized. The audit record does not replace native canonical conversation history, event projections, or user-grant state.
+
+Exact storage engine, retention duration, file permissions, maximum size, error handling when audit persistence fails, and correlation between retries and native executions remain open.

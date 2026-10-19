@@ -332,7 +332,27 @@ An environment variable entry in a runner's configuration whose value is owned b
 
 A temporary permission bounded to a single originating session and an explicitly approved tool, action, and resource scope. It cannot override a policy denial.
 
+### Bounded Pending Approval
+
+A pre-execution approval request temporarily awaiting an unavailable human responder, with a finite deadline after which execution is not authorized.
+
+### Deterministic Approval Rule
+
+An explicit and reproducible policy condition governing whether a covered tool invocation is allowed automatically, denied, or requires human approval.
+
+### Approval Scope Inheritance
+
+Application of a parent's valid, operation-scoped approval grant to a delegated child task only when that task and requested action are within the grant's authorized boundary.
+
+### Approval Decision Audit
+
+A durable local record of an approval request's identity, policy decision, actor, and outcome that does not store unrelated raw tool contents or replace native conversation history.
+
+### Session Autonomy Signal
+
+A per-session preference, such as Hermes YOLO state, indicating a request for reduced manual confirmations; it does not independently override an explicit central policy denial or prove a native approval gate is present.
+
 ## Not yet defined
 
-Central approval coverage, native hook reliability, unavailable-decision fail-closed behavior, approval-response correlation, and any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Central approval coverage and native hook reliability, particularly Hermes YOLO behavior and native MCP interception; the precise unattended-approval deadline, handling multiple pending prompts, response identity and expiry; path-resolution and command-effect analysis for deterministic rules; authorization scope and parent-to-child propagation; audit log retention and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 

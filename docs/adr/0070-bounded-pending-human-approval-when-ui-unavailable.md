@@ -1,0 +1,11 @@
+---
+status: accepted
+---
+
+# Keep unresolved human approvals pending for a bounded interval when the UI is absent
+
+When a native tool's central decision is to request human approval but the pshermes UI is unavailable, pshermes holds the request as a bounded pending approval rather than immediately rejecting it. The intercepted execution must remain paused; if no valid human decision arrives before the deadline, the call is denied. This helps autonomous sessions survive short periods of UI absence, at the cost of suspended runner capacity and additional expiration/race handling.
+
+This rule applies only if the Central Approval Coordinator is operational and an enforceable Native Approval Bridge can keep the call gated. If the coordinator or interception itself is unavailable, ADR-0069's fail-closed rule applies; pending status does not mean a native tool may run on its own.
+
+Hermes YOLO was requested as an exception to human waiting: treat verified per-session YOLO state as a signal for automatic permission where the central policy is otherwise eligible to grant it. Neither YOLO nor UI absence may override an explicit deny, expired/mismatched grant, or a missing/broken approval gate. Native YOLO behavior may suppress Hermes' own approval requests, so the effective interception path must be validated across pinned Hermes versions before this experience can be promised. The treatment of a central 'ask' rule when YOLO is on, exact deadline, UI reconnect, per-call correlation, and remaining native gaps are explicitly open.
