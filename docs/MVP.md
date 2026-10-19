@@ -4,6 +4,8 @@
 
 ## One user journey
 
+**Two required end-to-end paths:** `dsh WebUI → Hermes → Pi` and `dsh WebUI → Hermes → dsh`. The pshermes Control Plane connects them without putting the dsh agent loop between the WebUI and Hermes.
+
 ```text
 User
   └─ dsh WebUI (frontend/client; no dsh agent loop for Hermes chat)
