@@ -1,0 +1,11 @@
+---
+status: accepted
+---
+
+# Make pshermes-wide YOLO an all-or-nothing mode across Pi, Hermes and dsh
+
+Top-level YOLO counts as **active** only when every managed harness type can honor its requested unrestricted behavior and the required runner instances have adopted that behavior. pshermes does not silently offer a mixed profile where one harness is unrestricted and another still uses ordinary approvals. The alternative of partial application was rejected because it would make the name and user expectations misleading.
+
+The user's premise is broadly supported by known surface capabilities: Pi has no built-in permission popups unless extensions add them; Hermes exposes YOLO/off; dsh exposes a YOLO/unrestricted preset. These facts do **not** settle whether a particular installed version supports a safe live switch, whether a third-party Pi extension can restore a restricted policy, or whether native sessions currently in progress can adopt the profile without disruption. Consequently all-or-nothing compatibility remains a real activation requirement, not a hypothetical to discard.
+
+If any runner cannot adopt or validate the mode, pshermes must not report global YOLO as active. Atomic transition, what to do with already switched runtimes if another fails, runner offline at activation, and the impact on existing sessions require follow-up decisions.
