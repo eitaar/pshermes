@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0027
 ---
 
 # Keep secret credentials centrally and tool settings with each runtime

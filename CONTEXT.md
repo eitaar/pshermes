@@ -84,9 +84,9 @@ The condition in which pshermes cannot establish whether a child task completed,
 
 A configurable rule that decides whether a tool invocation is permitted, denied, or needs user approval based on its risk and scope.
 
-### Credential Store
+### Runtime Credential Store
 
-The shared authority for maintaining secret credentials used by pshermes integrations and runtimes.
+A runner-owned store of its own secret keys and authentication credentials. Possession of a credential does not grant another runner access to it.
 
 ### Runtime Tool Settings
 
@@ -116,10 +116,35 @@ A child task whose originating session has been closed but whose execution and r
 
 A tool-execution prohibition imposed by an applicable permission policy, distinct from a request for user approval.
 
-### Scoped Credential Injection
+### Prewarmed Runtime
 
-Provision of an authorized credential from the central store to a native tool or runtime for a limited purpose rather than unrestricted sharing.
+A runner started speculatively in anticipation of future work, before an actual task has been delegated to it.
+
+### Model–Harness Mapping
+
+A mapping from a selected model or task context to an eligible runner capable of executing it.
+
+### Session Event Projection
+
+A non-authoritative view of runtime events that can be reconciled with the runner's canonical conversation history.
+
+### Cached History Snapshot
+
+A retained, historical copy of a previously observed session view, kept separate from canonical runtime history.
+
+### Cooperative Cancellation
+
+A request to stop work that relies on acknowledgment and action by the owning runner rather than guaranteed immediate termination.
+
+### Task Inbox
+
+A durable destination for child-task progress and outcomes awaiting consumption by an originating session.
+
+### Scoped Approval Grant
+
+An approval bounded by tool, action scope, and validity constraints rather than unrestricted or permanent execution permission.
 
 ## Not yet defined
 
-Runtime supervision and startup retry bounds; criteria for safe session rebinding; retention and presentation of incomplete history; child-task cancellation and result-delivery timing; approval scope and revocation; secret lifetime and native-tool credential exposure remain open design decisions.
+The ownership and discovery of Model–Harness mappings; prediction and prewarm budgets; native session re-identification; event ordering and repair; snapshot retention limits; cancellation acknowledgments; task-result delivery races; scoped grant invalidation; runtime-owned credential access by shared-tool brokers remain open design questions.
+

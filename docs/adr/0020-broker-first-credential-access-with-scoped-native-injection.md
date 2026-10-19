@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0027
 ---
 
 # Prefer broker-held secrets with limited injection for native compatibility
