@@ -8,4 +8,4 @@ When a native Pi, Hermes, or dsh conversation is accessed after lazy reconnectio
 
 While validation or reconciliation is pending, the attempted input is held without dispatch; failure leaves the session in a stale/read-only or recovery-required state, with no silent submission to an unverified native conversation. A missing/changed native session identity requires explicit user-confirmed rebinding under ADR-0015. History gaps remain explicitly visible under ADR-0016; cached content must not be spliced into canonical history. Reconnection must not replay tool calls or child executions (ADRs 0115 and 0011).
 
-Definition of sufficient reconciliation (full versus incremental verified checkpoint), timeout, submit-queue persistence/cancellation and actions available when history APIs are unavailable remain open.
+Deferred unsent user input is saved durably through a Control Plane crash and is not automatically dispatched on restart; it requires subsequent reconciliation and an explicit user resume action (ADR-0123). Sufficient reconciliation, timeout, cancellation/edit UX, and unavailable-history handling remain open.

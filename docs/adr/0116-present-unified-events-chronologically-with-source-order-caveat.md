@@ -8,4 +8,4 @@ The default pshermes UI presents normalized runner and Control Plane events as a
 
 This is a **display ordering**, not a factual total order among independent native systems. The UI must retain source identity and task/session correlation from ADR-0113, and not claim that timestamps alone prove one independent task caused another. Within each native source, source-provided sequence/order should remain visible or be recoverable where known; unclear clock skew, late events and duplicate deliveries must not be silently presented as definitive execution order. Native canonical histories remain authoritative (ADR-0001).
 
-Choice of source wall-clock versus normalized receive timestamps, exact handling of timestamps missing or disagreeing, late-arriving event insertion and a possible optional grouped task view remain open.
+Native source occurrence timestamps take precedence for chronological presentation, and Control Plane receipt time is a labelled fallback if no source time exists (ADR-0120). Disagreeing clocks and late-arriving event insertion, plus an optional task-grouped view, remain open.

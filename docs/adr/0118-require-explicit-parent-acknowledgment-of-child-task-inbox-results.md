@@ -8,4 +8,4 @@ A child task's completed outcome is retained in its durable Task Inbox until its
 
 Acknowledgments must be correlated to a stable task/result identity and originate from the intended parent context; a duplicate acknowledgment must not consume unrelated results. The inbox may re-notify or redeliver an unacknowledged result, but doing so must not re-run child execution or repeat its side effects (ADRs 0011 and 0025). Parent closure and lazy reconnection do not erase pending results; separate retention policy governs how long they remain available.
 
-The exact acknowledgment protocol (including whether reading full content precedes acknowledgment), handling acknowledgment loss/crash, optional explicit user review and retention/cleanup after acknowledgment remain undecided.
+Once explicitly acknowledged, full result content remains available for a bounded retention interval, clearly marked as handled (ADR-0122). The exact acknowledgment protocol, acknowledgment loss/crash handling, optional user review and retention duration/cleanup remain open.
