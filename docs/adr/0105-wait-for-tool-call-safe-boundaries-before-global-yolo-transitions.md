@@ -8,4 +8,4 @@ When the user requests a Top-level YOLO ON or OFF transition while a native tool
 
 During the transition, new managed work admission remains blocked under ADR-0102 so that sessions do not begin under a mixed mode. A tool already in flight is governed by the mode and permission state in effect when it began; transition staging does not retroactively approve or revoke it. A runner with an unknown in-flight outcome does not count as at a verified safe boundary merely because the UI stopped streaming.
 
-What happens when a tool call never returns, how to recognize safe points across nested/parallel tool calls, and the maximum wait duration remain open. No force-cancel or automatic retry is decided here.
+If an in-flight tool call does not reach the safe boundary within a bounded timeout, abandon the proposed mode transition without cancelling or retrying the tool call (ADR-0109). How to recognize safe points across parallel tool calls, the exact configured maximum wait, and transition cleanup remain open.
