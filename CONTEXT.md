@@ -60,6 +60,42 @@ A policy grant or restriction specifying which tools a given agent runtime may u
 
 The access boundary that enforces permissions when agent runtimes invoke shared tools. Runtime-specific tools remain subject to their native permission controls.
 
+### Global Session ID
+
+A pshermes-assigned identifier for a session that stays distinct from its owning runtime's session identifier.
+
+### Native Session ID
+
+A runtime-assigned identifier that the runtime uses to access or resume a session.
+
+### Session Mapping
+
+The association between a Global Session ID, an owning agent runtime, and the corresponding Native Session ID.
+
+### History Reconciliation
+
+The process of updating a cached session view against the owning runtime's authoritative conversation history after a disconnection or interruption.
+
+### Unknown Task Outcome
+
+The condition in which pshermes cannot establish whether a child task completed, failed, or performed some of its requested work.
+
+### Tool Approval Policy
+
+A configurable rule that decides whether a tool invocation is permitted, denied, or needs user approval based on its risk and scope.
+
+### Credential Store
+
+The shared authority for maintaining secret credentials used by pshermes integrations and runtimes.
+
+### Runtime Tool Settings
+
+The configuration of a particular runtime's tool behavior and availability, distinct from ownership of its secret credentials.
+
+### Runtime Availability
+
+Whether an agent runtime is currently able to accept a new session or continue work.
+
 ## Not yet defined
 
-The exact session identity and event synchronization contracts, session recovery edge cases, child-task cancellation/retry semantics, tool approval flows, and credential isolation remain design questions.
+Native session re-identification and missing history, child-task cancellation and result delivery races, approval conflict precedence, runtime use of centrally held credentials, and post-start-failure alternate-runtime selection remain open design decisions.
