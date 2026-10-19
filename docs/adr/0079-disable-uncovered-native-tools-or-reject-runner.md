@@ -8,4 +8,4 @@ When an agent runtime's Native Approval Bridge does not intercept a particular i
 
 If disabling is not possible or cannot be verified, pshermes rejects the runner for that centrally enforced execution profile rather than silently offering an unaudited bypass. This favors useful partial harness functionality over rejecting all runners that contain a nonconforming plugin, while preserving the fail-closed intent of ADR-0069. This guarantee applies to tool execution paths within testable native coverage, not arbitrary OS actions initiated outside the tool gate.
 
-Coverage checks at startup, plugin reloads, supported native versions, MCP tool enumeration, indirect execution channels, and clean error reporting are implementation requirements needing per-runner validation.
+The approved tool set is frozen for each running instance: new tools/plugins cannot become executable until restart-time validation (ADR-0082). Coverage checks at startup, native change detection and disabling, supported runner versions, MCP tool enumeration, indirect execution channels, and clean error reporting still require per-runner validation.

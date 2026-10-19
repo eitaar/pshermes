@@ -372,7 +372,23 @@ An operating condition in which central approval decisions remain enforced but d
 
 A native tool execution path that has not been demonstrated to pass through an effective pshermes pre-execution approval gate.
 
+### Unclassified Tool Effect
+
+A proposed tool action whose resource targets or consequential effects cannot be reliably bounded from the available pre-execution information.
+
+### MCP Restart Quarantine
+
+A runner state in which an MCP registration has been removed from pshermes while the native runner still holds an older loaded configuration, so it cannot accept new work until an explicit safe restart.
+
+### Frozen Tool Set
+
+The set of native tools and plugin capabilities verified at a runner's startup and allowed under its active approval-gated execution profile. Newly introduced tool capabilities remain unavailable until revalidation on restart.
+
+### Child Working Directory
+
+The working directory assigned to a delegated child execution and used to evaluate ordinary workspace-local tool activity for that child, independent of the parent's working directory.
+
 ## Not yet defined
 
-Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace-boundary verification, special protected files, unknown or indirect command effects (Q82); an active runner's stale MCP registration behavior after manual-restart-required changes (Q83); degraded audit notification, replay gaps and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
+Approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace-boundary verification, separately protected paths (Q87), and explicit child workspace authorization (Q86); in-flight actions and restart behavior during MCP quarantine (Q88); degraded audit notification, replay gaps and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; the scope and ownership of Essential Normalized Events (Q65) is undecided, including whether runner and Control Plane activity share an event timeline; required fields, cross-origin ordering, replay and projection behavior; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
 
