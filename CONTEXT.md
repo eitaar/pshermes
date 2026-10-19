@@ -586,7 +586,11 @@ Containment of affected local native runners while a user invalidates a compromi
 
 ### Hermes-first MVP Vertical Slice
 
-A first implementation milestone proving local delegation from a Hermes-owned parent session to independent dsh and Pi native child tasks, with status and results returned to the Hermes parent through pshermes' minimal Control Plane, before broad operational hardening.
+A first implementation milestone in which the user accesses a Hermes-owned parent conversation through the dsh WebUI and Hermes delegates independent tasks to dsh or Pi through pshermes, without routing the Hermes parent conversation through the dsh agent loop.
+
+### dsh WebUI Entry Point
+
+The existing dsh user-facing web interface serving as the initial pshermes client for a Hermes-owned conversation, distinct from dsh running an agent task.
 
 ## Not yet defined
 
