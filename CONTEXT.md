@@ -36,6 +36,10 @@ Cross-runtime metadata and references that let pshermes identify and reach sessi
 
 The selection of the agent runtime for a new session. A default may depend on task context, and the user can override it before a session is bound to its runtime.
 
+### Harness Selector
+
+The control that sets a routing decision for a session that has not yet bound to a runtime, and shows which runtime owns the current session. It is a separate decision from model selection, and it never rebinds an established session.
+
 ### Cached Session View
 
 A potentially stale, non-authoritative representation of a runtime-owned session that may remain readable when the owning runtime is unavailable.

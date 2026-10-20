@@ -50,6 +50,6 @@ Deferring functionality does **not** mean an unsafe integration can pretend its 
 
 Before opening another ADR, ask: **Does the team need this irreversible product/domain choice to finish the next runnable vertical slice?** If not, put it in a later issue or a test note; do not generate more speculative edge-case ADRs. Keep `CONTEXT.md` as a glossary and preserve prior accepted ADRs. Track implementation subtasks and genuine blockers in GitHub Issues.
 
-## Open implementation decision
+## Settled implementation decision
 
-**How should dsh WebUI select and route a Hermes-owned conversation into the local Control Plane?** Use an actual supported UI extension or the smallest compatible patch/bridge; verify the upstream surface before committing to either. Q104 (global YOLO vs. MCP restart quarantine) stays unresolved.
+**How the dsh WebUI selects and routes a runtime-owned conversation.** The WebUI creates the session through the DSH session store and replaces the composer and conversation view through client Slots, writing standard session events; the agent factory is not replaced (ADR-0133). The Control Plane runs as a service inside the DSH host process, so the browser reaches it through the existing API Gateway and no separate port or origin policy is introduced. Demo runtimes start unrestricted only in the processes pshermes launches (ADR-0134). Q104 (global YOLO vs. MCP restart quarantine) stays unresolved, and a directly Pi-owned conversation from the Harness selector is post-MVP.
