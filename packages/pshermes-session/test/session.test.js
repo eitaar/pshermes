@@ -26,6 +26,7 @@ function host() {
   const workspace = {
     id: 'poc', path: '/poc', sessionIds: [],
     async attachSession(id) { this.sessionIds = [id] },
+    async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id) },
   }
   const ctx = {
     logger: () => ({ error() {} }),

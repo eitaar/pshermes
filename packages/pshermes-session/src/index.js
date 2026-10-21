@@ -114,8 +114,13 @@ export async function apply(ctx, config = {}) {
 
     try {
       await workspace.attachSession(session.id)
-      // attachSession can resolve while membership is filtered out later, so
-      // confirm the sidebar-visible list actually carries the id.
+      // attachSession skips its path check for an id the record already lists,
+      // so a recreated session can stay filtered out. Detach and re-attach once
+      // to force the validating path.
+      if (!workspace.sessionIds.includes(session.id)) {
+        await workspace.detachSession(session.id)
+        await workspace.attachSession(session.id)
+      }
       if (!workspace.sessionIds.includes(session.id)) {
         throw new Error(`session ${session.id} is attached but filtered from sessionIds`)
       }
