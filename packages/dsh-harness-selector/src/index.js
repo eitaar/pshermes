@@ -5,9 +5,13 @@
  * TypeScript plugin entry only loads where the launcher transpiles (source
  * launch), so a `.ts` entry here would fail on `dsh --profile <name>`.
  *
- * This step proves only that the plugin mounts into an existing dsh profile and
- * comes back out without disturbing ordinary chat. The mount is recorded to a
- * file because dsh's default log level keeps an info line off stdout.
+ * What this step tests, on the pinned dsh build:
+ *   1. a session can be created with no Agent behind it;
+ *   2. it can be attached to a workspace, which is what puts it in the sidebar;
+ *   3. it survives a host restart when the plugin also owns its persistence
+ *      handle (the JSONL provider adopts the handle and routes by session id).
+ *
+ * It does not replace the composer or the conversation view yet.
  */
 
 import { appendFileSync } from 'node:fs'
@@ -16,8 +20,8 @@ import { join } from 'node:path'
 
 export const name = 'pshermes-harness-selector'
 
-/** Services this plugin needs before it activates. */
-export const inject = []
+/** Services that must exist before this plugin activates. */
+export const inject = ['sessions', 'sessionPersistence', 'workspaceRegistry']
 
 const marker = join(tmpdir(), 'pshermes-poc-mount.log')
 
@@ -29,16 +33,67 @@ function record(line) {
   }
 }
 
+const SESSION_ID = 'session-pshermes-poc'
+
 /**
- * Mount the plugin.
+ * Mount the plugin and publish one persisted, agentless session into the
+ * workspace for its directory.
  * @param ctx - the Cordis context handed to this plugin.
- * @param config - the profile row's config, unused for now.
+ * @param config - the profile row's config; `cwd` overrides the work directory.
  */
-export function apply(ctx, config = {}) {
-  record(`mounted pid=${process.pid} cwd=${process.cwd()} config=${JSON.stringify(config)}`)
+export async function apply(ctx, config = {}) {
+  const cwd = config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
+  record(`mounted pid=${process.pid} target=${cwd}`)
 
   ctx.effect(() => {
     record('effect ready')
     return () => record('effect teardown')
   }, 'pshermes.harnessSelector.lifecycle')
+
+  try {
+    const registry = ctx.workspaceRegistry
+    const workspace =
+      (await registry.resolveByPath(cwd)) ?? (await registry.create(cwd))
+    record(`workspace id=${workspace.id} path=${workspace.path}`)
+
+    // Adopt an already-persisted session on a later boot; otherwise publish one.
+    const existing = ctx.sessions.get(SESSION_ID)
+    let session = existing
+    let handle
+    if (session === undefined) {
+      try {
+        if (await ctx.sessionPersistence.stat(SESSION_ID)) {
+          handle = await ctx.sessionPersistence.open(SESSION_ID, 'write')
+          const restored = await handle.read()
+          session = ctx.sessions.prepare(SESSION_ID, {
+            seed: restored.events,
+            meta: structuredClone(handle.header),
+            inheritedEventCount: handle.inheritedEventCount,
+            eventState: restored.eventState,
+          })
+          record(`reopened/adopted persisted session ${session.id}`)
+        } else {
+          session = ctx.sessions.prepare(SESSION_ID, { meta: { cwd } })
+          handle = await ctx.sessionPersistence.create(session.header)
+          record(`persistence handle opened for ${SESSION_ID}`)
+        }
+        await handle.flush()
+        ctx.effect(function* publish() {
+          yield () => handle.close()
+          yield ctx.sessions.enter(session)
+          ctx.sessions.announce(session)
+        }, 'pshermes.harnessSelector.publish')
+      } catch (error) {
+        await handle?.close()
+        throw error
+      }
+    } else {
+      record(`session already live: ${session.id}`)
+    }
+
+    await workspace.attachSession(session.id)
+    record(`attached ${session.id}; sessionIds=[${workspace.sessionIds.join(',')}]`)
+  } catch (error) {
+    record(`FAILED ${error?.name}: ${error?.message}`)
+  }
 }
