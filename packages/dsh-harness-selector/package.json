@@ -1,0 +1,24 @@
+{
+  "name": "@pshermes/dsh-harness-selector",
+  "version": "0.0.1",
+  "private": true,
+  "description": "PS PoC: pshermes Harness selector plugin for the dsh WebUI",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

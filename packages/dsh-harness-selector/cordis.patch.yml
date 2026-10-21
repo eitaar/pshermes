@@ -1,0 +1,8 @@
+# pshermes Harness selector: this package's own profile layer.
+#
+# Applied as one insert over the composed profile, like any bundle layer.
+# Keeping the row here means installing the package is enough to load it, and
+# removing the dependency removes the row with it.
+- insert:
+    - id: pshermes-harness-selector
+      name: '@pshermes/dsh-harness-selector'
