@@ -1,0 +1,157 @@
+/**
+ * Minimal RFC 6455 JSON-RPC client for the local Hermes gateway.
+ *
+ * Node's built-in WebSocket did not complete the upgrade against Hermes 0.22.2,
+ * while a raw socket handshake did, so this speaks the framing directly and
+ * has no dependencies. Text frames only; the gateway sends one JSON document
+ * per frame.
+ */
+
+import { request } from 'node:http'
+import { randomBytes } from 'node:crypto'
+
+const PROTOCOL = 'hermes-gateway-v1'
+
+/**
+ * Open one authenticated gateway socket.
+ * @param options - loopback port and the process session token.
+ * @returns the connected client.
+ */
+export function connectGateway({ port, token, host = '127.0.0.1' }) {
+  return new Promise((resolve, reject) => {
+    const key = randomBytes(16).toString('base64')
+    const req = request({
+      host, port, path: `/api/ws?token=${encodeURIComponent(token)}`,
+      headers: {
+        Connection: 'Upgrade', Upgrade: 'websocket',
+        'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Protocol': PROTOCOL,
+      },
+    })
+    req.on('upgrade', (response, socket, head) => {
+      if (response.statusCode !== 101) {
+        socket.destroy()
+        reject(new Error(`hermes gateway refused the upgrade: ${response.statusCode}`))
+        return
+      }
+      const client = new GatewayClient(socket)
+      if (head.length > 0) client.feed(head)
+      resolve(client)
+    })
+    req.on('response', response => {
+      response.resume()
+      reject(new Error(`hermes gateway answered ${response.statusCode} instead of upgrading`))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+class GatewayClient {
+  #socket
+  #buffer = Buffer.alloc(0)
+  #nextId = 1
+  #pending = new Map()
+  #closed = false
+
+  constructor(socket) {
+    this.#socket = socket
+    socket.on('data', chunk => this.feed(chunk))
+    socket.on('close', () => this.#fail(new Error('hermes gateway closed the socket')))
+    socket.on('error', error => this.#fail(error))
+  }
+
+  /** Accept raw bytes from the socket and dispatch complete frames. */
+  feed(chunk) {
+    this.#buffer = Buffer.concat([this.#buffer, chunk])
+    for (;;) {
+      const frame = this.#readFrame()
+      if (frame === undefined) return
+      if (frame.opcode === 0x8) { this.#fail(new Error('hermes gateway sent close')); return }
+      if (frame.opcode === 0x9) { this.#write(0xa, frame.payload); continue }
+      if (frame.opcode !== 0x1) continue
+      let message
+      try { message = JSON.parse(frame.payload.toString('utf8')) } catch { continue }
+      this.#dispatch(message)
+    }
+  }
+
+  #dispatch(message) {
+    if (message.id !== undefined && this.#pending.has(message.id)) {
+      const { resolve, reject } = this.#pending.get(message.id)
+      this.#pending.delete(message.id)
+      if (message.error) reject(new Error(message.error.message ?? 'hermes gateway error'))
+      else resolve(message.result)
+      return
+    }
+    const params = message.params ?? {}
+    if (message.method === 'event' && typeof params.type === 'string') {
+      this.#listeners?.(params.type, params.payload ?? {})
+    }
+  }
+
+  #listeners
+
+  /** Subscribe to gateway events. */
+  onEvent(listener) { this.#listeners = listener }
+
+  /** Send one JSON-RPC request and await its result. */
+  request(method, params) {
+    if (this.#closed) return Promise.reject(new Error('hermes gateway socket is closed'))
+    const id = this.#nextId++
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject })
+      this.#write(0x1, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method, params }), 'utf8'))
+    })
+  }
+
+  #readFrame() {
+    if (this.#buffer.length < 2) return undefined
+    const opcode = this.#buffer[0] & 0x0f
+    let length = this.#buffer[1] & 0x7f
+    let offset = 2
+    if (length === 126) {
+      if (this.#buffer.length < 4) return undefined
+      length = this.#buffer.readUInt16BE(2); offset = 4
+    } else if (length === 127) {
+      if (this.#buffer.length < 10) return undefined
+      length = Number(this.#buffer.readBigUInt64BE(2)); offset = 10
+    }
+    if (this.#buffer.length < offset + length) return undefined
+    const payload = this.#buffer.subarray(offset, offset + length)
+    this.#buffer = this.#buffer.subarray(offset + length)
+    return { opcode, payload }
+  }
+
+  #write(opcode, payload) {
+    if (this.#closed) return
+    const mask = randomBytes(4)
+    const length = payload.length
+    let header
+    if (length < 126) header = Buffer.from([0x80 | opcode, 0x80 | length])
+    else if (length < 65536) {
+      header = Buffer.alloc(4); header[0] = 0x80 | opcode; header[1] = 0x80 | 126; header.writeUInt16BE(length, 2)
+    } else {
+      header = Buffer.alloc(10); header[0] = 0x80 | opcode; header[1] = 0x80 | 127
+      header.writeBigUInt64BE(BigInt(length), 2)
+    }
+    const masked = Buffer.from(payload)
+    for (let index = 0; index < masked.length; index += 1) masked[index] ^= mask[index % 4]
+    this.#socket.write(Buffer.concat([header, mask, masked]))
+  }
+
+  #fail(error) {
+    if (this.#closed) return
+    this.#closed = true
+    for (const { reject } of this.#pending.values()) reject(error)
+    this.#pending.clear()
+    this.#socket.destroy()
+  }
+
+  /** Close the socket. */
+  close() {
+    if (this.#closed) return
+    this.#closed = true
+    this.#socket.destroy()
+  }
+}

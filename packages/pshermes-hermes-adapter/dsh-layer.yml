@@ -1,0 +1,6 @@
+# pshermes Hermes adapter layer.
+- insert:
+    - id: pshermes-hermes-adapter
+      name: '@pshermes/hermes-adapter'
+      config:
+        sessionId: session-pshermes-poc
