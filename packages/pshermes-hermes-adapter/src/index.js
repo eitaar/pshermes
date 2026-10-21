@@ -134,46 +134,90 @@ export function install(ctx, config = {}, deps) {
       log.info('hermes session created: %s', nativeSessionId)
     }
 
-    const reply = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('hermes turn timed out')), TURN_TIMEOUT_MS)
-      let collected = ''
-      gateway.onEvent((type, payload) => {
-        if (type === 'message.delta' && typeof payload.text === 'string') collected += payload.text
-        else if (type === 'message.complete') {
-          clearTimeout(timer)
-          resolve(typeof payload.text === 'string' && payload.text !== '' ? payload.text : collected)
-        } else if (type === 'error') {
-          clearTimeout(timer)
-          reject(new Error(payload.message ?? 'hermes reported an error'))
-        }
-      })
-      gateway.request('prompt.submit', { session_id: nativeSessionId, text })
-        .catch(error => { clearTimeout(timer); reject(error) })
-    })
-
-    const { events } = await ctx.sessionQuery.readSession(sessionId)
-    const turn = events.reduce(
-      (last, event) => event.type === 'turn/start' ? Math.max(last, event.data.turn) : last, 0) + 1
-    session.append('turn/start', { turn })
-    session.append('user/message', {
-      id: randomUUID(),
-      role: 'user',
-      source: { kind: 'user', rpcId: attempt.request.requestId },
-      content: [{ type: 'text', text }],
-    }, { surfaceOp: 'append' })
-    session.append('step/start', { turn, step: 1 })
-    // Provider identity names Hermes so the transcript is not mistaken for dsh output.
-    session.append('assistant/message', {
-      turn,
-      step: 1,
-      stream: [],
-      message: {
+    // Nothing is written until Hermes actually starts answering, so a failed
+    // submit leaves no dangling turn and no user message.
+    let turn
+    let started = false
+    let committedSeq
+    let messageId
+    const startTurn = async () => {
+      const { events } = await ctx.sessionQuery.readSession(sessionId)
+      turn = events.reduce(
+        (last, event) => event.type === 'turn/start' ? Math.max(last, event.data.turn) : last, 0) + 1
+      messageId = randomUUID()
+      session.append('turn/start', { turn })
+      session.append('user/message', {
         id: randomUUID(),
+        role: 'user',
+        source: { kind: 'user', rpcId: attempt.request.requestId },
+        content: [{ type: 'text', text }],
+      }, { surfaceOp: 'append' })
+      session.append('step/start', { turn, step: 1 })
+      started = true
+    }
+    let commitChain = Promise.resolve()
+    const doCommit = async partial => {
+      if (!started) await startTurn()
+      const message = {
+        id: messageId,
         role: 'assistant',
         source: { kind: 'model', provider: 'hermes', model: nativeSessionId },
-        content: [{ type: 'text', text: reply }],
-      },
-    }, { surfaceOp: 'append' })
+        content: [{ type: 'text', text: partial }],
+      }
+      // Progressive rendering through the unchanged Chat view: each update
+      // replaces the previous partial assistant node in the surface.
+      const surfaceOp = committedSeq === undefined
+        ? 'append'
+        : { op: 'replace', startSeq: committedSeq, endSeq: committedSeq }
+      committedSeq = session.append('assistant/message', { turn, step: 1, stream: [], message }, { surfaceOp }).seq
+      await ctx.sessions.flush(session)
+    }
+    // One commit at a time: a throttled partial must never land after the final text.
+    const commit = partial => (commitChain = commitChain.then(() => doCommit(partial)))
+    const closeFailedTurn = async error => {
+      if (!started) return
+      try {
+        session.append('step/end', { turn, step: 1 })
+        session.append('turn/end', { turn, reason: { kind: 'error', error: { message: String(error?.message ?? error), code: 'UNKNOWN' } } })
+        await ctx.sessions.flush(session)
+      } catch (flushError) {
+        log.error('could not close the failed turn: %s', flushError?.message)
+      }
+    }
+
+    const INTERVAL_MS = 700
+    let lastCommit = 0
+    let reply
+    try {
+      reply = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('hermes turn timed out')), TURN_TIMEOUT_MS)
+        let collected = ''
+        gateway.onEvent((type, payload) => {
+          if (type === 'message.delta' && typeof payload.text === 'string') {
+            collected += payload.text
+            const now = Date.now()
+            if (collected.trim() !== '' && now - lastCommit >= INTERVAL_MS) {
+              lastCommit = now
+              void commit(collected).catch(error => log.error('partial commit failed: %s', error?.message))
+            }
+          } else if (type === 'message.complete') {
+            clearTimeout(timer)
+            resolve(typeof payload.text === 'string' && payload.text !== '' ? payload.text : collected)
+          } else if (type === 'error') {
+            clearTimeout(timer)
+            reject(new Error(payload.message ?? 'hermes reported an error'))
+          }
+        })
+        gateway.request('prompt.submit', { session_id: nativeSessionId, text })
+          .catch(error => { clearTimeout(timer); reject(error) })
+      })
+    } catch (error) {
+      await closeFailedTurn(error)
+      throw error
+    }
+
+    commitChain = commitChain.then(() => doCommit(reply))
+    await commitChain
     session.append('step/end', { turn, step: 1 })
     session.append('turn/end', { turn, reason: { kind: 'completed' } })
     await ctx.sessions.flush(session)

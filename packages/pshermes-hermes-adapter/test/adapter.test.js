@@ -9,7 +9,14 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
   const requests = []
   const listeners = []
   let onEvent
-  const session = { id: sessionId, append(type, data, options) { events.push({ type, data, ...options }) } }
+  const session = {
+    id: sessionId,
+    append(type, data, options) {
+      const event = { type, data, seq: events.length, ...options }
+      events.push(event)
+      return event
+    },
+  }
   const gateway = {
     onEvent(listener) { onEvent = listener },
     close() {},
@@ -54,7 +61,7 @@ test('forwards the turn to Hermes and records its reply', async () => {
   assert.deepEqual(requests.map(r => r.method), ['session.create', 'prompt.submit'])
   assert.equal(requests[1].params.session_id, 'native-1')
   assert.equal(requests[1].params.text, 'こんにちは')
-  const assistant = events.find(e => e.type === 'assistant/message')
+  const assistant = events.filter(e => e.type === 'assistant/message').at(-1)
   assert.equal(assistant.data.message.content[0].text, 'hermes says hi')
   assert.equal(assistant.data.message.source.provider, 'hermes')
   assert.equal(events.at(-1).type, 'turn/end')
