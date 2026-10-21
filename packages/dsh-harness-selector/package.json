@@ -11,14 +11,14 @@
   },
   "files": [
     "src",
-    "cordis.patch.yml"
+    "dsh-layer.yml"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": "./dsh-layer.yml"
     }
   }
 }

@@ -1,5 +1,10 @@
 # pshermes Harness selector: this package's own profile layer.
 #
+# Dialect: a DSH loader patch list, not JSON Patch. Entries are either
+# id-targeted rows or `insert:` lists (the format of dsh-base's own
+# cordis.patch.yml). A schema that expects op/path/value does not describe this
+# file; `dsh pshermes-poc --dump-config` parses it and prints the row.
+#
 # Applied as one insert over the composed profile, like any bundle layer.
 # Keeping the row here means installing the package is enough to load it, and
 # removing the dependency removes the row with it.
