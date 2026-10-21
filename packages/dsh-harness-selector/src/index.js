@@ -24,6 +24,7 @@ export const name = 'pshermes-harness-selector'
 export const inject = ['sessions', 'sessionPersistence', 'workspaceRegistry']
 
 const marker = join(tmpdir(), 'pshermes-poc-mount.log')
+const SESSION_ID = 'session-pshermes-poc'
 
 function record(line) {
   try {
@@ -33,8 +34,6 @@ function record(line) {
   }
 }
 
-const SESSION_ID = 'session-pshermes-poc'
-
 /**
  * Mount the plugin and publish one persisted, agentless session into the
  * workspace for its directory.
@@ -43,6 +42,11 @@ const SESSION_ID = 'session-pshermes-poc'
  */
 export async function apply(ctx, config = {}) {
   const cwd = config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
+  const log = ctx.logger ? ctx.logger('pshermes') : undefined
+  const fail = (error, where) => {
+    record(`FAILED ${where} ${error?.name}: ${error?.message}`)
+    log?.error?.(`pshermes harness selector: ${where} failed`, error)
+  }
   record(`mounted pid=${process.pid} target=${cwd}`)
 
   ctx.effect(() => {
@@ -50,17 +54,18 @@ export async function apply(ctx, config = {}) {
     return () => record('effect teardown')
   }, 'pshermes.harnessSelector.lifecycle')
 
+  /** Disposer for the publication effect; released if attachment fails. */
+  let disposePublish
+
   try {
     const registry = ctx.workspaceRegistry
     const workspace =
       (await registry.resolveByPath(cwd)) ?? (await registry.create(cwd))
     record(`workspace id=${workspace.id} path=${workspace.path}`)
 
-    // Adopt an already-persisted session on a later boot; otherwise publish one.
-    const existing = ctx.sessions.get(SESSION_ID)
-    let session = existing
-    let handle
+    let session = ctx.sessions.get(SESSION_ID)
     if (session === undefined) {
+      let handle
       try {
         if (await ctx.sessionPersistence.stat(SESSION_ID)) {
           handle = await ctx.sessionPersistence.open(SESSION_ID, 'write')
@@ -78,22 +83,37 @@ export async function apply(ctx, config = {}) {
           record(`persistence handle opened for ${SESSION_ID}`)
         }
         await handle.flush()
-        ctx.effect(function* publish() {
-          yield () => handle.close()
-          yield ctx.sessions.enter(session)
-          ctx.sessions.announce(session)
-        }, 'pshermes.harnessSelector.publish')
       } catch (error) {
-        await handle?.close()
+        await handle?.close().catch(() => {})
         throw error
       }
+
+      // Own the resources this activation created, in reverse order.
+      disposePublish = ctx.effect(function* publish() {
+        yield () => handle.close()
+        yield ctx.sessions.enter(session)
+        ctx.sessions.announce(session)
+      }, 'pshermes.harnessSelector.publish')
     } else {
       record(`session already live: ${session.id}`)
     }
 
-    await workspace.attachSession(session.id)
+    try {
+      await workspace.attachSession(session.id)
+      // attachSession can resolve while membership is filtered out later, so
+      // confirm the sidebar-visible list actually carries the id.
+      if (!workspace.sessionIds.includes(session.id)) {
+        throw new Error(`session ${session.id} is attached but filtered from sessionIds`)
+      }
+    } catch (error) {
+      await disposePublish?.()
+      disposePublish = undefined
+      throw error
+    }
+
     record(`attached ${session.id}; sessionIds=[${workspace.sessionIds.join(',')}]`)
   } catch (error) {
-    record(`FAILED ${error?.name}: ${error?.message}`)
+    fail(error, 'activation')
+    throw error
   }
 }
