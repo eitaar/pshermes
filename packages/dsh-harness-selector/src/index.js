@@ -83,17 +83,20 @@ export async function apply(ctx, config = {}) {
           record(`persistence handle opened for ${SESSION_ID}`)
         }
         await handle.flush()
+        // Registration can fail if the host stops during the awaited setup.
+        disposePublish = ctx.effect(function* publish() {
+          yield () => handle.close()
+          yield ctx.sessions.enter(session)
+          ctx.sessions.announce(session)
+        }, 'pshermes.harnessSelector.publish')
       } catch (error) {
-        await handle?.close().catch(() => {})
+        try {
+          await handle?.close()
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], 'Session setup and cleanup failed')
+        }
         throw error
       }
-
-      // Own the resources this activation created, in reverse order.
-      disposePublish = ctx.effect(function* publish() {
-        yield () => handle.close()
-        yield ctx.sessions.enter(session)
-        ctx.sessions.announce(session)
-      }, 'pshermes.harnessSelector.publish')
     } else {
       record(`session already live: ${session.id}`)
     }
@@ -106,8 +109,11 @@ export async function apply(ctx, config = {}) {
         throw new Error(`session ${session.id} is attached but filtered from sessionIds`)
       }
     } catch (error) {
-      await disposePublish?.()
-      disposePublish = undefined
+      try {
+        await disposePublish?.()
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'Session attachment and cleanup failed')
+      }
       throw error
     }
 

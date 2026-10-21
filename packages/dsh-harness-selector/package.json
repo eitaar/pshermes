@@ -9,6 +9,9 @@
     ".": "./src/index.js",
     "./package.json": "./package.json"
   },
+  "scripts": {
+    "test": "node --test"
+  },
   "files": [
     "src",
     "dsh-layer.yml"
