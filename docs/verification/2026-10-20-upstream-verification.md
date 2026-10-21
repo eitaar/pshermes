@@ -44,6 +44,7 @@ Pinned versions: dsh `0.2.1-rc.2`, commit `687f282` (`package.json` version and 
 | The agent factory slot is single-occupant; `AgentLoop` registers itself | verified | `packages/core/agent/src/index.ts` (`setFactory` throws on a second registration), `packages/core/agent-loop/src/index.ts` |
 | Approval policy is per session, read from the last `approval/policy` event | verified | `docs/subsystems/approval.md` (`effectivePolicy(session)`) |
 | `ctx.permissionPresets.set(session, name)` switches one session's preset through each knob setter | verified | `docs/subsystems/permission-presets.md` |
+| The web profile actually composes the permission-preset layer | verified | `packages/bundle/base/package.json` (`@deepseek-ai/dsh-permission-presets`), `~/.dsh/profiles/web/package.json` (bundles `dsh-base`) |
 | Shipped presets include `danger-full-access` (sandbox `danger-full-access`, approval `never`) | verified | `docs/subsystems/permission-presets.md` |
 | `ctx.sessions.create()` is independent of the Agent lifecycle; a session published outside it persists nothing | verified | `docs/subsystems/session.md` (`ctx.sessions`) |
 | Sidebar membership is the workspace record's `sessionIds`, filtered by `candidateMatches`; `attachSession` requires the session header cwd to realpath-match the workspace path | verified | `packages/workspace/workspace/src/entity.ts` (`sessionIds`, `attachSession`) |
