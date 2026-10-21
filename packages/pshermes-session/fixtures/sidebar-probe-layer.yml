@@ -1,0 +1,6 @@
+# Opt-in verification overlay; not part of the installed plugin bundle.
+- insert:
+    - id: pshermes-sidebar-probe
+      name: './sidebar-probe.mjs'
+      config:
+        sessionId: session-pshermes-poc

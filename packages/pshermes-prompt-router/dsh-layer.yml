@@ -1,0 +1,4 @@
+# pshermes prompt router layer.
+- insert:
+    - id: pshermes-prompt-router
+      name: '@pshermes/prompt-router'

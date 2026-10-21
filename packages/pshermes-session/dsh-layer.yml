@@ -1,0 +1,6 @@
+# pshermes session owner layer.
+- insert:
+    - id: pshermes-session
+      name: '@pshermes/session'
+      config:
+        sessionId: session-pshermes-poc

@@ -11,7 +11,8 @@
  *   3. it survives a host restart when the plugin also owns its persistence
  *      handle (the JSONL provider adopts the handle and routes by session id).
  *
- * It does not replace the composer or the conversation view yet.
+ * Its browser entry replaces only the PoC composer. Responses are synthetic;
+ * the native Chat view displays the stored standard events.
  */
 
 import { appendFileSync } from 'node:fs'
@@ -21,10 +22,9 @@ import { join } from 'node:path'
 export const name = 'pshermes-harness-selector'
 
 /** Services that must exist before this plugin activates. */
-export const inject = ['sessions', 'sessionPersistence', 'workspaceRegistry']
+export const inject = ['sessions', 'sessionPersistence', 'sessionQuery', 'workspaceRegistry']
 
 const marker = join(tmpdir(), 'pshermes-poc-mount.log')
-const SESSION_ID = 'session-pshermes-poc'
 
 function record(line) {
   try {
@@ -35,13 +35,18 @@ function record(line) {
 }
 
 /**
- * Mount the plugin and publish one persisted, agentless session into the
- * workspace for its directory.
+ * Mount the plugin and publish the configured persisted session into the
+ * workspace for its directory. It owns no composer and no transport: the
+ * standard dsh input stays in place and @pshermes/prompt-router routes it.
  * @param ctx - the Cordis context handed to this plugin.
  * @param config - the profile row's config; `cwd` overrides the work directory.
  */
 export async function apply(ctx, config = {}) {
   const cwd = config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
+  const SESSION_ID = config.sessionId
+  if (typeof SESSION_ID !== 'string' || SESSION_ID === '') {
+    throw new Error('pshermes-session: config.sessionId is required')
+  }
   const log = ctx.logger ? ctx.logger('pshermes') : undefined
   const fail = (error, where) => {
     record(`FAILED ${where} ${error?.name}: ${error?.message}`)
@@ -66,10 +71,12 @@ export async function apply(ctx, config = {}) {
     let session = ctx.sessions.get(SESSION_ID)
     if (session === undefined) {
       let handle
+      let storedCount = 0
       try {
         if (await ctx.sessionPersistence.stat(SESSION_ID)) {
           handle = await ctx.sessionPersistence.open(SESSION_ID, 'write')
           const restored = await handle.read()
+          storedCount = restored.events.length
           session = ctx.sessions.prepare(SESSION_ID, {
             seed: restored.events,
             meta: structuredClone(handle.header),
@@ -82,11 +89,15 @@ export async function apply(ctx, config = {}) {
           handle = await ctx.sessionPersistence.create(session.header)
           record(`persistence handle opened for ${SESSION_ID}`)
         }
-        await handle.flush()
-        // Registration can fail if the host stops during the awaited setup.
-        disposePublish = ctx.effect(function* publish() {
+        // Enter before the public live-log read, but announce only after saving
+        // constructor events: they never re-emit through session/event.
+        disposePublish = await ctx.effect(async function* publish() {
           yield () => handle.close()
           yield ctx.sessions.enter(session)
+          const { events } = await ctx.sessionQuery.readSession(session.id)
+          const suffix = events.slice(storedCount)
+          if (suffix.length > 0) await handle.append(suffix)
+          await handle.flush()
           ctx.sessions.announce(session)
         }, 'pshermes.harnessSelector.publish')
       } catch (error) {

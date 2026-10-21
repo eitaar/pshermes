@@ -10,10 +10,16 @@ syncBuiltinESMExports()
 after(() => { mock.restoreAll(); syncBuiltinESMExports() })
 
 function host() {
-  const state = { live: false, closed: false }
+  const state = { live: false, closed: false, events: [], stored: [] }
   const handle = {
     header: { cwd: '/poc' }, inheritedEventCount: 0,
-    async read() { return { events: [], eventState: 'owned' } },
+    async read() { return { events: [...state.stored], eventState: 'detached' } },
+    async append(events) {
+      for (const event of events) {
+        assert.equal(event.seq, state.stored.length, 'stored events must be contiguous')
+        state.stored.push(event)
+      }
+    },
     async flush() {},
     async close() { state.closed = true },
   }
@@ -23,22 +29,44 @@ function host() {
   }
   const ctx = {
     logger: () => ({ error() {} }),
+    agents: { get: () => undefined },
+    connection: { fetch: { register: () => () => {} } },
     workspaceRegistry: { resolveByPath: async () => workspace },
     sessionPersistence: { stat: async () => true, open: async () => handle },
+    sessionQuery: { readSession: async () => ({ events: [...state.events] }) },
     sessions: {
       get: () => undefined,
-      prepare: id => ({ id, header: handle.header }),
+      prepare(id, options) {
+        state.events = [...(options.seed ?? [])]
+        if (options.seed && state.events.at(-1)?.type !== 'session/end-seed') {
+          state.events.push({ seq: state.events.length, type: 'session/end-seed', time: 1, data: {} })
+        }
+        return { id, header: handle.header }
+      },
       enter() { state.live = true; return () => { state.live = false } },
       announce() {},
     },
-    // Cordis is an external boundary: model synchronous setup and reverse cleanup.
+    // Cordis is an external boundary: model setup, rollback and reverse cleanup.
     effect(setup) {
       const result = setup()
       if (typeof result === 'function') return result
-      const disposers = [...result]
-      return async () => {
-        for (const dispose of disposers.reverse()) await dispose()
+      const disposers = []
+      const dispose = async () => {
+        for (const release of disposers.splice(0).reverse()) await release()
       }
+      if (result[Symbol.asyncIterator]) {
+        return (async () => {
+          try {
+            for await (const release of result) disposers.push(release)
+          } catch (error) {
+            await dispose().catch(() => {})
+            throw error
+          }
+          return dispose
+        })()
+      }
+      disposers.push(...result)
+      return dispose
     },
   }
   return { ctx, handle, workspace, state }
@@ -46,11 +74,28 @@ function host() {
 
 test('a stopped host releases the session write handle even if publication is refused', async () => {
   const { ctx, handle, state } = host()
-  const stopped = new Error('host stopped during flush')
-  handle.flush = async () => { ctx.effect = () => { throw stopped } }
-  await assert.rejects(apply(ctx, { cwd: '/poc' }), error => error === stopped)
+  const stopped = new Error('host stopped during read')
+  const read = handle.read
+  handle.read = async () => {
+    const result = await read()
+    ctx.effect = () => { throw stopped }
+    return result
+  }
+  await assert.rejects(apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' }), error => error === stopped)
   assert.equal(state.closed, true)
   assert.equal(state.live, false)
+})
+
+test('resume markers are stored without duplicating history before session announcement', async () => {
+  const { ctx, state } = host()
+  state.stored = [
+    { seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } },
+    { seq: 1, type: 'turn/end', time: 1, data: { turn: 1, reason: { kind: 'blocked' } } },
+  ]
+  ctx.sessions.announce = () => assert.deepEqual(state.stored, state.events)
+  await apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' })
+  assert.equal(state.stored.length, 3)
+  assert.equal(state.stored.at(-1)?.type, 'session/end-seed')
 })
 
 test('setup and cleanup failures both reach the caller', async () => {
@@ -59,7 +104,7 @@ test('setup and cleanup failures both reach the caller', async () => {
   const cleanupError = new Error('write lease release failed')
   handle.flush = async () => { throw setupError }
   handle.close = async () => { throw cleanupError }
-  await assert.rejects(apply(ctx, { cwd: '/poc' }), error => {
+  await assert.rejects(apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' }), error => {
     assert.ok(error instanceof AggregateError)
     assert.deepEqual(error.errors, [setupError, cleanupError])
     return true
@@ -70,7 +115,7 @@ test('an attachment failure removes the live session and releases its write hand
   const { ctx, workspace, state } = host()
   const error = new Error('workspace cwd mismatch')
   workspace.attachSession = async () => { throw error }
-  await assert.rejects(apply(ctx, { cwd: '/poc' }), received => received === error)
+  await assert.rejects(apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' }), received => received === error)
   assert.equal(state.live, false)
   assert.equal(state.closed, true)
 })
@@ -78,7 +123,7 @@ test('an attachment failure removes the live session and releases its write hand
 test('missing workspace membership fails activation and releases owned resources', async () => {
   const { ctx, workspace, state } = host()
   workspace.attachSession = async () => {}
-  await assert.rejects(apply(ctx, { cwd: '/poc' }), /filtered from sessionIds/)
+  await assert.rejects(apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' }), /filtered from sessionIds/)
   assert.equal(state.live, false)
   assert.equal(state.closed, true)
 })
@@ -88,7 +133,7 @@ for (const persisted of [false, true]) {
     const { ctx, handle, workspace, state } = host()
     ctx.sessionPersistence.stat = async () => persisted
     ctx.sessionPersistence.create = async () => handle
-    await apply(ctx, { cwd: '/poc' })
+    await apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' })
     assert.deepEqual(workspace.sessionIds, ['session-pshermes-poc'])
     assert.equal(state.live, true)
     assert.equal(state.closed, false)
@@ -101,7 +146,7 @@ test('attachment and cleanup failures both reach the caller', async () => {
   const cleanupError = new Error('write lease release failed')
   workspace.attachSession = async () => { throw attachmentError }
   handle.close = async () => { throw cleanupError }
-  await assert.rejects(apply(ctx, { cwd: '/poc' }), error => {
+  await assert.rejects(apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' }), error => {
     assert.ok(error instanceof AggregateError)
     assert.deepEqual(error.errors, [attachmentError, cleanupError])
     return true

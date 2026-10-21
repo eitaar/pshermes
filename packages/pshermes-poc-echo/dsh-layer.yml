@@ -1,0 +1,6 @@
+# pshermes fixed-echo handler layer.
+- insert:
+    - id: pshermes-poc-echo
+      name: '@pshermes/poc-echo'
+      config:
+        sessionId: session-pshermes-poc
