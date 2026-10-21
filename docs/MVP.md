@@ -21,11 +21,13 @@ The exact extension point for **dsh WebUI** is not yet fixed. Prefer the least i
 
 ## Build now (narrow, sequential)
 
-1. **WebUI to Hermes** — make one existing dsh WebUI conversation send/receive one Hermes turn through a local Control Plane route. Test Hermes session identity and incremental output if the native gateway supports it.
-2. **Minimal native adapters** — wire Hermes TUI Gateway JSON-RPC, Pi RPC and dsh internal integration behind the smallest existing embedded adapter contract. No ACP and no cross-runtime abstraction that duplicates the native agent loops.
-3. **Hermes → Pi** — expose one explicit delegation entry point to Hermes and run a small safe Pi task natively. Track child ID, started/running/completed/failed, and result reference.
+1. **WebUI to Hermes** — make one existing dsh WebUI conversation send/receive one Hermes turn through a local Control Plane route. Test Hermes session identity and incremental output if the native backend supports it.
+2. **Minimal native adapters** — wire the Hermes `serve` JSON-RPC backend, Pi RPC and the dsh child integration behind the smallest existing embedded adapter contract. No ACP and no cross-runtime abstraction that duplicates the native agent loops.
+3. **Hermes → Pi** — expose one explicit delegation entry point to Hermes and run a small safe Pi task natively. Track a task ID, running/completed/failed state, and a result reference.
 4. **Hermes → dsh** — same delegation contract, executing the child in the native dsh loop. Avoid treating the parent Hermes conversation as a dsh task.
 5. **Display + smoke test** — display parent output and both child outcomes in dsh WebUI; test each complete path locally and verify that canonical history and MCP/tool execution remain native.
+
+**Delegation in this milestone is synchronous.** The Hermes tool call waits for the child to finish and returns its outcome in the same turn. The accepted asynchronous Child Task inbox architecture (ADRs 0002, 0007, 0025) is post-MVP; the MVP produces a minimal result and status record, not a durable task with acknowledgement and reattachment.
 
 **Definition of done:** from dsh WebUI, the user can use Hermes to delegate separate tasks to both Pi and dsh and inspect meaningful results; a simple repeatable test covers both paths.
 
@@ -52,4 +54,4 @@ Before opening another ADR, ask: **Does the team need this irreversible product/
 
 ## Settled implementation decision
 
-**How the dsh WebUI selects and routes a runtime-owned conversation.** The WebUI creates the session through the DSH session store and replaces the composer and conversation view through client Slots, writing standard session events; the agent factory is not replaced (ADR-0133). The Control Plane runs as a service inside the DSH host process, so the browser reaches it through the existing API Gateway and no separate port or origin policy is introduced. Demo runtimes start unrestricted only in the processes pshermes launches (ADR-0134). Q104 (global YOLO vs. MCP restart quarantine) stays unresolved, and a directly Pi-owned conversation from the Harness selector is post-MVP.
+**How the dsh WebUI selects and routes a runtime-owned conversation.** The WebUI creates the session through the DSH session store and replaces the composer and conversation view through client Slots, writing standard session events; the agent factory is not replaced (ADR-0133). The Control Plane runs as a service inside the DSH host process, so the browser reaches it through the existing API Gateway and no separate port or origin policy is introduced. Unrestricted execution is scoped per session through the native per-session knobs, and a dsh child shares the user's Host process for now (ADR-0134). Hermes is one installation with one state area that pshermes drives through its `serve` backend (ADR-0135). Q104 (global YOLO vs. MCP restart quarantine) stays unresolved, and a directly Pi-owned conversation from the Harness selector is post-MVP.

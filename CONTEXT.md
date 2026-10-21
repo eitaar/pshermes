@@ -50,7 +50,11 @@ A request initiated by one runtime for another runtime to perform work without t
 
 ### Child Task
 
-Asynchronously delegated work executed by a target runtime, logically linked to an originating session, and reporting its outcome back to the origin. A child task has a trackable identity and status. It is not a continuation of the original runtime's agent loop.
+Asynchronously delegated work executed by a target runtime, logically linked to an originating session, and reporting its outcome back to the origin. A child task has a trackable identity and status. It is not a continuation of the original runtime's agent loop. The MVP does not implement this form; it uses synchronous delegated execution instead.
+
+### Synchronous Delegated Execution
+
+The MVP form of delegation, in which a delegating turn waits for the target runtime to finish and receives the outcome before its own turn ends. It produces a minimal result and status record rather than a durable task with an inbox. Do not describe it as a Child Task.
 
 ### Tool Catalog
 
