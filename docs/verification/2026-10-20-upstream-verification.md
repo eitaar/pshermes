@@ -20,6 +20,14 @@ Pinned versions: dsh `0.2.1-rc.2`, commit `687f282` (`package.json` version and 
 | Hermes headless turn path | `hermes chat --help` | pass: `--format stream-json`, `--pass-session-id`, `--resume`, `--oneshot` |
 | dsh headless child path | `dsh headless --help` | pass: `--json`, `--session-id` (adopt or resume) |
 | Hermes and Pi binaries on PATH | `which hermes`, `which pi` | fail for Hermes: not on PATH, absolute path required. Pi resolves to `1.3.0` |
+| Hermes readiness sentinel | `hermes serve --host 127.0.0.1 --port 0 --skip-build` | pass: stdout carried `HERMES_BACKEND_READY port=63614` then `Hermes backend listening on 127.0.0.1:63614` |
+| WS upgrade with the process session token | raw RFC6455 client, `GET /api/ws?token=…` + `Sec-WebSocket-Protocol: hermes-gateway-v1` | pass: `101 Switching Protocols` |
+| First frame after accept | same client | pass: `event gateway.ready` |
+| JSON-RPC round trip | same client, `client.capabilities` | pass: result carries `server_requests` |
+| Unknown-parameter handling | same client, `config.get` with no key | pass as reachability: error `4002 unknown config key` |
+| Upgrade without a credential | same path, no `token` | pass: `403` |
+| Upgrade with a wrong token | same path, `token=not-the-token` | pass: `403` |
+| Desktop exemption needed for loopback tokens | launch with and without `HERMES_DESKTOP=1` | pass both ways: token alone is sufficient |
 
 ## Source checks
 
@@ -63,13 +71,15 @@ Pinned versions: dsh `0.2.1-rc.2`, commit `687f282` (`package.json` version and 
 | Whether a plugin-created agentless dsh session appears in the sidebar, accepts submission, renders, and survives a host restart | #3 |
 | Whether the workspace attach path works for a session whose header is written by a plugin | #3 |
 | Whether a plugin can publish live assistant deltas, or whether the MVP is completion-only | #3 |
-| Whether `hermes serve` accepts a pshermes connection on the pinned build, including the gated ticket path and a rejected credential | #4 |
+| Whether `prompt.submit` completes a turn and the returned session id continues the same native session | #4 |
+| Whether the gated ticket path (`POST /api/auth/ws-ticket`) behaves as read | #4 |
+| Whether crash restart with backoff and re-attach behave as designed | #4 |
 | Whether a Hermes turn keeps session identity across two submissions through `prompt.submit` | #4 |
 | Whether an MCP server registered in the Hermes config is callable from a Hermes turn, and whether the delegation contract survives that call | #5 |
 | Whether switching one dsh session to `danger-full-access` leaves concurrent sessions and future-session defaults unchanged | #6 |
 | Whether a synchronous delegation returns before the Hermes turn budget expires, for both Pi and dsh | #5, #6 |
 
-No end-to-end run has been performed: no plugin PoC exists, no Hermes gateway connection was opened, and no unrestricted runtime was launched for this review.
+No dsh plugin PoC exists and no unrestricted runtime was launched. A Hermes backend was started, connected and queried as listed above, then stopped; `prompt.submit` was deliberately not exercised because it spends quota and writes to the shared Hermes state.
 
 ## Next concrete step
 
