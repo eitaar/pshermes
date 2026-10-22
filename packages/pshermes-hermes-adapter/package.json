@@ -13,7 +13,7 @@
   "scripts": {
     "test": "node --test"
   },
-  "files": ["src", "dsh-layer.yml"],
+  "files": ["src", "assets", "dsh-layer.yml"],
   "engines": { "node": "^22.19.0 || >=24.0.0" },
   "dsh": {
     "bundle": { "patch": "./dsh-layer.yml" },
@@ -21,7 +21,6 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-api-session-controller"

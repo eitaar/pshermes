@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 
 export const OWNER_PRESET = 'pshermes-hermes-owned'
 export const CREATE_PATH = '/api/pshermes/hermes/sessions'
+export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount }) {
@@ -53,5 +55,16 @@ export async function installConversations(ctx, config, { mappings, mount }) {
       }
     },
   }), 'pshermes-hermes.create-route')
+  // Served once at load so the sidebar mark needs no build step in the browser.
+  const brand = readFile(new URL('../assets/brand.svg', import.meta.url)).then(
+    svg => () => new Response(svg, { headers: {
+      'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=86400',
+    } }),
+    error => () => Response.json({ error: `Brand asset unavailable: ${error.message}` }, { status: 500 }),
+  )
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: BRAND_PATH, methods: ['GET', 'HEAD'], requestBody: 'buffered',
+    fetch: async () => (await brand)(),
+  }), 'pshermes-hermes.brand-route')
   return { create }
 }

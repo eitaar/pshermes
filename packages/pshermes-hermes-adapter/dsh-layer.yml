@@ -1,4 +1,7 @@
 # Hermes is a separate registered Agent; preserve the native dsh factory.
+# The brand seats are single-occupant: pshermes owns them to host the harness menu.
+- id: ui-brand-official
+  disabled: true
 - id: pshermes-prompt-router
   disabled: true
 - id: pshermes-session

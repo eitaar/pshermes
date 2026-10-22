@@ -48,12 +48,18 @@ transcript on dsh. Older PoC sessions lacking a verified native mapping are not
 silently migrated. Publication/teardown must retain the Session writer until
 Agent work drains, then detach the Agent and its scope.
 
-Creation stays inside the owner plugin: a sidebar action calls one owner-only
-exact fetch route, which mints the display identity, records the view directory,
+Creation stays inside the owner plugin: the sidebar **brand row** hosts a
+harness dropdown that starts a conversation, and it calls one owner-only
+exact fetch route which mints the display identity, records the view directory,
 publishes through the same session owner, and registers that conversation's
 Agent. Clients never supply an identity, directory or preset, and native dsh
 blanks are never reused as Hermes views, so ordinary **New Session** keeps its
-native meaning. Reopening enumerates the index instead of guessing from stored
+native meaning. The dropdown label reports the open conversation's recorded
+owner and each item starts a new conversation; it never rebinds the visible one.
+The brand seats are single occupants, so pshermes replaces the official brand row
+rather than adding beside it — a second registration in a single seat conflicts
+and the whole client entry fails to activate. Reopening enumerates the index
+instead of guessing from stored
 logs. All conversations share one backend owner; only plugin teardown may stop a
 backend pshermes started. The index keeps version 1 because the pinned local
 storage backend rejects any version difference even when `compatibleVersions` is
@@ -68,7 +74,8 @@ the spawn ledger, and its installed-version layout is a pinned compatibility
 boundary.
 
 This is a change in integration route, not a declaration that all of #3/#4 or
-the MVP is complete. Harness selection, full plugin-unload regression,
+the MVP is complete. Starting a conversation picks the harness; per-session
+harness selection, full plugin-unload regression,
 credential-gated remote configurations and native permission/approval coverage
 still require their own acceptance evidence. Hermes-to-Pi/dsh delegation remains
 #5/#6 and is not implemented by Agent registration.

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
+import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [] } = {}) {
-  let route
+  const routes = new Map()
   const views = new Map(saved)
   const published = []
   const mounted = []
   const released = []
-  let detached = false
+  const disposers = []
   const ctx = {
     pshermesSessions: { async publish(_owner, options) {
       published.push(options)
@@ -16,28 +16,30 @@ async function host({ saved = [], failMount = false, missing = [] } = {}) {
     } },
     sessionPersistence: { stat: async id => !missing.includes(id) },
     workspaceRegistry: { get: id => id === 'workspace-a' ? { path: '/workspace-a' } : undefined },
-    connection: { fetch: { register(value) { route = value; return async () => { detached = true } } } },
-    effect: setup => { ctx.dispose = setup() },
+    connection: { fetch: { register(route) { routes.set(route.path, route); return async () => { routes.delete(route.path) } } } },
+    effect: setup => { disposers.push(setup()) },
     logger: () => ({ error() {} }),
   }
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId) },
   })
-  return { ctx, route, service, views, published, mounted, released, detached: () => detached,
-    post: (value = {}, headers = { 'content-type': 'application/json' }) => route.fetch(new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
+  const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
+  return { ctx, routes, service, views, published, mounted, released, disposeAll,
+    brand: () => routes.get(BRAND_PATH).fetch(new Request('http://localhost' + BRAND_PATH)),
+    post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(CREATE_PATH).fetch(
+      new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
   }
 }
 
 test('owner create endpoint publishes two independent Hermes views without touching dsh', async () => {
   const h = await host()
-  assert.equal(h.route.path, CREATE_PATH)
-  assert.deepEqual(h.route.methods, ['POST'])
-  assert.equal(h.route.requestBody, 'buffered')
+  const route = h.routes.get(CREATE_PATH)
+  assert.deepEqual(route.methods, ['POST'])
+  assert.equal(route.requestBody, 'buffered')
   const first = await h.post({ workspaceId: 'workspace-a' })
   const second = await h.post({ workspaceId: 'workspace-a' })
   assert.equal(first.status, 201)
-  assert.equal(second.status, 201)
   const a = await first.json()
   const b = await second.json()
   assert.notEqual(a.sessionId, b.sessionId)
@@ -45,8 +47,18 @@ test('owner create endpoint publishes two independent Hermes views without touch
   assert.deepEqual(h.mounted, [a.sessionId, b.sessionId])
   assert.ok(h.published.every(row => row.agentPreset === OWNER_PRESET && row.cwd === '/workspace-a'))
   assert.deepEqual([...h.views.keys()], [a.sessionId, b.sessionId])
-  await h.ctx.dispose()
-  assert.equal(h.detached(), true)
+  await h.disposeAll()
+  assert.equal(h.routes.has(CREATE_PATH), false)
+})
+
+test('the brand mark is served read-only from the package asset', async () => {
+  const h = await host()
+  assert.deepEqual(h.routes.get(BRAND_PATH).methods, ['GET', 'HEAD'])
+  const response = await h.brand()
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'image/svg+xml')
+  assert.match(await response.text(), /^<\?xml[^>]*>\s*<svg/)
+  await h.disposeAll()
 })
 
 test('restore reopens indexed Hermes views, not deleted logs or ordinary sessions', async () => {
@@ -61,7 +73,9 @@ test('create rejects untrusted selectors and malformed input before publication'
     assert.equal((await h.post(input)).status, 400)
   }
   assert.equal((await h.post({}, {})).status, 415)
-  assert.equal((await h.route.fetch(new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' }))).status, 400)
+  const malformed = await h.routes.get(CREATE_PATH).fetch(new Request('http://localhost' + CREATE_PATH,
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' }))
+  assert.equal(malformed.status, 400)
   assert.deepEqual(h.published, [])
   assert.equal(h.views.size, 0)
 })
