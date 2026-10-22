@@ -1,0 +1,23 @@
+import { createHash } from 'node:crypto'
+import { hostModule } from './host-modules.js'
+
+/** Native history stays canonical; the index stores IDs and comparison hashes only. */
+export function historyFingerprint(history) {
+  if (!Array.isArray(history?.messages) || history.count !== history.messages.length) {
+    throw new Error('Hermes returned incomplete history; recovery required')
+  }
+  // shortcut: gateway display projection omits some raw tool outputs; use a native
+  // transcript digest when Hermes exposes one for complete canonical comparison.
+  return createHash('sha256').update(JSON.stringify(history.messages)).digest('hex')
+}
+
+export async function openMappings(ctx) {
+  const { defineDomain, domainTable } = await hostModule('@deepseek-ai/dsh-storage-domain')
+  const { z } = await hostModule('zod')
+  const spec = defineDomain({ name: 'pshermes_hermes', version: 1, tables: {
+    sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean() })),
+  } })
+  const domain = await ctx.storageDomain.open(spec)
+  const table = domain.table('sessions')
+  return { get: id => table.get(id), put: (id, value) => table.put(id, value), close: () => domain.close() }
+}

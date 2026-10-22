@@ -1,4 +1,10 @@
-# pshermes Hermes adapter layer.
+# Hermes is a separate registered Agent; preserve the native dsh factory.
+- id: pshermes-prompt-router
+  disabled: true
+- id: pshermes-session
+  config:
+    sessionId: session-pshermes-poc
+    agentPreset: pshermes-hermes-owned
 - insert:
     - id: pshermes-hermes-adapter
       name: '@pshermes/hermes-adapter'

@@ -1,0 +1,164 @@
+import { randomUUID } from 'node:crypto'
+
+/** Translate one Hermes turn into dsh presentation, never execute its tools. */
+export function createProjection({ session, turn, nativeSessionId, startTurn, emit }) {
+  let active
+  let step = 0
+  let stepOpen = false
+  let reasoningSeen = false
+  const tools = new Map()
+
+  const closeStep = () => {
+    if (!stepOpen) return
+    session.append('step/end', { turn, step })
+    stepOpen = false
+  }
+  const open = () => {
+    if (active) return active
+    startTurn()
+    session.append('step/start', { turn, step: ++step })
+    stepOpen = true
+    active = { attemptId: randomUUID(), stream: [], blocks: [], tools: [], index: 0 }
+    emit({ type: 'start', attemptId: active.attemptId, turn, step })
+    return active
+  }
+  const push = chunk => {
+    const state = open()
+    const time = Date.now()
+    state.stream.push({ type: 'chunk', time, chunk })
+    emit({ type: 'chunk', attemptId: state.attemptId, index: state.index++, time, chunk })
+  }
+  const block = type => {
+    const state = open()
+    let entry = state.blocks.find(entry => entry.content.type === type)
+    if (!entry) {
+      entry = { index: state.blocks.length, content: { type, text: '' } }
+      state.blocks.push(entry)
+      push({ type: 'block-start', index: entry.index, blockType: type })
+    }
+    return entry
+  }
+  const recordTool = tool => {
+    const call = session.append('tool/call', {
+      turn, step, callId: tool.callId, name: tool.name, arguments: tool.args,
+    })
+    const payload = tool.result
+    const value = payload?.result
+    const unknown = payload === undefined
+    const isError = unknown || !!(value && typeof value === 'object'
+      && (value.error || value.is_error === true || value.success === false
+        || (typeof value.exit_code === 'number' && value.exit_code !== 0)))
+    let text = payload?.summary ?? ''
+    if (value !== undefined) text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+    if (typeof payload?.result_text === 'string' && payload.result_text) text = payload.result_text
+    if (unknown) text = 'Tool outcome unknown: Hermes did not deliver a completion. No retry was attempted.'
+    session.append('tool/result', {
+      turn, step,
+      message: {
+        id: randomUUID(), role: 'tool', toolCallId: tool.callId,
+        source: { kind: 'tool', callId: tool.callId },
+        content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}),
+      },
+      ...(unknown ? { error: { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' } } : {}),
+    }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
+    tool.done = true
+  }
+  const settle = (reason, interrupted = false) => {
+    if (!active) return
+    const state = active
+    for (const entry of state.blocks) push({ type: 'block-end', index: entry.index, block: { ...entry.content } })
+    push({ type: 'finish', reason })
+    const content = state.blocks.map(entry => ({ ...entry.content }))
+    const eventType = content.length ? 'assistant/message' : 'assistant/attempt'
+    const data = { turn, step, stream: state.stream }
+    if (content.length) {
+      data.message = {
+        id: randomUUID(), role: 'assistant',
+        source: { kind: 'model', provider: 'hermes', model: nativeSessionId }, content,
+      }
+      if (interrupted) data.interrupted = true
+    }
+    let event
+    try {
+      event = session.append(eventType, data, content.length ? { surfaceOp: 'append' } : undefined)
+    } catch (error) {
+      emit({ type: 'end', attemptId: state.attemptId, index: state.index, outcome: { kind: 'abandoned' } })
+      throw error
+    } finally { active = undefined }
+    emit({ type: 'end', attemptId: state.attemptId, index: state.index,
+      outcome: { kind: 'committed', eventType, seq: event.seq } })
+    // Batch parallel calls into one step: Chat keeps only its last assistant
+    // settlement. Live tool-call chunks remain visible while their results wait.
+    for (const tool of state.tools) recordTool(tool)
+    closeStep()
+  }
+  const beforeAssistant = () => {
+    if (active?.tools.length) settle({ kind: 'tool-calls' })
+  }
+  const delta = (type, text) => {
+    if (typeof text !== 'string' || !text) return
+    beforeAssistant()
+    const entry = block(type)
+    entry.content.text += text
+    push({ type: type === 'text' ? 'text-delta' : 'reasoning-delta', index: entry.index, text })
+    if (type === 'reasoning') reasoningSeen = true
+  }
+  const setText = text => {
+    if (typeof text === 'string' && text) block('text').content.text = text
+  }
+  const startTool = payload => {
+    if (typeof payload.tool_id !== 'string' || !payload.tool_id
+      || typeof payload.name !== 'string' || !payload.name) return
+    if (tools.has(payload.tool_id)) return tools.get(payload.tool_id)
+    let args = '{}'
+    if (payload.args != null) args = JSON.stringify(payload.args)
+    else if (typeof payload.args_text === 'string') args = payload.args_text
+    const tool = { callId: `hermes:${turn}:${payload.tool_id}`, name: payload.name, args, done: false }
+    tools.set(payload.tool_id, tool)
+    const state = open()
+    state.tools.push(tool)
+    const entry = { index: state.blocks.length,
+      content: { type: 'tool-call', id: tool.callId, name: tool.name, arguments: args } }
+    state.blocks.push(entry)
+    push({ type: 'block-start', index: entry.index, blockType: 'tool-call' })
+    push({ type: 'tool-call-delta', index: entry.index, id: tool.callId, name: tool.name, argumentsDelta: args })
+    return tool
+  }
+
+  return {
+    closeStep,
+    accept(type, payload) {
+      if (type === 'message.delta') delta('text', payload.text)
+      else if (type === 'reasoning.delta') delta('reasoning', payload.text)
+      else if (type === 'reasoning.available') {
+        if (!active?.blocks.some(b => b.content.type === 'reasoning')) delta('reasoning', payload.text)
+      } else if (type === 'message.interim' && typeof payload.text === 'string' && payload.text) {
+        beforeAssistant()
+        setText(payload.text)
+        settle({ kind: 'stop' })
+      } else if (type === 'tool.start') startTool(payload)
+      else if (type === 'tool.complete') {
+        const tool = tools.get(payload.tool_id) ?? startTool(payload)
+        if (!tool || tool.done || tool.result) return
+        tool.result = payload
+        if (active?.tools.every(call => call.result)) settle({ kind: 'tool-calls' })
+      }
+      // thinking.delta includes spinners/diagnostics, not provider reasoning.
+    },
+    complete(payload) {
+      beforeAssistant()
+      if (!reasoningSeen) delta('reasoning', payload.reasoning)
+      if (payload.response_reused !== true) {
+        open()
+        setText(payload.text)
+      }
+      settle({ kind: 'stop' })
+    },
+    fail(error) {
+      settle({ kind: 'error', failure: { code: 'UNKNOWN', message: String(error?.message ?? error) } }, true)
+    },
+    abort() {
+      settle({ kind: 'aborted', failure: { code: 'ABORTED', message: 'Stopped by request' } }, true)
+    },
+  }
+}

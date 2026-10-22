@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Integrate with the dsh WebUI through public extension seams, not the agent factory
+
+Superseded by [ADR-0136](0136-register-external-runtime-agents-without-replacing-the-native-factory.md).
+The native factory still must not be replaced; registering an external-runtime
+Agent beside it is now the selected route. The text below records the original
+agentless decision and its rationale.
 
 pshermes attaches to the existing dsh WebUI by creating a session with `ctx.sessions.create()`, contributing the composer and conversation view through the client Slots, and writing standard session events for the owning runtime's turns. It does not register an Agent, replace `ctx.agents.setFactory()`, or wrap `@deepseek-ai/dsh-agent-loop`.
 

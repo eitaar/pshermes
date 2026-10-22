@@ -29,6 +29,7 @@ export function connectGateway({ port, token, host = '127.0.0.1' }) {
       },
     })
     req.on('upgrade', (response, socket, head) => {
+      req.setTimeout(0)
       if (response.statusCode !== 101) {
         socket.destroy()
         reject(new Error(`hermes gateway refused the upgrade: ${response.statusCode}`))
@@ -42,6 +43,7 @@ export function connectGateway({ port, token, host = '127.0.0.1' }) {
       response.resume()
       reject(new Error(`hermes gateway answered ${response.statusCode} instead of upgrading`))
     })
+    req.setTimeout(10_000, () => req.destroy(new Error('Hermes gateway handshake timed out')))
     req.on('error', reject)
     req.end()
   })
@@ -53,6 +55,8 @@ class GatewayClient {
   #nextId = 1
   #pending = new Map()
   #closed = false
+
+  get closed() { return this.#closed }
 
   constructor(socket) {
     this.#socket = socket
@@ -86,14 +90,17 @@ class GatewayClient {
     }
     const params = message.params ?? {}
     if (message.method === 'event' && typeof params.type === 'string') {
-      this.#listeners?.(params.type, params.payload ?? {})
+      this.#listeners?.(params.type, params.payload ?? {}, params.session_id)
     }
   }
 
   #listeners
 
-  /** Subscribe to gateway events. */
-  onEvent(listener) { this.#listeners = listener }
+  /** Subscribe to gateway events; return a disposer for this listener. */
+  onEvent(listener) {
+    this.#listeners = listener
+    return () => { if (this.#listeners === listener) this.#listeners = undefined }
+  }
 
   /** Send one JSON-RPC request and await its result. */
   request(method, params) {
@@ -146,12 +153,11 @@ class GatewayClient {
     for (const { reject } of this.#pending.values()) reject(error)
     this.#pending.clear()
     this.#socket.destroy()
+    this.#listeners?.('error', { message: error.message })
   }
 
-  /** Close the socket. */
+  /** Close the socket and reject outstanding work. */
   close() {
-    if (this.#closed) return
-    this.#closed = true
-    this.#socket.destroy()
+    this.#fail(new Error('hermes gateway client closed'))
   }
 }

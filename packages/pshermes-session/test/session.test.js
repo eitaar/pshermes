@@ -141,6 +141,19 @@ for (const persisted of [false, true]) {
   })
 }
 
+test('reserved owner preset is set only on new session headers', async () => {
+  for (const persisted of [false, true]) {
+    const { ctx, handle } = host()
+    ctx.sessionPersistence.stat = async () => persisted
+    ctx.sessionPersistence.create = async () => handle
+    const prepare = ctx.sessions.prepare
+    let meta
+    ctx.sessions.prepare = (id, options) => { meta = options.meta; return prepare(id, options) }
+    await apply(ctx, { cwd: '/poc', sessionId: 'session-hermes', agentPreset: 'pshermes-hermes-owned' })
+    assert.equal(meta.agentPreset, persisted ? undefined : 'pshermes-hermes-owned')
+  }
+})
+
 test('attachment and cleanup failures both reach the caller', async () => {
   const { ctx, handle, workspace, state } = host()
   const attachmentError = new Error('workspace cwd mismatch')

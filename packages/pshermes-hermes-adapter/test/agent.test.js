@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mountAgent } from '../src/agent.js'
+
+const sessionId = 'hermes-formal-test'
+const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user', rpcId: 'rpc-' + text }, content: [{ type: 'text', text }] })
+
+function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0 } }
+async function host(shared = state(), overrides = {}) {
+  let listener
+  const notifications = []
+  const registry = new Map([['ordinary', { id: 'ordinary' }]])
+  const subscriptions = []
+  const session = { id: sessionId, header: { cwd: process.cwd() }, append(type, data, options) {
+    const event = { seq: shared.events.length, type, data, ...options }
+    shared.events.push(event)
+    for (const handler of subscriptions) handler(session, event)
+    return event
+  } }
+  let closed = false
+  const gateway = {
+    get closed() { return closed },
+    onEvent(callback) { listener = callback; return () => { listener = undefined } },
+    close() { closed = true },
+    async request(method, params) {
+      shared.requests.push({ method, params })
+      if (method === 'session.create') return { session_id: 'live-' + ++shared.serial, stored_session_id: 'stored-1' }
+      if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id, running: false }
+      if (method === 'session.history') return { count: shared.rows.length, messages: structuredClone(shared.rows) }
+      if (method === 'session.interrupt') {
+        setImmediate(() => listener?.('message.complete', { status: 'interrupted' }))
+        return { status: 'interrupted' }
+      }
+      if (method === 'prompt.submit') {
+        shared.rows.push({ row_id: shared.rows.length + 1, role: 'user', text: params.text })
+        return { status: 'streaming' }
+      }
+      throw new Error(`Unexpected RPC ${method}`)
+    },
+  }
+  const ctx = {
+    logger: () => ({ info() {}, error() {} }),
+    sessions: { get: () => session, flush: async () => {} },
+    sessionQuery: { readSession: async () => ({ events: [...shared.events] }) },
+    agents: {
+      get: id => registry.get(id),
+      setFactory() { throw new Error('Native factory replacement is forbidden') },
+      enter(agent) { registry.set(agent.id, agent); return () => registry.delete(agent.id) },
+      async announce() {},
+    },
+    on(name, handler) { assert.equal(name, 'session/event'); subscriptions.push(handler) },
+    async effect(factory) {
+      const cleanup = []
+      try { for await (const dispose of factory()) cleanup.push(dispose) }
+      catch (error) { for (const dispose of cleanup.reverse()) await dispose(); throw error }
+      return async () => { for (const dispose of cleanup.reverse()) await dispose() }
+    },
+  }
+  const handle = await mountAgent(ctx, { sessionId }, {
+    scope: { createScope: () => ({ ctx, rawDispose() {} }) },
+    events: { agentEvents: (_ctx, agent) => ({ emit: (name, payload) => notifications.push({ name, agent, ...payload }) }) },
+    startBackend: async () => ({ port: 1, owned: false, stop() {} }),
+    connectGateway: async () => gateway,
+    mappings: {
+      get: id => shared.mapping.get(id),
+      async put(id, value) { shared.mapping.set(id, structuredClone(value)) },
+    },
+    ...overrides,
+  })
+  return { ...handle, shared, registry, notifications,
+    delta: text => listener?.('message.delta', { text }),
+    complete(text = 'done') {
+      shared.rows.push({ row_id: shared.rows.length + 1, role: 'assistant', text })
+      listener?.('message.complete', { text })
+    },
+  }
+}
+const tick = () => new Promise(setImmediate)
+
+test('registered Agent resumes the same durable Hermes session after Host replacement', async () => {
+  const first = await host()
+  first.agent.followup(message('remember me'))
+  await tick()
+  assert.equal(first.shared.mapping.get(sessionId).pending, true)
+  first.delta('done')
+  first.complete()
+  await first.agent.whenIdle()
+  assert.equal(first.shared.mapping.get(sessionId).pending, false)
+  await first.dispose()
+  const second = await host(first.shared)
+  second.agent.followup(message('continue'))
+  await tick()
+  const requests = second.shared.requests
+  assert.equal(requests.filter(r => r.method === 'session.create').length, 1)
+  assert.equal(requests.find(r => r.method === 'session.resume').params.session_id, 'stored-1')
+  assert.equal(requests.filter(r => r.method === 'prompt.submit').at(-1).params.session_id, 'live-2')
+  second.complete('continued')
+  await second.agent.whenIdle()
+  assert.ok(second.registry.has('ordinary'))
+  assert.equal(second.notifications.some(n => n.name === 'agent/error'), false)
+  await second.dispose()
+})
+
+test('changed canonical history blocks sending instead of starting a replacement conversation', async () => {
+  const first = await host()
+  first.agent.followup(message('initial'))
+  await tick()
+  first.complete()
+  await first.agent.whenIdle()
+  await first.dispose()
+  first.shared.rows.push({ row_id: 99, role: 'assistant', text: 'changed elsewhere' })
+  const second = await host(first.shared)
+  second.agent.followup(message('must not send'))
+  await second.agent.whenIdle()
+  assert.equal(second.shared.requests.filter(r => r.method === 'prompt.submit').length, 1)
+  assert.match(second.notifications.find(n => n.name === 'agent/error').error.message, /reconciliation/)
+  await second.dispose()
+})
+
+test('pending native outcomes are not automatically resubmitted after restart', async () => {
+  const h = await host()
+  h.agent.followup(message('unknown'))
+  await tick()
+  await h.dispose()
+  const second = await host(h.shared)
+  second.agent.followup(message('again'))
+  await second.agent.whenIdle()
+  assert.equal(second.shared.requests.filter(r => r.method === 'prompt.submit').length, 1)
+  assert.match(second.notifications.find(n => n.name === 'agent/error').error.message, /outcome is unknown/)
+  await second.dispose()
+})
+
+test('Stop records aborted, keeps its prefix, and emits no failure notification', async () => {
+  const h = await host()
+  h.agent.followup(message('long'))
+  await tick()
+  h.delta('partial')
+  h.agent.cancel({ kind: 'user' })
+  await h.agent.whenIdle()
+  assert.deepEqual(h.shared.events.at(-1).data.reason, { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(h.shared.events.find(e => e.type === 'assistant/message').data.interrupted, true)
+  assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+  assert.equal(h.shared.mapping.get(sessionId).pending, false)
+  await h.dispose()
+})
+
+test('disposal during backend readiness releases the late owned process', async () => {
+  let ready
+  let stops = 0
+  let connections = 0
+  const h = await host(state(), {
+    startBackend: () => new Promise(resolve => { ready = resolve }),
+    connectGateway: async () => { connections++; throw new Error('must not connect after disposal') },
+  })
+  await h.dispose()
+  ready({ port: 1, owned: true, stop() { stops++ } })
+  await tick()
+  assert.equal(stops, 1)
+  assert.equal(connections, 0)
+})
+
+test('disposal while persisting admission never dispatches the delayed prompt', async () => {
+  const shared = state()
+  let release
+  const h = await host(shared, { mappings: {
+    get: id => shared.mapping.get(id),
+    async put(id, value) {
+      if (value.pending) await new Promise(resolve => { release = resolve })
+      shared.mapping.set(id, structuredClone(value))
+    },
+  } })
+  h.agent.followup(message('delayed admission'))
+  await tick()
+  assert.equal(typeof release, 'function')
+  await h.dispose()
+  release()
+  await tick()
+  assert.equal(shared.requests.some(r => r.method === 'prompt.submit'), false)
+})
+
+test('Stop before asynchronous startup never dispatches a user turn', async () => {
+  const h = await host()
+  h.agent.followup(message('cancel now'))
+  h.agent.cancel({ kind: 'user' })
+  await h.agent.whenIdle()
+  assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
+  assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+  await h.dispose()
+})

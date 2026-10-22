@@ -85,7 +85,9 @@ export async function apply(ctx, config = {}) {
           })
           record(`reopened/adopted persisted session ${session.id}`)
         } else {
-          session = ctx.sessions.prepare(SESSION_ID, { meta: { cwd } })
+          session = ctx.sessions.prepare(SESSION_ID, { meta: {
+            cwd, ...(config.agentPreset ? { agentPreset: config.agentPreset } : {}),
+          } })
           handle = await ctx.sessionPersistence.create(session.header)
           record(`persistence handle opened for ${SESSION_ID}`)
         }

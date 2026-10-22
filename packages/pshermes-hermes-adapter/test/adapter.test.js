@@ -4,10 +4,12 @@ import { install } from '../src/index.js'
 
 const sessionId = 'session-pshermes-poc'
 
-function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined } = {}) {
+function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined, manual = false } = {}) {
   const events = []
   const requests = []
   const listeners = []
+  const frames = []
+  const cleanup = []
   let onEvent
   const session = {
     id: sessionId,
@@ -18,17 +20,20 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
     },
   }
   const gateway = {
-    onEvent(listener) { onEvent = listener },
+    onEvent(listener) {
+      onEvent = listener
+      return () => { if (onEvent === listener) onEvent = undefined }
+    },
     close() {},
     async request(method, params) {
       requests.push({ method, params })
       if (method === 'session.create') return { session_id: 'native-1' }
       if (method !== 'prompt.submit') throw new Error(`unexpected ${method}`)
       if (submitError !== null) throw new Error(submitError)
-      setImmediate(() => {
-        onEvent('message.delta', { text: reply.slice(0, 4) })
-        onEvent('message.delta', { text: reply.slice(4) })
-        onEvent('message.complete', { text: reply })
+      if (!manual) setImmediate(() => {
+        onEvent?.('message.delta', { text: reply.slice(0, 4) }, 'native-1')
+        onEvent?.('message.delta', { text: reply.slice(4) }, 'native-1')
+        onEvent?.('message.complete', { text: reply }, 'native-1')
       })
       return { status: 'streaming' }
     },
@@ -39,13 +44,21 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
     sessions: { get: id => id === sessionId ? session : undefined, flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [...events] }) },
     on: (_event, listener) => { listeners.push(listener) },
-    effect: () => {},
+    effect: fn => { cleanup.push(fn()) },
+    emit(subject, event, payload) {
+      assert.equal(event, 'agent/assistant-stream')
+      assert.equal(payload.agent.session, session)
+      assert.equal(subject.session, session)
+      frames.push(payload.frame)
+    },
   }
   install(ctx, { sessionId }, {
     startBackend: async () => ({ port: 1, stop() {} }),
     connectGateway: async () => gateway,
   })
-  return { events, requests, listeners, ctx }
+  return { events, requests, listeners, ctx, frames, cleanup,
+    publish: (type, payload, sid = 'native-1') => onEvent?.(type, payload, sid),
+  }
 }
 
 const attemptFor = text => ({
@@ -67,12 +80,42 @@ test('forwards the turn to Hermes and records its reply', async () => {
   assert.equal(events.at(-1).type, 'turn/end')
 })
 
+test('streams Hermes deltas before committing exactly one reply', async t => {
+  const { events, frames, requests, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('stream'))
+  t.after(async () => { publish('message.complete', { text: 'hello world' }); await pending })
+  await new Promise(setImmediate)
+  assert.equal(requests.at(-1).method, 'prompt.submit')
+  assert.deepEqual(events, [])
+  publish('message.delta', { text: 'hello ' })
+  assert.equal(frames[0].type, 'start')
+  assert.equal(frames.at(-1).chunk.text, 'hello ')
+  assert.equal(events.some(e => e.type === 'assistant/message'), false)
+  publish('message.delta', { text: 'world' })
+  assert.equal(frames.at(-1).chunk.text, 'world')
+  publish('message.complete', { text: 'hello world' })
+  await pending
+  const messages = events.filter(e => e.type === 'assistant/message')
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].data.message.content[0].text, 'hello world')
+  assert.deepEqual(messages[0].data.stream, frames.filter(f => f.type === 'chunk')
+    .map(({ time, chunk }) => ({ type: 'chunk', time, chunk })))
+  assert.deepEqual(frames.at(-1).outcome, { kind: 'committed', eventType: 'assistant/message', seq: messages[0].seq })
+  assert.equal(events.at(-1).data.reason.kind, 'completed')
+  const count = frames.length
+  publish('message.delta', { text: 'late' })
+  assert.equal(frames.length, count)
+})
+
 test('reuses one Hermes session across turns', async () => {
-  const { requests, listeners } = harness()
+  const { requests, events, frames, listeners } = harness()
   await listeners[0](attemptFor('one'))
   await listeners[0](attemptFor('two'))
   assert.equal(requests.filter(r => r.method === 'session.create').length, 1)
   assert.equal(requests.filter(r => r.method === 'prompt.submit').length, 2)
+  assert.deepEqual(events.filter(e => e.type === 'turn/start').map(e => e.data.turn), [1, 2])
+  assert.deepEqual(frames.map(f => f.revision), frames.map((_, i) => i + 1))
+  assert.notEqual(frames[0].attemptId, frames.at(-1).attemptId)
 })
 
 test('a Hermes failure leaves the submission unhandled and writes nothing', async () => {
@@ -81,6 +124,276 @@ test('a Hermes failure leaves the submission unhandled and writes nothing', asyn
   await assert.rejects(listeners[0](attempt), /gateway down/)
   assert.equal(attempt.handled, undefined)
   assert.deepEqual(events, [])
+})
+
+test('errors after a delta preserve the visible prefix and close the turn', async () => {
+  const { events, frames, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('partial'))
+  const rejected = assert.rejects(pending, /provider failed/)
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'visible prefix' })
+  publish('error', { message: 'provider failed' })
+  await rejected
+  const reply = events.find(e => e.type === 'assistant/message')
+  assert.equal(reply.data.interrupted, true)
+  assert.equal(reply.data.message.content[0].text, 'visible prefix')
+  assert.equal(events.at(-1).data.reason.kind, 'error')
+  assert.equal(frames.at(-1).outcome.seq, reply.seq)
+})
+
+test('only the bound Hermes session can contribute text or finish the turn', async t => {
+  const { events, frames, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('bound'))
+  t.after(async () => { publish('message.complete', { text: 'final' }); await pending })
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'foreign secret' }, 'other-native')
+  publish('message.complete', { text: 'foreign reply' }, 'other-native')
+  assert.deepEqual(frames, [])
+  assert.deepEqual(events, [])
+  publish('message.delta', { text: 'provisional' })
+  publish('message.complete', { text: 'authoritative final' })
+  await pending
+  const reply = events.find(e => e.type === 'assistant/message')
+  assert.equal(reply.data.message.content[0].text, 'authoritative final')
+  assert.equal(frames.filter(f => f.chunk?.type === 'block-end').at(-1).chunk.block.text, 'authoritative final')
+})
+
+test('a completion-only provider is saved and an empty completion falls back to its deltas', async () => {
+  for (const [deltas, text, expected] of [[[], 'complete only', 'complete only'], [['hello ', 'world'], '', 'hello world']]) {
+    const { events, frames, listeners, publish } = harness({ manual: true })
+    const pending = listeners[0](attemptFor('fallback'))
+    await new Promise(setImmediate)
+    for (const text of deltas) publish('message.delta', { text })
+    publish('message.complete', { text })
+    await pending
+    assert.equal(events.find(e => e.type === 'assistant/message').data.message.content[0].text, expected)
+    assert.equal(frames.at(-1).outcome.kind, 'committed')
+  }
+})
+
+test('Hermes error completions are not recorded as successful replies', async () => {
+  for (const status of ['error']) {
+    const { events, listeners, publish } = harness({ manual: true })
+    const pending = listeners[0](attemptFor('failure'))
+    const rejected = assert.rejects(pending, /hermes turn/)
+    await new Promise(setImmediate)
+    publish('message.complete', { status, text: 'not a successful response' })
+    await rejected
+    assert.deepEqual(events, [])
+  }
+})
+
+test('interrupted completion closes an aborted turn rather than reporting failure', async () => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const attempt = attemptFor('stop')
+  const pending = listeners[0](attempt)
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'prefix' })
+  publish('message.complete', { status: 'interrupted', text: 'prefix' })
+  await pending
+  assert.deepEqual(events.at(-1).data.reason, { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(events.find(e => e.type === 'assistant/message').data.interrupted, true)
+  assert.equal(attempt.handled, true)
+})
+
+test('concurrent submissions are refused and teardown settles an active prefix', async () => {
+  const { events, frames, cleanup, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('active'))
+  const rejected = assert.rejects(pending, /disposed/)
+  await new Promise(setImmediate)
+  await assert.rejects(listeners[0](attemptFor('overlap')), /already running/)
+  publish('message.delta', { text: 'before teardown' })
+  cleanup.forEach(dispose => dispose())
+  await rejected
+  assert.equal(events.at(-1).data.reason.kind, 'error')
+  assert.equal(frames.at(-1).type, 'end')
+  const count = frames.length
+  publish('message.delta', { text: 'after teardown' })
+  assert.equal(frames.length, count)
+})
+
+test('timeout closes a partial stream and ignores subsequent gateway events', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { events, frames, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('slow'))
+  const rejected = assert.rejects(pending, /timed out/)
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'partial before timeout' })
+  t.mock.timers.tick(600_000)
+  await rejected
+  assert.equal(events.at(-1).data.reason.kind, 'error')
+  assert.equal(events.find(e => e.type === 'assistant/message').data.interrupted, true)
+  const count = frames.length
+  publish('message.complete', { text: 'too late' })
+  assert.equal(frames.length, count)
+})
+
+test('a rejected final append abandons the live attempt but still closes the turn', async () => {
+  const { ctx, events, frames, listeners, publish } = harness({ manual: true })
+  const session = ctx.sessions.get(sessionId)
+  const append = session.append.bind(session)
+  session.append = (type, ...args) => {
+    if (type === 'assistant/message') throw new Error('final append rejected')
+    return append(type, ...args)
+  }
+  const pending = listeners[0](attemptFor('cannot save'))
+  const rejected = assert.rejects(pending, /final append rejected/)
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'visible' })
+  publish('message.complete', { text: 'visible final' })
+  await rejected
+  assert.equal(frames.at(-1).outcome.kind, 'abandoned')
+  assert.equal(events.at(-1).data.reason.kind, 'error')
+  assert.equal(events.some(e => e.type === 'assistant/message'), false)
+})
+
+test('provider reasoning streams separately, survives settlement, and is not duplicated by fallback', async t => {
+  const { events, frames, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('reasoning'))
+  t.after(async () => { publish('message.complete', { text: 'answer' }); await pending })
+  await new Promise(setImmediate)
+  publish('thinking.delta', { text: 'waiting for provider' })
+  assert.deepEqual(events, [])
+  publish('reasoning.delta', { text: 'Check ' })
+  publish('reasoning.delta', { text: 'the facts.' })
+  publish('reasoning.available', { text: 'Check the facts.' })
+  assert.equal(frames.at(-1).chunk.type, 'reasoning-delta')
+  assert.equal(events.some(e => e.type === 'assistant/message'), false)
+  publish('message.delta', { text: 'answer' })
+  publish('message.complete', { text: 'answer', reasoning: 'Check the facts.' })
+  await pending
+  assert.deepEqual(events.find(e => e.type === 'assistant/message').data.message.content, [
+    { type: 'reasoning', text: 'Check the facts.' }, { type: 'text', text: 'answer' },
+  ])
+})
+
+test('tool cards advertise calls before execution records and preserve command, output and final text', async t => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('tools'))
+  t.after(async () => { publish('message.complete', { text: 'done' }); await pending })
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'Checking now.' })
+  publish('message.interim', { text: 'Checking now.', already_streamed: true })
+  publish('tool.start', { tool_id: 'call-1', name: 'terminal', args: { command: 'printf safe' } })
+  const output = { output: 'safe', exit_code: 0, error: null }
+  publish('tool.complete', { tool_id: 'call-1', name: 'terminal', result: output })
+  publish('tool.complete', { tool_id: 'call-1', name: 'terminal', result: output })
+  publish('tool.start', { tool_id: 'call-1', name: 'terminal', args: { command: 'printf safe' } })
+  const call = events.find(e => e.type === 'tool/call')
+  const advertised = events.filter(e => e.type === 'assistant/message').at(-1)
+  assert.equal(advertised.seq < call.seq, true)
+  assert.equal(advertised.data.message.content[0].type, 'tool-call')
+  assert.equal(advertised.data.message.content[0].id, call.data.callId)
+  assert.equal(call.data.arguments, '{"command":"printf safe"}')
+  const results = events.filter(e => e.type === 'tool/result')
+  assert.equal(results.length, 1)
+  assert.deepEqual(results[0].sourceEventSeqs, [call.seq])
+  assert.equal(results[0].data.message.toolCallId, call.data.callId)
+  assert.deepEqual(JSON.parse(results[0].data.message.content[0].text), output)
+  publish('message.delta', { text: 'done' })
+  publish('message.complete', { text: 'done' })
+  await pending
+  assert.equal(events.filter(e => e.type === 'assistant/message').at(-1).data.message.content[0].text, 'done')
+  assert.equal(events.at(-1).data.reason.kind, 'completed')
+})
+
+test('out of order tool completion is paired and nonzero command exits are marked as errors', async t => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('failed tool'))
+  t.after(async () => { publish('message.complete', { text: 'failed' }); await pending })
+  await new Promise(setImmediate)
+  publish('tool.complete', { tool_id: 'call-2', name: 'terminal', args: { command: 'exit 2' },
+    result: { output: 'failed', exit_code: 2 } })
+  publish('message.complete', { text: 'failed' })
+  await pending
+  const result = events.find(e => e.type === 'tool/result')
+  assert.equal(result.data.message.isError, true)
+  assert.equal(events.filter(e => e.type === 'tool/call').length, 1)
+})
+
+test('a lost tool completion is recorded as unknown before closing a failed turn', async () => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('interrupted tool'))
+  const rejected = assert.rejects(pending, /socket lost/)
+  await new Promise(setImmediate)
+  publish('tool.start', { tool_id: 'pending-call', name: 'terminal', args: { command: 'printf safe' } })
+  publish('error', { message: 'socket lost' })
+  await rejected
+  const result = events.find(e => e.type === 'tool/result')
+  assert.equal(result.data.error.code, 'TOOL_OUTCOME_UNKNOWN')
+  assert.equal(result.data.message.isError, true)
+  assert.equal(events.at(-1).data.reason.kind, 'error')
+})
+
+test('foreign reasoning and tool events are ignored and completion-only reasoning is retained', async () => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('isolate'))
+  await new Promise(setImmediate)
+  publish('reasoning.delta', { text: 'foreign thought' }, 'other-native')
+  publish('tool.start', { tool_id: 'foreign', name: 'terminal', args: { command: 'secret' } }, 'other-native')
+  assert.deepEqual(events, [])
+  publish('message.complete', { text: 'answer', reasoning: 'public reasoning' })
+  await pending
+  assert.deepEqual(events.find(e => e.type === 'assistant/message').data.message.content, [
+    { type: 'reasoning', text: 'public reasoning' }, { type: 'text', text: 'answer' },
+  ])
+})
+
+test('parallel calls keep their results paired even when completions are reversed', async () => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('parallel'))
+  await new Promise(setImmediate)
+  for (const id of ['a', 'b']) publish('tool.start', { tool_id: id, name: 'read_file', args: { path: id } })
+  for (const id of ['b', 'a']) publish('tool.complete', { tool_id: id, name: 'read_file', result: id })
+  publish('message.complete', { text: 'done' })
+  await pending
+  const calls = events.filter(e => e.type === 'tool/call')
+  const results = events.filter(e => e.type === 'tool/result')
+  assert.equal(calls.length, 2)
+  assert.equal(results[0].data.message.toolCallId, calls[0].data.callId)
+  assert.equal(results[1].data.message.toolCallId, calls[1].data.callId)
+  assert.equal(results[0].data.message.content[0].text, 'a')
+  const advertised = events.filter(e => e.type === 'assistant/message')[0]
+  assert.equal(advertised.data.message.content.filter(b => b.type === 'tool-call').length, 2)
+})
+
+test('reasoning before and after a tool lives in distinct steps so Chat cannot overwrite it', async () => {
+  const { events, listeners, publish } = harness({ manual: true })
+  const pending = listeners[0](attemptFor('both thoughts'))
+  await new Promise(setImmediate)
+  publish('reasoning.delta', { text: 'before tool' })
+  publish('tool.start', { tool_id: 'one', name: 'terminal', args: { command: 'printf safe' } })
+  publish('tool.complete', { tool_id: 'one', name: 'terminal', result: { output: 'safe', exit_code: 0 } })
+  publish('reasoning.delta', { text: 'after tool' })
+  publish('message.complete', { text: 'done' })
+  await pending
+  const messages = events.filter(e => e.type === 'assistant/message')
+  assert.deepEqual(messages.map(e => e.data.step), [1, 2])
+  assert.equal(messages[0].data.message.content[0].text, 'before tool')
+  assert.equal(messages[1].data.message.content[0].text, 'after tool')
+  assert.deepEqual(events.filter(e => e.type === 'step/start').map(e => e.data.step), [1, 2])
+  assert.deepEqual(events.filter(e => e.type === 'step/end').map(e => e.data.step), [1, 2])
+  assert.equal(events.find(e => e.type === 'tool/result').data.step, 1)
+})
+
+test('reasoning prefixes survive provider errors and reused interim responses are not repeated', async () => {
+  const h = harness({ manual: true })
+  const pending = h.listeners[0](attemptFor('reasoning error'))
+  const rejected = assert.rejects(pending, /failed/)
+  await new Promise(setImmediate)
+  h.publish('reasoning.delta', { text: 'public partial reasoning' })
+  h.publish('error', { message: 'failed' })
+  await rejected
+  const thought = h.events.find(e => e.type === 'assistant/message')
+  assert.equal(thought.data.interrupted, true)
+  assert.deepEqual(thought.data.message.content, [{ type: 'reasoning', text: 'public partial reasoning' }])
+
+  const next = h.listeners[0](attemptFor('interim'))
+  await new Promise(setImmediate)
+  h.publish('message.interim', { text: 'already delivered', already_streamed: false })
+  h.publish('message.complete', { text: 'already delivered', response_reused: true })
+  await next
+  assert.equal(h.events.filter(e => e.type === 'assistant/message' && e.data.turn === 2).length, 1)
 })
 
 test('another session is ignored', async () => {

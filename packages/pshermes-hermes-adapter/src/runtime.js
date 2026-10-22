@@ -1,0 +1,226 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { createProjection } from './projection.js'
+import { historyFingerprint } from './mapping.js'
+
+/** One serialized Hermes conversation; native history, not the view, drives resume. */
+export function createRuntime(ctx, config, deps, emit) {
+  const sessionId = config.sessionId
+  const session = ctx.sessions.get(sessionId)
+  if (!session) throw new Error(`Hermes session ${sessionId} is not live`)
+  const log = ctx.logger('pshermes')
+  const binary = config.hermesBinary ?? process.env.PSHERMES_HERMES_BIN
+    ?? `${process.env.LOCALAPPDATA ?? ''}\\hermes\\bin\\hermes.exe`
+  const token = randomBytes(24).toString('hex')
+  const mappings = deps.mappings
+  let backend
+  let client
+  let connecting
+  let nativeSessionId
+  let nativePreparing
+  let lastTurn
+  let revision = 0
+  let running = false
+  let disposed = false
+  let cancelCause
+  let rejectActive
+  let submitted = false
+  let monitor
+  let retryMs = 500
+  let outage = false
+
+  const start = async () => {
+    if (disposed) throw new Error('Hermes adapter disposed')
+    if (client && !client.closed && !backend?.exited?.()) return client
+    connecting ??= (async () => {
+      if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
+        const attached = await deps.discoverBackend()
+        if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
+        backend = attached
+      } else if (!backend || backend.exited?.()) {
+        backend = await deps.startBackend(binary, token, log)
+      }
+      if (disposed) { backend.stop(); throw new Error('Hermes adapter disposed') }
+      client = await deps.connectGateway({ host: backend.host, port: backend.port, token: backend.token ?? token })
+      if (disposed) { client.close(); backend.stop(); throw new Error('Hermes adapter disposed') }
+      nativeSessionId = undefined
+      nativePreparing = undefined
+      return client
+    })().finally(() => { connecting = undefined })
+    return connecting
+  }
+  const history = gateway => gateway.request('session.history', { session_id: nativeSessionId })
+  const prepare = async gateway => {
+    nativePreparing ??= (async () => {
+      const { events } = await ctx.sessionQuery.readSession(sessionId)
+      const saved = mappings?.get(sessionId)
+      if (saved?.pending) throw new Error('Previous Hermes turn outcome is unknown; recovery required, no resend')
+      if (saved) {
+        const resumed = await gateway.request('session.resume', { session_id: saved.storedId, lazy: true, inline_images: false })
+        const storedId = resumed.stored_session_id ?? resumed.session_key ?? resumed.info?.stored_session_id
+        if (storedId !== saved.storedId || typeof resumed.session_id !== 'string'
+          || resumed.running || resumed.inflight?.streaming || resumed.auto_continue || resumed.queued) {
+          throw new Error('Hermes resume identity or idle state was not verified; recovery required')
+        }
+        nativeSessionId = resumed.session_id
+        if (historyFingerprint(await history(gateway)) !== saved.fingerprint) {
+          throw new Error('Hermes canonical history changed; view reconciliation required before sending')
+        }
+      } else {
+        if (mappings && events.some(event => event.type === 'user/message')) {
+          throw new Error('This view has no verified Hermes mapping; explicit recovery required')
+        }
+        const created = await gateway.request('session.create', { cwd: session.header?.cwd })
+        nativeSessionId = created?.session_id
+        if (typeof nativeSessionId !== 'string') throw new Error('Hermes returned no native session id')
+        if (mappings) {
+          if (typeof created.stored_session_id !== 'string' || !created.stored_session_id) {
+            throw new Error('Hermes returned no durable session id')
+          }
+          await mappings.put(sessionId, { storedId: created.stored_session_id,
+            fingerprint: historyFingerprint(await history(gateway)), pending: false })
+        }
+      }
+    })().catch(error => { nativePreparing = undefined; throw error })
+    await nativePreparing
+  }
+  const checkpoint = async gateway => {
+    if (!mappings) return
+    const saved = mappings.get(sessionId)
+    await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(gateway)), pending: false })
+  }
+  const cancel = (cause = { kind: 'user' }) => {
+    if (!running || cancelCause) return
+    cancelCause = cause
+    if (!submitted) return
+    void client.request('session.interrupt', { session_id: nativeSessionId }).catch(error => {
+      rejectActive?.(error)
+      client.close()
+    })
+  }
+  const submit = async request => {
+    if (running) throw new Error('Hermes turn is already running')
+    const text = (request.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
+    if (!text.trim()) throw new Error('prompt content must include non-whitespace text')
+    running = true
+    cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
+    submitted = false
+    const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
+    request.signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      const gateway = await start()
+      await prepare(gateway)
+      if (cancelCause) return
+      const saved = mappings?.get(sessionId)
+      if (saved && (saved.pending || historyFingerprint(await history(gateway)) !== saved.fingerprint)) {
+        throw new Error('Hermes history is unverified or changed; reconciliation required before sending')
+      }
+      if (lastTurn === undefined) {
+        const { events } = await ctx.sessionQuery.readSession(sessionId)
+        lastTurn = events.reduce((last, event) => event.type === 'turn/start' ? Math.max(last, event.data.turn) : last, 0)
+      }
+      const turn = lastTurn + 1
+      let started = false
+      let closed = false
+      const startTurn = () => {
+        if (started) return
+        session.append('turn/start', { turn })
+        started = true
+        lastTurn = turn
+        session.append('user/message', { id: randomUUID(), role: 'user',
+          source: { kind: 'user', rpcId: request.requestId }, content: [{ type: 'text', text }],
+        }, { surfaceOp: 'append' })
+      }
+      const publish = frame => emit({ ...frame, revision: ++revision })
+      const projection = createProjection({ session, turn, nativeSessionId, startTurn, emit: publish })
+      const closeTurn = async reason => {
+        if (!started || closed) return
+        projection.closeStep()
+        session.append('turn/end', { turn, reason })
+        closed = true
+        await ctx.sessions.flush(session)
+      }
+      let timer
+      let stopEvents
+      try {
+        const reply = await new Promise((resolve, reject) => {
+          let terminal = false
+          const fail = error => { if (!terminal) { terminal = true; reject(error) } }
+          rejectActive = fail
+          timer = setTimeout(() => fail(new Error('hermes turn timed out')), 600_000)
+          stopEvents = gateway.onEvent((type, payload, sid) => {
+            if (terminal || (sid !== undefined && sid !== nativeSessionId)) return
+            try {
+              if (type === 'message.complete') {
+                if (payload.status === 'interrupted') {
+                  terminal = true
+                  resolve({ ...payload, interrupted: true })
+                } else if (payload.status === 'error') fail(new Error(payload.error ?? payload.failure_reason ?? 'hermes turn error'))
+                else { terminal = true; resolve(payload) }
+              } else if (type === 'error') fail(new Error(payload.message ?? 'hermes reported an error'))
+              else projection.accept(type, payload)
+            } catch (error) { fail(error) }
+          })
+          void (async () => {
+            if (mappings) await mappings.put(sessionId, { ...mappings.get(sessionId), pending: true })
+            if (terminal || disposed) return
+            if (cancelCause) { terminal = true; resolve({ interrupted: true }); return }
+            submitted = true
+            await gateway.request('prompt.submit', { session_id: nativeSessionId, text })
+          })().catch(fail)
+        })
+        if (reply.interrupted) {
+          if (submitted) startTurn()
+          projection.abort(cancelCause ?? { kind: 'user' })
+          await closeTurn({ kind: 'aborted', reason: cancelCause ?? { kind: 'user' } })
+        } else {
+          projection.complete(reply)
+          await closeTurn({ kind: 'completed' })
+        }
+        await checkpoint(gateway)
+      } catch (error) {
+        try {
+          try { projection.fail(error) }
+          finally { await closeTurn({ kind: 'error', error: { code: 'UNKNOWN', message: String(error?.message ?? error) } }) }
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], 'Hermes turn and settlement both failed', { cause: error })
+        }
+        throw error
+      } finally {
+        clearTimeout(timer)
+        stopEvents?.()
+        rejectActive = undefined
+      }
+    } finally {
+      request.signal?.removeEventListener('abort', onAbort)
+      running = false
+      submitted = false
+    }
+  }
+  const supervise = async () => {
+    if (disposed) return
+    try {
+      if (!client || client.closed || backend?.exited?.()) await start()
+      retryMs = 500
+      outage = false
+    } catch (error) {
+      if (!outage) deps.onError?.(error)
+      outage = true
+      retryMs = Math.min(retryMs * 2, 30_000)
+    }
+    if (!disposed) {
+      monitor = setTimeout(supervise, outage ? retryMs : 2000)
+      monitor.unref?.()
+    }
+  }
+  monitor = setTimeout(supervise, 2000)
+  monitor.unref?.()
+  return { start, submit, cancel,
+    dispose() {
+      disposed = true
+      clearTimeout(monitor)
+      rejectActive?.(new Error('hermes adapter disposed'))
+      client?.close()
+      backend?.stop()
+    },
+  }
+}

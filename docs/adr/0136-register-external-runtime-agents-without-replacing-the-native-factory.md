@@ -1,0 +1,63 @@
+---
+status: accepted
+---
+
+# Register external-runtime Agent handles beside the native dsh factory
+
+Hermes-owned conversations use a registered dsh `Agent` handle as their UI
+control boundary. The handle forwards text input and cancellation to Hermes'
+native gateway and publishes scoped status and assistant-stream events. It does
+not run inference, native tools, or canonical conversation history in dsh.
+The existing dsh Agent factory remains unchanged and continues to create
+ordinary chats and delegated dsh work.
+
+This supersedes ADR-0133's prohibition on Agent registration, not its prohibition
+on replacing the native factory or using dsh inference as a forwarding hop.
+`AgentRegistry.enter/announce` admits an already-constructed handle without
+claiming the single `setFactory` slot. The earlier factory-conflict rationale
+therefore did not rule out this route. Owner-authorized experiments demonstrated
+standard-composer Hermes streaming, native Stop and ordinary dsh responses in
+the same Host with the prototype prompt router disabled.
+
+The alternative agentless route required both a process-wide prompt-method
+replacement and a synthetic Agent stream subject. We prefer a real registered
+subject and the existing controller validation/admission path, accepting the
+cost of explicitly implementing the applicable Agent lifecycle. Unsupported
+queueing, steering, attachments and maintenance fail rather than pretend to
+provide native dsh semantics. Model and permission controls are not proof of the
+external runtime's effective settings; full control synchronization is separate.
+
+A small persistent Session Index stores the Hermes **stored** session ID, a
+gateway-exposed history fingerprint and an uncertain-submission marker.
+Live gateway IDs are connection-local and are not used as durable identities.
+Before new input, resume verifies the stored identity, idle state and the history
+exposed by `session.history`. An absent mapping for an existing transcript, unknown prior outcome,
+or divergent history requires explicit recovery; it never creates a replacement
+conversation or retries a submitted prompt. No transcript is replayed into
+Hermes. Native lazy resume avoids its automatic interrupted-turn continuation.
+This is a conservative equal-projection reconciliation gate, not proof of full
+canonical-history equality: the gateway omits some raw tool outputs. Changes to
+omitted data cannot be detected without an upstream native transcript digest.
+A count/projection mismatch also blocks sending. Importing external history
+changes remains a separate recovery operation (ADRs 0001, 0115, 0119).
+
+New display sessions carry the reserved `pshermes-hermes-owned` preset identity
+in their header. It is not a runnable native dsh preset: without the owner plugin,
+native cold activation must refuse it instead of running the cached Hermes
+transcript on dsh. Older PoC sessions lacking a verified native mapping are not
+silently migrated. Publication/teardown must retain the Session writer until
+Agent work drains, then detach the Agent and its scope.
+
+Hermes backend ownership remains ADR-0135's rule. Existing backends are
+credential-authenticated and identity-verified through Hermes' per-user native
+rendezvous; attaching never grants shutdown/restart ownership. Backends started
+by this adapter may be restarted with bounded backoff. Secrets are neither
+stored in the Session Index nor included in logs. The native rendezvous is not
+the spawn ledger, and its installed-version layout is a pinned compatibility
+boundary.
+
+This is a change in integration route, not a declaration that all of #3/#4 or
+the MVP is complete. Harness selection, full plugin-unload regression,
+credential-gated remote configurations and native permission/approval coverage
+still require their own acceptance evidence. Hermes-to-Pi/dsh delegation remains
+#5/#6 and is not implemented by Agent registration.
