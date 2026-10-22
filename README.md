@@ -6,4 +6,4 @@ A local multi-harness agent workspace integrating **Hermes**, **Pi**, and **dsh*
 
 See [MVP implementation scope](docs/MVP.md), [ADR-0132](docs/adr/0132-prioritize-hermes-first-dsh-and-pi-vertical-slice.md), and the [domain glossary](CONTEXT.md).
 
-A bounded local PoC now supports Hermes streaming, thinking/tool history, stored-session resume and Stop in the standard dsh chat, alongside ordinary dsh sessions. See [verification and limits](docs/verification/2026-10-22-hermes-resume-and-stop.md). The Harness selector/new-session flow and Hermes delegation to Pi/dsh are **not yet complete**; this is not production-ready.
+A bounded local PoC now creates Hermes conversations from the WebUI (sidebar action), streams replies with thinking/tool history, resumes the same native conversation after a Host restart, supports Stop, and keeps ordinary dsh sessions working. See [verification and limits](docs/verification/2026-10-22-new-hermes-conversations.md). A full Harness selector, model/permission parity and Hermes delegation to Pi/dsh are **not yet complete**; this is not production-ready.

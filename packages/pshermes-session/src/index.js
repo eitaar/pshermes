@@ -41,7 +41,7 @@ function record(line) {
  * @param ctx - the Cordis context handed to this plugin.
  * @param config - the profile row's config; `cwd` overrides the work directory.
  */
-export async function apply(ctx, config = {}) {
+export async function publishSession(ctx, config = {}) {
   const cwd = config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
   const SESSION_ID = config.sessionId
   if (typeof SESSION_ID !== 'string' || SESSION_ID === '') {
@@ -136,8 +136,14 @@ export async function apply(ctx, config = {}) {
     }
 
     record(`attached ${session.id}; sessionIds=[${workspace.sessionIds.join(',')}]`)
+    return { session, dispose: disposePublish }
   } catch (error) {
     fail(error, 'activation')
     throw error
   }
+}
+
+export async function apply(ctx, config = {}) {
+  ctx.provide('pshermesSessions', { publish: publishSession })
+  await publishSession(ctx, config)
 }

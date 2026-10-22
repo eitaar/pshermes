@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
+
+async function host({ saved = [], failMount = false, missing = [] } = {}) {
+  let route
+  const views = new Map(saved)
+  const published = []
+  const mounted = []
+  const released = []
+  let detached = false
+  const ctx = {
+    pshermesSessions: { async publish(_owner, options) {
+      published.push(options)
+      return { dispose: async () => released.push(options.sessionId) }
+    } },
+    sessionPersistence: { stat: async id => !missing.includes(id) },
+    workspaceRegistry: { get: id => id === 'workspace-a' ? { path: '/workspace-a' } : undefined },
+    connection: { fetch: { register(value) { route = value; return async () => { detached = true } } } },
+    effect: setup => { ctx.dispose = setup() },
+    logger: () => ({ error() {} }),
+  }
+  const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
+    mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value) },
+    mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId) },
+  })
+  return { ctx, route, service, views, published, mounted, released, detached: () => detached,
+    post: (value = {}, headers = { 'content-type': 'application/json' }) => route.fetch(new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
+  }
+}
+
+test('owner create endpoint publishes two independent Hermes views without touching dsh', async () => {
+  const h = await host()
+  assert.equal(h.route.path, CREATE_PATH)
+  assert.deepEqual(h.route.methods, ['POST'])
+  assert.equal(h.route.requestBody, 'buffered')
+  const first = await h.post({ workspaceId: 'workspace-a' })
+  const second = await h.post({ workspaceId: 'workspace-a' })
+  assert.equal(first.status, 201)
+  assert.equal(second.status, 201)
+  const a = await first.json()
+  const b = await second.json()
+  assert.notEqual(a.sessionId, b.sessionId)
+  assert.match(a.sessionId, /^session-pshermes-hermes-/)
+  assert.deepEqual(h.mounted, [a.sessionId, b.sessionId])
+  assert.ok(h.published.every(row => row.agentPreset === OWNER_PRESET && row.cwd === '/workspace-a'))
+  assert.deepEqual([...h.views.keys()], [a.sessionId, b.sessionId])
+  await h.ctx.dispose()
+  assert.equal(h.detached(), true)
+})
+
+test('restore reopens indexed Hermes views, not deleted logs or ordinary sessions', async () => {
+  const h = await host({ saved: [['hermes-a', { cwd: '/a' }], ['deleted', { cwd: '/gone' }]], missing: ['deleted'] })
+  assert.deepEqual(h.mounted, ['hermes-a'])
+  assert.deepEqual(h.published, [{ sessionId: 'hermes-a', cwd: '/a', agentPreset: OWNER_PRESET }])
+})
+
+test('create rejects untrusted selectors and malformed input before publication', async () => {
+  const h = await host()
+  for (const input of [null, [], { workspaceId: 4 }, { workspaceId: '' }, { workspaceId: 'unknown' }, { sessionId: 'native' }, { cwd: '/elsewhere' }]) {
+    assert.equal((await h.post(input)).status, 400)
+  }
+  assert.equal((await h.post({}, {})).status, 415)
+  assert.equal((await h.route.fetch(new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' }))).status, 400)
+  assert.deepEqual(h.published, [])
+  assert.equal(h.views.size, 0)
+})
+
+test('a failed Agent mount releases its view and does not retry or run a native fallback', async () => {
+  const h = await host({ failMount: true })
+  const response = await h.post()
+  assert.equal(response.status, 503)
+  assert.equal(h.published.length, 1)
+  assert.deepEqual(h.released, [h.published[0].sessionId])
+  assert.deepEqual(h.mounted, [])
+})

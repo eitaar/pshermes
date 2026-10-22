@@ -1,0 +1,57 @@
+import { randomUUID } from 'node:crypto'
+
+export const OWNER_PRESET = 'pshermes-hermes-owned'
+export const CREATE_PATH = '/api/pshermes/hermes/sessions'
+
+/** Publish independent owned views; never reuse a native dsh blank or its factory. */
+export async function installConversations(ctx, config, { mappings, mount }) {
+  const attach = async (sessionId, cwd) => {
+    const publication = await ctx.pshermesSessions.publish(ctx, { sessionId, cwd, agentPreset: OWNER_PRESET })
+    try {
+      await mount({ ...config, sessionId })
+    } catch (error) {
+      try { await publication.dispose?.() }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Hermes view and cleanup failed') }
+      throw error
+    }
+  }
+  for (const [sessionId, view] of mappings.views()) {
+    if (sessionId === config.sessionId || !await ctx.sessionPersistence.stat(sessionId)) continue
+    await attach(sessionId, view.cwd)
+  }
+  const create = async workspaceId => {
+    const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
+    if (workspaceId !== undefined && !workspace) throw new Error('Workspace is no longer available')
+    const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
+    const sessionId = `session-pshermes-hermes-${randomUUID()}`
+    await mappings.rememberView(sessionId, { cwd })
+    await attach(sessionId, cwd)
+    return { sessionId }
+  }
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: CREATE_PATH, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+        return Response.json({ error: 'Expected application/json' }, { status: 415 })
+      }
+      let input
+      try { input = await request.json() } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400 })
+      }
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => key !== 'workspaceId')
+        || (input.workspaceId !== undefined && (typeof input.workspaceId !== 'string' || !input.workspaceId || input.workspaceId.length > 256))) {
+        return Response.json({ error: 'Expected an optional workspaceId' }, { status: 400 })
+      }
+      if (input.workspaceId !== undefined && !ctx.workspaceRegistry.get(input.workspaceId)) {
+        return Response.json({ error: 'Workspace is no longer available' }, { status: 400 })
+      }
+      try { return Response.json(await create(input.workspaceId), { status: 201 }) }
+      catch (error) {
+        ctx.logger('pshermes').error('Could not create Hermes conversation: %s', error.message)
+        return Response.json({ error: 'Could not create Hermes conversation; no prompt was sent' }, { status: 503 })
+      }
+    },
+  }), 'pshermes-hermes.create-route')
+  return { create }
+}

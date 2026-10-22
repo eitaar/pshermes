@@ -2,11 +2,12 @@
   "name": "@pshermes/hermes-adapter",
   "version": "0.0.1",
   "private": true,
-  "description": "Forwards pshermes-routed submissions to a local Hermes backend over its JSON-RPC WebSocket gateway",
+  "description": "Creates Hermes-owned conversations in dsh and connects them to the native Hermes gateway",
   "type": "module",
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
+    "./client": "./src/client.js",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -14,5 +15,17 @@
   },
   "files": ["src", "dsh-layer.yml"],
   "engines": { "node": "^22.19.0 || >=24.0.0" },
-  "dsh": { "bundle": { "patch": "./dsh-layer.yml" } }
+  "dsh": {
+    "bundle": { "patch": "./dsh-layer.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-api-session-controller"
+      ]
+    }
+  }
 }

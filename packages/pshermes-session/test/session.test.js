@@ -29,6 +29,7 @@ function host() {
     async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id) },
   }
   const ctx = {
+    provide() {},
     logger: () => ({ error() {} }),
     agents: { get: () => undefined },
     connection: { fetch: { register: () => () => {} } },

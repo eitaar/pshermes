@@ -48,6 +48,17 @@ transcript on dsh. Older PoC sessions lacking a verified native mapping are not
 silently migrated. Publication/teardown must retain the Session writer until
 Agent work drains, then detach the Agent and its scope.
 
+Creation stays inside the owner plugin: a sidebar action calls one owner-only
+exact fetch route, which mints the display identity, records the view directory,
+publishes through the same session owner, and registers that conversation's
+Agent. Clients never supply an identity, directory or preset, and native dsh
+blanks are never reused as Hermes views, so ordinary **New Session** keeps its
+native meaning. Reopening enumerates the index instead of guessing from stored
+logs. All conversations share one backend owner; only plugin teardown may stop a
+backend pshermes started. The index keeps version 1 because the pinned local
+storage backend rejects any version difference even when `compatibleVersions` is
+declared, so additive tables are the supported change here.
+
 Hermes backend ownership remains ADR-0135's rule. Existing backends are
 credential-authenticated and identity-verified through Hermes' per-user native
 rendezvous; attaching never grants shutdown/restart ownership. Backends started

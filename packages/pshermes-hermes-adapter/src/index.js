@@ -3,17 +3,25 @@ import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
 import { openMappings } from './mapping.js'
 import { createRuntime } from './runtime.js'
+import { installConversations } from './conversations.js'
+import { shareBackend } from './shared-backend.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
-export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain']
+export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
+  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection']
 
 /** Mount beside the native dsh factory; never intercept SessionController.prompt. */
 export async function apply(ctx, config = {}) {
   if (typeof config.sessionId !== 'string' || !config.sessionId) throw new Error('Hermes config.sessionId is required')
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
-  await mountAgent(ctx, config, { startBackend, discoverBackend, connectGateway, mappings })
+  const backend = shareBackend(startBackend, discoverBackend)
+  ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
+  const mount = options => mountAgent(ctx, options, deps)
+  await mount(config)
+  await installConversations(ctx, config, { mappings, mount })
 }
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */
