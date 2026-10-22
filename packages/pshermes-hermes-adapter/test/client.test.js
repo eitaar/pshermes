@@ -23,7 +23,7 @@ async function load(harness = {}, fetch) {
   runInNewContext(source, {
     window: { __ModuleLoader__: { load: value => { entry = value } } },
     fetch, AbortSignal, console,
-    document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
+    document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { append() {} } },
   })
   const plugin = entry.factory(name => {
     if (!(name in runtime)) throw new Error(`Unexpected module ${name}`)
@@ -58,9 +58,18 @@ function texts(node) {
 
 test('brand mark and name replace the shell fallbacks through the public brand seats', async () => {
   const h = await load()
-  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name'])
+  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'sidebar.footer.action'])
   assert.equal(h.renderMark().props.src, '/api/pshermes/hermes/brand.svg')
   assert.deepEqual(h.renderMark().props.width, 16)
+})
+
+test('the collapsed rail offers the same switcher, because the brand row unmounts', async () => {
+  const h = await load()
+  const rail = h.registrations.get('sidebar.footer.action').component
+  assert.equal(rail({ wide: true }), null)
+  const collapsed = rail({ wide: false })
+  assert.deepEqual(collapsed.props.rail, true)
+  assert.deepEqual(collapsed.type, h.registrations.get('sidebar.brand.name').component)
 })
 
 test('the label shows the open conversation owner, never a claim about rebinding', async () => {

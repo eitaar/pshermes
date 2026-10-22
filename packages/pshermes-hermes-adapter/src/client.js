@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
       const style = document.createElement('style')
       style.dataset.pshermesBrand = ''
       style.textContent = '[data-ds-dark-theme] img[data-pshermes-brand]{filter:invert(1)}'
-      document.head.appendChild(style)
+      document.head.append(style)
     }
 
     function currentWorkspace(workspaces, active) {
@@ -31,7 +31,8 @@ window.__ModuleLoader__.load({
      * Brand name: the owner of the open conversation, and the start menu.
      * Selecting an entry starts a new conversation; it never rebinds this one.
      */
-    function HermesHarness({ useWorkspaces, useSessions, onStart }) {
+    /** Trigger + menu; `rail` renders the collapsed-sidebar form. */
+    function HermesHarness({ useWorkspaces, useSessions, onStart, rail = false }) {
       const workspaces = useWorkspaces(state => state.items)
       const active = useSessions(state => Object.values(state.byId).find(session => session.retainedBy.mainView > 0))
       const owner = active?.projectionValues?.agentPreset === OWNER_PRESET ? 'hermes' : 'deepseek harness'
@@ -76,17 +77,32 @@ window.__ModuleLoader__.load({
         children: label,
       })
 
-      return jsxs('div', { ref: root, style: { position: 'relative', display: 'inline-flex', flexDirection: 'column' }, children: [
-        jsxs('button', {
+      const letter = owner === 'hermes' ? 'H' : 'D'
+      let trigger
+      if (rail) {
+        trigger = jsxs('button', {
+          type: 'button', onClick: () => setOpen(value => !value), 'aria-haspopup': 'menu',
+          'aria-expanded': open, 'aria-label': `現在のハーネス: ${owner}。新しい会話を開始`, title: 'ハーネスを切り替えて新しい会話を開始',
+          style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '36px', height: '36px',
+            margin: '0 auto 8px', padding: 0, cursor: 'pointer', color: 'var(--dsw-alias-label-primary)',
+            background: 'transparent', border: 'none', borderRadius: 'var(--dsw-radius-md)', font: 'inherit', fontSize: '11px' },
+          children: [jsx('span', { children: letter }), jsx('span', { 'aria-hidden': 'true', style: { fontSize: '9px' }, children: '▾' })],
+        })
+      } else {
+        trigger = jsxs('button', {
           type: 'button', onClick: () => setOpen(value => !value), 'aria-haspopup': 'menu',
           'aria-expanded': open, 'aria-label': `現在のハーネス: ${owner}。新しい会話を開始`,
           title: '新しい会話をどのハーネスで開始するか',
           style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 4px', cursor: 'pointer',
             color: 'inherit', background: 'transparent', border: 'none', font: 'inherit', letterSpacing: 'inherit' },
           children: [jsx('span', { children: owner }), jsx('span', { 'aria-hidden': 'true', style: { fontSize: '10px' }, children: '▾' })],
-        }),
+        })
+      }
+
+      return jsxs('div', { ref: root, style: { position: 'relative', display: rail ? 'block' : 'inline-flex', flexDirection: 'column', width: rail ? '100%' : undefined }, children: [
+        trigger,
         open && jsxs('div', {
-          role: 'menu', style: { position: 'absolute', top: '100%', left: '0', zIndex: 40, minWidth: '230px', marginTop: '6px',
+          role: 'menu', style: { position: 'absolute', top: rail ? '0' : '100%', left: rail ? '100%' : '0', zIndex: 40, minWidth: '230px', marginTop: rail ? '0' : '6px', marginLeft: rail ? '8px' : '0',
             padding: '4px', background: 'var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))',
             border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-md)',
             boxShadow: '0 8px 24px rgba(0,0,0,.28)', fontSize: '13px', color: 'var(--dsw-alias-label-primary)' },
@@ -122,6 +138,10 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
         name: 'sidebar.brand.name', id: 'pshermes-hermes-harness', inject: () => ({ onStart }),
       }, HermesHarness))
+      // The brand row exists only while the sidebar is expanded; the rail shows this instead.
+      ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+        name: 'sidebar.footer.action', id: 'pshermes-hermes-harness-rail', inject: () => ({ onStart }),
+      }, props => (props.wide ? null : jsx(HermesHarness, { ...props, rail: true }))))
     }
     return exports
   },

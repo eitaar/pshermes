@@ -38,6 +38,7 @@ conversation*; neither rebinds the conversation on screen.
 | Menu → Hermes | **Pass.** Created `session-pshermes-hermes-05601f53…`, opened it, label switched to `hermes▾`, menu closed. |
 | Menu → DeepSeek Harness | **Pass.** Native blank session created and selected, label switched to `deepseek harness▾`, standard composer available. |
 | Menus close | **Pass.** Selecting an item and pressing Escape both close the menu. |
+| Collapsed sidebar | **Fixed.** The brand row unmounts in the 56px rail, so the switcher disappeared. A `sidebar.footer.action` registration now renders a 36px `D▾`/`H▾` trigger only when that seat reports `wide: false`; its menu opens to the right. Clicking Hermes from the rail created a conversation and the letter flipped to `H▾`. |
 
 An intermediate run failed for an unrelated self-inflicted reason worth
 recording: launching the verification Host from the temp directory made
@@ -49,14 +50,17 @@ until its process actually exits.
 
 ## Limits
 
-The switch is a *start-new* menu, not per-session harness rebinding, and there is
-no Pi option. Labels read the Host projection, so a session whose projection is
+The switch is a *start-new* menu, not per-session harness rebinding, and there is no
+Pi option. Labels read the Host projection, so a session whose projection is
 absent (for example before its first projection read) shows `deepseek harness`.
-The menu is a plain positioned list, not the shell's portalled menu primitive; it
-does not trap focus, so keyboard users tab out of it instead of cycling inside.
-Only the owner principal can reach the brand route. Model and permission
-controls still do not prove Hermes' effective settings, and unload/HMR with live
-work, planning/approval surfaces and Hermes-to-Pi/dsh delegation remain open.
+The shell renders the brand identity inside an `aria-hidden` container, so the
+expanded-state trigger is invisible to assistive technology; the rail trigger is
+not. The menu is a plain positioned list, not the shell's portalled menu
+primitive: it does not trap focus, so keyboard users tab out of it instead of
+cycling inside. Only the owner principal can reach the brand route. Model and
+permission controls still do not prove Hermes' effective settings, and
+unload/HMR with live work, planning/approval surfaces and Hermes-to-Pi/dsh
+delegation remain open.
 
 ## Reproduce
 
