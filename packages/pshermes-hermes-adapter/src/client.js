@@ -3,6 +3,7 @@ window.__ModuleLoader__.load({
   factory: require => {
     const React = require('react')
     const { jsx, jsxs } = require('react/jsx-runtime')
+    const { Menu, BrandWordmark } = require('@deepseek-ai/dsh-client-ui-primitives')
     const exports = {}
     const OWNER_PRESET = 'pshermes-hermes-owned'
     const BRAND_SRC = '/api/pshermes/hermes/brand.svg'
@@ -40,19 +41,11 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState('')
-      const root = React.useRef(null)
-
-      React.useEffect(() => {
-        if (!open) return undefined
-        const close = event => { if (!root.current?.contains(event.target)) setOpen(false) }
-        const key = event => { if (event.key === 'Escape') setOpen(false) }
-        document.addEventListener('pointerdown', close)
-        document.addEventListener('keydown', key)
-        return () => {
-          document.removeEventListener('pointerdown', close)
-          document.removeEventListener('keydown', key)
-        }
-      }, [open])
+      const toggle = event => {
+        // The shell wraps the brand seat in its own New session button.
+        event.stopPropagation()
+        setOpen(value => !value)
+      }
 
       const start = async harness => {
         if (busy) return
@@ -68,20 +61,11 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const item = (harness, label) => jsx('button', {
-        type: 'button', role: 'menuitem', disabled: busy,
-        onClick: () => { void start(harness) },
-        style: { display: 'block', width: '100%', textAlign: 'left', padding: '8px 10px', cursor: busy ? 'wait' : 'pointer',
-          color: 'var(--dsw-alias-label-primary)', background: 'transparent', border: 'none',
-          borderRadius: 'var(--dsw-radius-sm)', font: 'inherit' },
-        children: label,
-      })
-
       const letter = owner === 'hermes' ? 'H' : 'D'
       let trigger
       if (rail) {
         trigger = jsxs('button', {
-          type: 'button', onClick: () => setOpen(value => !value), 'aria-haspopup': 'menu',
+          type: 'button', onClick: toggle, 'aria-haspopup': 'menu',
           'aria-expanded': open, 'aria-label': `現在のハーネス: ${owner}。新しい会話を開始`, title: 'ハーネスを切り替えて新しい会話を開始',
           style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '36px', height: '36px',
             margin: '0 auto 8px', padding: 0, cursor: 'pointer', color: 'var(--dsw-alias-label-primary)',
@@ -90,30 +74,32 @@ window.__ModuleLoader__.load({
         })
       } else {
         trigger = jsxs('button', {
-          type: 'button', onClick: () => setOpen(value => !value), 'aria-haspopup': 'menu',
+          type: 'button', onClick: toggle, 'aria-haspopup': 'menu',
           'aria-expanded': open, 'aria-label': `現在のハーネス: ${owner}。新しい会話を開始`,
           title: '新しい会話をどのハーネスで開始するか',
           style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 4px', cursor: 'pointer',
             color: 'inherit', background: 'transparent', border: 'none', font: 'inherit', letterSpacing: 'inherit' },
-          children: [jsx('span', { children: owner }), jsx('span', { 'aria-hidden': 'true', style: { fontSize: '10px' }, children: '▾' })],
+          children: [
+            owner === 'hermes'
+              ? jsx('img', { src: '/api/pshermes/hermes/wordmark.svg', alt: '', 'data-pshermes-brand': '',
+                width: 86, height: 20, style: { display: 'block', flexShrink: 0 } })
+              : jsx(BrandWordmark, { size: 24, includeMark: false }),
+            jsx('span', { 'aria-hidden': 'true', style: { fontSize: '10px' }, children: '▾' }),
+          ],
         })
       }
 
-      return jsxs('div', { ref: root, style: { position: 'relative', display: rail ? 'block' : 'inline-flex', flexDirection: 'column', width: rail ? '100%' : undefined }, children: [
-        trigger,
-        open && jsxs('div', {
-          role: 'menu', style: { position: 'absolute', top: rail ? '0' : '100%', left: rail ? '100%' : '0', zIndex: 40, minWidth: '230px', marginTop: rail ? '0' : '6px', marginLeft: rail ? '8px' : '0',
-            padding: '4px', background: 'var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))',
-            border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-md)',
-            boxShadow: '0 8px 24px rgba(0,0,0,.28)', fontSize: '13px', color: 'var(--dsw-alias-label-primary)' },
-          children: [
-            jsx('div', { style: { padding: '6px 10px 4px', opacity: .65, fontSize: '11px' }, children: '新しい会話を開始' }),
-            item('hermes', busy ? '作成中…' : 'Hermes'),
-            item('dsh', 'DeepSeek Harness'),
-            error && jsx('div', { role: 'alert', style: { padding: '6px 10px', overflowWrap: 'anywhere', color: 'var(--dsw-alias-state-error-primary)' }, children: error }),
-          ],
-        }),
-      ] })
+      // The shell clips the brand row and sidebar; its Menu portals outside both.
+      return jsx(Menu, {
+        open, anchor: trigger, portal: true, side: rail ? 'right' : 'bottom', autoFocus: true,
+        onClose: () => setOpen(false), onSelect: harness => { void start(harness) },
+        items: [
+          { id: 'heading', type: 'label', text: '新しい会話を開始' },
+          { id: 'hermes', label: busy ? '作成中…' : 'Hermes', disabled: busy },
+          { id: 'dsh', label: 'DeepSeek Harness', disabled: busy },
+        ],
+        children: error && jsx('div', { role: 'alert', style: { padding: '6px 10px', overflowWrap: 'anywhere', color: 'var(--dsw-alias-state-error-primary)' }, children: error }),
+      })
     }
 
     exports.inject = ['slots', 'uiWorkspace', 'sessions']

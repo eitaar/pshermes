@@ -61,6 +61,23 @@ test('the brand mark is served read-only from the package asset', async () => {
   await h.disposeAll()
 })
 
+test('the trimmed Hermes wordmark is served without an opaque white counter', async () => {
+  const h = await host()
+  const path = '/api/pshermes/hermes/wordmark.svg'
+  const route = h.routes.get(path)
+  assert.ok(route, 'wordmark route must exist')
+  assert.deepEqual(route.methods, ['GET', 'HEAD'])
+  const response = await route.fetch(new Request('http://localhost' + path))
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'image/svg+xml')
+  const svg = await response.text()
+  assert.match(svg, /viewBox="0 40 300 70"/)
+  assert.match(svg, /fill-rule="evenodd"/)
+  assert.doesNotMatch(svg, /#ffffff|<script|<image|<foreignObject|href=/i)
+  await h.disposeAll()
+  assert.equal(h.routes.has(path), false)
+})
+
 test('restore reopens indexed Hermes views, not deleted logs or ordinary sessions', async () => {
   const h = await host({ saved: [['hermes-a', { cwd: '/a' }], ['deleted', { cwd: '/gone' }]], missing: ['deleted'] })
   assert.deepEqual(h.mounted, ['hermes-a'])

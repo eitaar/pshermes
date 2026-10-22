@@ -11,6 +11,7 @@ const React = {
 const runtime = {
   react: React,
   'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
+  '@deepseek-ai/dsh-client-ui-primitives': { Menu: 'Menu', BrandWordmark: 'BrandWordmark' },
 }
 
 async function load(harness = {}, fetch) {
@@ -49,13 +50,6 @@ async function load(harness = {}, fetch) {
   }
 }
 
-function texts(node) {
-  if (node === null || node === undefined || node === false) return []
-  if (typeof node === 'string') return [node]
-  if (Array.isArray(node)) return node.flatMap(texts)
-  return texts(node.props?.children)
-}
-
 test('brand mark and name replace the shell fallbacks through the public brand seats', async () => {
   const h = await load()
   assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'sidebar.footer.action'])
@@ -76,14 +70,23 @@ test('the label shows the open conversation owner, never a claim about rebinding
   const hermes = await load({ sessions: {
     a: { id: 'a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-hermes-owned' } },
   } })
-  assert.match(texts(hermes.renderName()).join(' '), /hermes/)
+  const hermesTrigger = hermes.renderName().props.anchor
+  assert.match(hermesTrigger.props['aria-label'], /現在のハーネス: hermes/)
+  const wordmark = hermesTrigger.props.children[0]
+  assert.equal(wordmark.type, 'img')
+  assert.equal(wordmark.props.src, '/api/pshermes/hermes/wordmark.svg')
+  assert.equal(wordmark.props.height, 20)
+  assert.equal(wordmark.props.alt, '')
   const native = await load({ sessions: {
     a: { id: 'a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'standard' } },
   } })
-  assert.match(texts(native.renderName()).join(' '), /deepseek harness/)
+  const nativeTrigger = native.renderName().props.anchor
+  assert.match(nativeTrigger.props['aria-label'], /現在のハーネス: deepseek harness/)
+  assert.equal(nativeTrigger.props.children[0].type, 'BrandWordmark')
+  assert.equal(nativeTrigger.props.children[0].props.includeMark, false)
   const blank = await load()
-  assert.match(texts(blank.renderName()).join(' '), /deepseek harness/)
-  assert.match(blank.renderName().props.children[0].props['aria-label'], /新しい会話を開始/)
+  assert.equal(blank.renderName().props.anchor.props.children[0].type, 'BrandWordmark')
+  assert.match(blank.renderName().props.anchor.props['aria-label'], /新しい会話を開始/)
 })
 
 test('starting Hermes uses the owner endpoint and opens the fresh view', async () => {
