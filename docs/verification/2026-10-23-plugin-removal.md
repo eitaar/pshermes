@@ -24,37 +24,35 @@ the same overlay and storage; the bundle was restored the same way afterwards.
 | New Session identity | Plain native `session-2b312205-55f1-4ce7-b358-0cad7a16a788`, no pshermes routing |
 | Native dsh reply | **Pass** — `NATIVE-OK-B32C35` from river/DeepSeek-V4.1-Flash-1017 |
 | Owned view rows still listed in the sidebar | Yes (`session-pshermes-*` are ordinary saved sessions) |
+| Sending in an owned view | **Refused** — `Unknown agent preset: pshermes-hermes-owned`; send button disabled |
 
 Native dsh chat is therefore unaffected, and the plugin's UI and handlers do
 register and unregister through the profile rather than surviving removal.
 
-## Owned conversations are *not* refused without the plugin
+## Owned conversations *are* refused without the plugin
 
 ADR-0136 requires that an owned `pshermes-hermes-owned` conversation must be
 refused by native cold activation when the plugin is absent, instead of running
-its cached Hermes transcript on dsh. That does **not** hold on this pinned build.
+its cached Hermes transcript on dsh. On this pinned build it **is** refused -
+by dsh itself, not by our code.
 
-Opening `session-pshermes-model-816b1032-7035-4aec-a100-1ae38a140bdf` with the
-bundle removed produced:
+A second disable cycle opened two owned views with the bundle removed:
 
-- the same display session id, with a normal composer and a model button;
-- no alert and no preset error;
-- the standard interrupted-turn notice ("turn finished … closed when DSH restarted");
-- no new bytes in the session log (mtime and header unchanged, header preset
-  still `pshermes-hermes-owned`).
+- the transcript rendered, but the **Send message button was `disabled`**;
+- pressing Enter surfaced an explicit error:
+  `resume failed for session "…": RemoteError: Unknown agent preset:
+  pshermes-hermes-owned (gateway/internal)`;
+- no assistant reply, no turn, no Stop button;
+- the session log was untouched (same mtime, `lastSeq`, 1 `turn/start`,
+  1 `turn/end`, 1 user message, and no trace of the attempted prompt).
 
-Nothing was sent in that state, so whether a turn would actually run on dsh is
-**unverified** — but the UI offered a usable composer where the ADR expects a
-refusal. No enforcement path was found inside our code either: the plugin that
-would refuse is exactly what is removed. The blank-draft fallback
-(`dsh-client-ui-workspace` retrying `createNamed` without the preset on
-`agent-preset/not-found`/`invalid`) explains *creation*, not this open path, so
-the exact mechanism for opening an unknown-preset session is still unconfirmed.
-
-Treat this as an accepted-risk gap, not a passing check: while the plugin is
-removed, owned conversations must be considered openable and possibly runnable
-by dsh. A real mitigation needs a native refusal hook (or a runtime that never
-has the plugin removed) — neither exists here.
+The mechanism is in `dsh-api-session-controller`: `resumeObserved` calls
+`composeAgent(presetForObservation(...))`, and the preset registry rejects an
+unregistered id with `agent-preset/not-found` before any Agent is constructed.
+So an unknown preset fails closed at activation, and the cached view stays
+read-only. Nothing must be added for this; the earlier "composer was offered"
+reading in this note was wrong, and the open path itself never activated an
+agent.
 
 ## Restore
 
