@@ -52,49 +52,60 @@ nothing. That is a real integration surface, not a typo.
 | Crash blast radius | Pi code runs **inside the dsh Host**; a Pi bug can take the whole UI down (we already paid for one Host-crash cycle) | Pi dies alone; the adapter reports an unavailable runtime |
 | Process lifecycle | Nothing to supervise; but every Host restart recreates sessions and plugin unload must `dispose()` | Spawn, supervise, restart with backoff, avoid orphans on plugin unload |
 | Cost at plugin load | Heavy import (bundled CLI runtime is tens of MB) into a Host that also serves native dsh | Host stays lean; a child starts on demand |
-| Consistency with what exists | New pattern for this repo (Hermes is a separate process over a gateway) | Same shape as the Hermes adapter: spawn, JSON-RPC, session index, pending/checkpoint gate |
+| Consistency with the existing architecture | **Contradicts ADR-0061** (no runner agent loop inside the adapter) | The accepted design (ADRs 0061/0132/0134, MVP.md) |
 | Session identity | `SessionManager` is authoritative; must open/continue by id or path (documented example, not yet probed) | `--session-id <id>` is explicit and does exactly what our mapping needs |
 | Version coupling | Adapter must resolve Pi's package inside a release directory | Adapter must resolve Pi's CLI inside a release directory |
 | Windows specifics | In-process, no shell/pipe issues | Launcher unusable; must spawn `node <cli>`; piped stdin was unresponsive in probes |
 
 ## Recommendation
 
-**Start with the SDK, and keep RPC as the fallback.** Reasons, in order:
+**RPC.** This is not a judgement call: the accepted architecture already fixes the
+transport, and my earlier SDK-first recommendation in this file was wrong because
+I compared the two techniques without checking the ADRs first.
 
-1. The extension-UI handshake is the thing most likely to make a chat product
-   feel broken: it appears *before* any prompt, varies between runs, and answers
-   for project trust and extension prompts we would have to fabricate. The SDK
-   path is the one Pi documents for embedding into a host.
-2. Fewer moving parts: no second protocol, no supervision, no orphan risk, and
-   the event objects are typed rather than re-parsed JSONL.
-3. Stop and streaming both have first-class APIs (`abort()`, `subscribe`) that
-   map onto the dsh projection exactly as the Hermes path does.
+- ADR-0061: "an embedded Pi Adapter controls a separate Pi process over native Pi
+  RPC … This does not move the runners' native agent loops inside the Adapter."
+- ADR-0132: thin embedded adapters over "Hermes TUI Gateway JSON-RPC, Pi RPC and
+  dsh internal integration".
+- ADR-0134: "A **Pi child** is a process pshermes starts (`pi --mode rpc`)".
+- `docs/MVP.md`: `pshermes Pi adapter → Pi RPC → Pi native child task`.
 
-The honest cost is crash blast radius. That is not hypothetical here — the last
-cycle was spent repairing Host-crash damage — so the SDK route needs:
+So the SDK's one real advantage — no second process — is exactly what ADR-0061
+rules out: importing `createAgentSession` would put Pi's agent loop and its
+process state inside the dsh Host, which the ADR forbids and which would also put
+Pi's memory, extension runtime and failure modes in the same fault domain as the
+user's chat. The SDK is therefore useful *at most* as an implementation detail
+for a subprocess client (its `RpcClient`), never as the transport.
 
-- load Pi **lazily**, only when the user opens a Pi conversation;
-- never let Pi own process signals, cwd or global env;
-- `dispose()` on plugin unload and on Host teardown;
-- keep the existing "outcome unknown" gate for Pi too.
+The consequence is that the RPC findings above are work to do, not a reason to
+take the other branch:
 
-If the spike shows the SDK cannot avoid those costs (for example it installs
-global handlers, or a Pi-owned session cannot be disposed cleanly), switch to RPC
-and accept the extension-UI bridge — the session/RPC plumbing already exists in
-this adapter.
+1. Start the real CLI (`dist/bundle/cli.js`) with `PI_MANAGED_INSTALL_ROOT`; the
+   managed `pi.cmd` launcher cannot be a long-lived child because it is
+   `spawnSync` with inherited stdio.
+2. Answer `extension_ui_request` records with `extension_ui_response` (project
+   trust and any extension prompt), or configure the child so they do not arise;
+   this is the observed blocker, not framing.
+3. Prove `prompt` → streamed events → `abort` → resume by `--session-id`.
+
+Keep the same supervision, session-index and "outcome unknown" gate the Hermes
+adapter already uses, and report an unavailable Pi runtime rather than falling
+back to dsh.
 
 ## Spike to run before building the Pi slice
 
-Bounded, no UI work, all failures reported as blocked:
+Bounded, no UI work, all failures reported as blocked. All of it over RPC:
 
-1. `createAgentSession({ cwd })` and `dispose()` in a plain Node script.
-2. Stream one `text_delta` for a one-word prompt; measure submission→first text.
-3. `abort()` mid-stream; confirm the partial text is retained and nothing throws.
-4. Reopen the same Pi session by id/path and confirm the prior turn is there.
-5. Confirm the import adds no `process.on('SIGINT'…)`, unhandled-rejection hook or
-   global `uncaughtException` handler, and that `dispose()` leaves nothing running.
-6. Repeat once inside the dsh Host (plugin-loaded) to prove the import resolves
-   from the plugin's module graph and does not disturb native dsh.
+1. Spawn `node dist/bundle/cli.js --mode rpc …` directly and get one `response`
+   back for `get_state`.
+2. Identify every `extension_ui_request` the child emits and answer it; record
+   which ones are project trust, model choice or extension prompts.
+3. Stream one `text_delta` for a one-word prompt; measure submission→first text.
+4. `abort` mid-stream; confirm the partial text is retained and no turn is lost.
+5. Reopen the same Pi session via `--session-id` and confirm the prior turn is
+   present, then confirm a second prompt continues that same native session.
+6. Kill the child mid-turn and confirm the adapter reports an unknown outcome and
+   refuses to resend (the same gate as Hermes).
 
 Probe artefacts: `%TEMP%/pi-rpc-smoke.mjs`, `%TEMP%/rpcclient-probe*.mjs`; JSON
 mode output `%TEMP%/pi3.out`. No Pi session was created and no credentials or
