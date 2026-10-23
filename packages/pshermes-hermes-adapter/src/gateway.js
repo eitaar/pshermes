@@ -90,16 +90,16 @@ class GatewayClient {
     }
     const params = message.params ?? {}
     if (message.method === 'event' && typeof params.type === 'string') {
-      this.#listeners?.(params.type, params.payload ?? {}, params.session_id)
+      for (const listener of [...this.#listeners]) listener(params.type, params.payload ?? {}, params.session_id)
     }
   }
 
-  #listeners
+  #listeners = new Set()
 
   /** Subscribe to gateway events; return a disposer for this listener. */
   onEvent(listener) {
-    this.#listeners = listener
-    return () => { if (this.#listeners === listener) this.#listeners = undefined }
+    this.#listeners.add(listener)
+    return () => { this.#listeners.delete(listener) }
   }
 
   /** Send one JSON-RPC request and await its result. */
@@ -153,7 +153,9 @@ class GatewayClient {
     for (const { reject } of this.#pending.values()) reject(error)
     this.#pending.clear()
     this.#socket.destroy()
-    this.#listeners?.('error', { message: error.message })
+    const listeners = [...this.#listeners]
+    this.#listeners.clear()
+    for (const listener of listeners) listener('error', { message: error.message })
   }
 
   /** Close the socket and reject outstanding work. */

@@ -7,7 +7,8 @@ const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user'
 
 function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0 } }
 async function host(shared = state(), overrides = {}) {
-  let listener
+  const listeners = new Set()
+  const emit = (type, payload, sid) => { for (const listener of [...listeners]) listener(type, payload, sid) }
   const notifications = []
   const registry = new Map([['ordinary', { id: 'ordinary' }]])
   const subscriptions = []
@@ -20,7 +21,7 @@ async function host(shared = state(), overrides = {}) {
   let closed = false
   const gateway = {
     get closed() { return closed },
-    onEvent(callback) { listener = callback; return () => { listener = undefined } },
+    onEvent(callback) { listeners.add(callback); return () => { listeners.delete(callback) } },
     close() { closed = true },
     async request(method, params) {
       shared.requests.push({ method, params })
@@ -28,7 +29,7 @@ async function host(shared = state(), overrides = {}) {
       if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id, running: false }
       if (method === 'session.history') return { count: shared.rows.length, messages: structuredClone(shared.rows) }
       if (method === 'session.interrupt') {
-        setImmediate(() => listener?.('message.complete', { status: 'interrupted' }))
+        setImmediate(() => emit('message.complete', { status: 'interrupted' }))
         return { status: 'interrupted' }
       }
       if (method === 'prompt.submit') {
@@ -68,10 +69,10 @@ async function host(shared = state(), overrides = {}) {
     ...overrides,
   })
   return { ...handle, shared, registry, notifications,
-    delta: text => listener?.('message.delta', { text }),
+    delta: text => emit('message.delta', { text }),
     complete(text = 'done') {
       shared.rows.push({ row_id: shared.rows.length + 1, role: 'assistant', text })
-      listener?.('message.complete', { text })
+      emit('message.complete', { text })
     },
   }
 }

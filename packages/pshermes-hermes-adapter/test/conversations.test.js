@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [] } = {}) {
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -23,6 +23,7 @@ async function host({ saved = [], failMount = false, missing = [] } = {}) {
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId) },
+    readSettings,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, released, disposeAll,
@@ -76,6 +77,33 @@ test('the trimmed Hermes wordmark is served without an opaque white counter', as
   assert.doesNotMatch(svg, /#ffffff|<script|<image|<foreignObject|href=/i)
   await h.disposeAll()
   assert.equal(h.routes.has(path), false)
+})
+
+test('settings are read-only, uncached and reject native/unknown selectors', async () => {
+  const ids = []
+  const h = await host({ readSettings: id => { ids.push(id); return id === 'owned' ? { status: 'not-started' } : undefined } })
+  const path = '/api/pshermes/hermes/settings'
+  const route = h.routes.get(path)
+  assert.ok(route)
+  assert.deepEqual(route.methods, ['GET'])
+  for (const query of ['', '?sessionId=', '?sessionId=a&sessionId=b', '?sessionId=owned&key=full']) {
+    assert.equal((await route.fetch(new Request('http://localhost' + path + query))).status, 400)
+  }
+  assert.deepEqual(ids, [])
+  assert.equal((await route.fetch(new Request('http://localhost' + path + '?sessionId=native'))).status, 404)
+  const response = await route.fetch(new Request('http://localhost' + path + '?sessionId=owned'))
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { status: 'not-started' })
+  await h.disposeAll()
+  assert.equal(h.routes.has(path), false)
+})
+
+test('settings failures return unavailable without exposing backend details', async () => {
+  const h = await host({ readSettings: () => { throw new Error('secret') } })
+  const response = await h.routes.get('/api/pshermes/hermes/settings').fetch(new Request('http://localhost/api/pshermes/hermes/settings?sessionId=owned'))
+  assert.equal(response.status, 503)
+  assert.doesNotMatch(await response.text(), /secret/)
 })
 
 test('restore reopens indexed Hermes views, not deleted logs or ordinary sessions', async () => {

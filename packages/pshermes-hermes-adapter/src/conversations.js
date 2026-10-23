@@ -6,7 +6,7 @@ export const CREATE_PATH = '/api/pshermes/hermes/sessions'
 export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
-export async function installConversations(ctx, config, { mappings, mount }) {
+export async function installConversations(ctx, config, { mappings, mount, readSettings }) {
   const attach = async (sessionId, cwd) => {
     const publication = await ctx.pshermesSessions.publish(ctx, { sessionId, cwd, agentPreset: OWNER_PRESET })
     try {
@@ -55,6 +55,28 @@ export async function installConversations(ctx, config, { mappings, mount }) {
       }
     },
   }), 'pshermes-hermes.create-route')
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/pshermes/hermes/settings', methods: ['GET'], requestBody: 'buffered',
+    async fetch(request) {
+      const headers = { 'cache-control': 'no-store' }
+      let query
+      try { query = new URL(request.url).searchParams } catch {
+        return Response.json({ error: 'Invalid settings URL' }, { status: 400, headers })
+      }
+      const ids = query.getAll('sessionId')
+      if (ids.length !== 1 || !ids[0] || ids[0].length > 256 || [...query.keys()].some(key => key !== 'sessionId')) {
+        return Response.json({ error: 'Expected one sessionId' }, { status: 400, headers })
+      }
+      try {
+        const settings = await readSettings?.(ids[0])
+        return settings === undefined
+          ? Response.json({ error: 'Hermes view is not available' }, { status: 404, headers })
+          : Response.json(settings, { headers })
+      } catch {
+        return Response.json({ status: 'unavailable' }, { status: 503, headers })
+      }
+    },
+  }), 'pshermes-hermes.settings-route')
   // Fixed package assets only; no client-selected file paths.
   for (const [path, file] of [[BRAND_PATH, 'brand.svg'], ['/api/pshermes/hermes/wordmark.svg', 'wordmark.svg']]) {
     const asset = readFile(new URL(`../assets/${file}`, import.meta.url)).then(

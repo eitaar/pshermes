@@ -23,12 +23,15 @@ async function load(harness = {}, fetch) {
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
     window: { __ModuleLoader__: { load: value => { entry = value } } },
-    fetch, AbortSignal, console,
+    fetch, AbortSignal, console, CSS: { escape: value => value },
     document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { append() {} } },
   })
   const plugin = entry.factory(name => {
     if (!(name in runtime)) throw new Error(`Unexpected module ${name}`)
-    return runtime[name]
+    return name === 'react' ? { ...React, useState: initial => [
+      initial?.sessionId ? { sessionId: harness.settingsSessionId ?? initial.sessionId, value: harness.settings ?? null } : initial,
+      () => {},
+    ] } : runtime[name]
   })
   plugin.apply({
     slots: { inject: (_name, factory) => factory(), register: (options, component) => { registrations.set(options.name, { ...options, component }) } },
@@ -47,12 +50,14 @@ async function load(harness = {}, fetch) {
     start: name.inject().onStart,
     renderName: () => name.component({ ...hooks, ...name.inject() }),
     renderMark: () => registrations.get('sidebar.brand.mark').component({ size: 16 }),
+    renderSettings: (sessionId = 'a') => registrations.get('conversation.input.left').component({ ...hooks, sessionId }),
+    renderPreset: (sessionId = 'a') => registrations.get('conversation.session.header.actions').component({ ...hooks, sessionId }),
   }
 }
 
 test('brand mark and name replace the shell fallbacks through the public brand seats', async () => {
   const h = await load()
-  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'sidebar.footer.action'])
+  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header.actions', 'conversation.input.left', 'sidebar.footer.action'])
   assert.equal(h.renderMark().props.src, '/api/pshermes/hermes/brand.svg')
   assert.deepEqual(h.renderMark().props.width, 16)
 })
@@ -87,6 +92,28 @@ test('the label shows the open conversation owner, never a claim about rebinding
   const blank = await load()
   assert.equal(blank.renderName().props.anchor.props.children[0].type, 'BrandWordmark')
   assert.match(blank.renderName().props.anchor.props['aria-label'], /新しい会話を開始/)
+})
+
+test('read-only Hermes settings and friendly preset label never alter native dsh controls', async () => {
+  const sessions = { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } }
+  const h = await load({ sessions, settings: { status: 'ready', model: 'native-model', yolo: true, approvalMode: 'off', observedAt: 0 } })
+  const settings = h.renderSettings()
+  assert.equal(settings.props.children[1].props.children, 'モデル: native-model')
+  assert.match(settings.props.children[2].props.children, /YOLO（承認省略）/)
+  assert.match(settings.props.children[0].props.children, /\[data-conversation-session="a"\]/)
+  assert.match(settings.props.children[0].props.children, /conversation.input.model/)
+  assert.equal(h.renderPreset().props.children.at(-1), 'Hermes')
+  const native = await load({ sessions: { a: { projectionValues: { agentPreset: 'standard' } } } })
+  assert.equal(native.renderSettings(), null)
+  assert.equal(native.renderPreset(), null)
+  const unknown = await load({ sessions, settings: { status: 'ready', model: 'native-model', yolo: null, approvalMode: 'manual', observedAt: 0 } })
+  assert.match(unknown.renderSettings().props.children[2].props.children, /承認: 未確認/)
+})
+
+test('switching views does not display another session settings while fetching', async () => {
+  const h = await load({ sessions: { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    settingsSessionId: 'other', settings: { status: 'ready', model: 'foreign-model', yolo: true } })
+  assert.equal(h.renderSettings().props.children[1].props.children, 'モデル: 確認中…')
 })
 
 test('starting Hermes uses the owner endpoint and opens the fresh view', async () => {

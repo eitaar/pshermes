@@ -46,6 +46,30 @@ test('gateway keeps the event session identity and unsubscribes before the next 
   assert.deepEqual(received, [{ type: 'message.delta', payload: { text: 'hello' }, sessionId: 'native-1' }])
 })
 
+test('settings and turn subscribers coexist and dispose independently', async t => {
+  const { client, socket } = await gateway(t)
+  const settings = []
+  const stream = []
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const stopSettings = client.onEvent(type => settings.push(type))
+  const stopStream = client.onEvent(type => {
+    stream.push(type)
+    if (stream.length === 1) first.resolve()
+    else second.resolve()
+  })
+  const event = { method: 'event', params: { type: 'session.info', session_id: 'native', payload: { model: 'native-model' } } }
+  socket.write(frame(event))
+  await first.promise
+  assert.deepEqual(settings, ['session.info'])
+  stopSettings()
+  socket.write(frame(event))
+  await second.promise
+  assert.deepEqual(settings, ['session.info'])
+  assert.deepEqual(stream, ['session.info', 'session.info'])
+  stopStream()
+})
+
 test('socket loss notifies a stream even after prompt.submit was acknowledged', async t => {
   const { client, socket } = await gateway(t)
   const failure = Promise.withResolvers()

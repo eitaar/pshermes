@@ -27,6 +27,15 @@ export function createRuntime(ctx, config, deps, emit) {
   let monitor
   let retryMs = 500
   let outage = false
+  let settings
+  let stopInfo
+  const rememberSettings = info => {
+    if (!info || typeof info !== 'object') return
+    const word = value => typeof value === 'string' && value.length <= 256 ? value : null
+    settings = { status: 'ready', model: word(info.model), provider: word(info.provider),
+      reasoningEffort: word(info.reasoning_effort), approvalMode: word(info.approval_mode),
+      yolo: typeof info.yolo === 'boolean' ? info.yolo : null, observedAt: Date.now() }
+  }
 
   const start = async () => {
     if (disposed) throw new Error('Hermes adapter disposed')
@@ -44,6 +53,11 @@ export function createRuntime(ctx, config, deps, emit) {
       if (disposed) { client.close(); backend.stop(); throw new Error('Hermes adapter disposed') }
       nativeSessionId = undefined
       nativePreparing = undefined
+      settings = undefined
+      stopInfo?.()
+      stopInfo = client.onEvent((type, payload, sid) => {
+        if (type === 'session.info' && nativeSessionId !== undefined && sid === nativeSessionId) rememberSettings(payload)
+      })
       return client
     })().finally(() => { connecting = undefined })
     return connecting
@@ -62,6 +76,7 @@ export function createRuntime(ctx, config, deps, emit) {
           throw new Error('Hermes resume identity or idle state was not verified; recovery required')
         }
         nativeSessionId = resumed.session_id
+        rememberSettings(resumed.info)
         if (historyFingerprint(await history(gateway)) !== saved.fingerprint) {
           throw new Error('Hermes canonical history changed; view reconciliation required before sending')
         }
@@ -72,6 +87,7 @@ export function createRuntime(ctx, config, deps, emit) {
         const created = await gateway.request('session.create', { cwd: session.header?.cwd })
         nativeSessionId = created?.session_id
         if (typeof nativeSessionId !== 'string') throw new Error('Hermes returned no native session id')
+        rememberSettings(created.info)
         if (mappings) {
           if (typeof created.stored_session_id !== 'string' || !created.stored_session_id) {
             throw new Error('Hermes returned no durable session id')
@@ -215,10 +231,18 @@ export function createRuntime(ctx, config, deps, emit) {
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
   return { start, submit, cancel,
+    async readSettings() {
+      if (disposed || (client && client.closed) || backend?.exited?.()) return { status: 'unavailable' }
+      if (!nativeSessionId && !mappings?.get(sessionId)) return { status: 'not-started' }
+      const gateway = await start()
+      await prepare(gateway)
+      return settings ? { ...settings } : { status: 'unavailable' }
+    },
     dispose() {
       disposed = true
       clearTimeout(monitor)
       rejectActive?.(new Error('hermes adapter disposed'))
+      stopInfo?.()
       client?.close()
       backend?.stop()
     },

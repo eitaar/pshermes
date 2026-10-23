@@ -19,9 +19,16 @@ export async function apply(ctx, config = {}) {
   const backend = shareBackend(startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
-  const mount = options => mountAgent(ctx, options, deps)
+  const handles = new Map()
+  const mount = async options => {
+    const handle = await mountAgent(ctx, options, deps)
+    handles.set(options.sessionId, handle)
+    return handle
+  }
   await mount(config)
-  await installConversations(ctx, config, { mappings, mount })
+  await installConversations(ctx, config, { mappings, mount,
+    readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
+  })
 }
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */

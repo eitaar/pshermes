@@ -102,6 +102,59 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function HermesPresetLabel({ sessionId, useSessions }) {
+      const owned = useSessions(state => state.byId[sessionId]?.projectionValues?.agentPreset === OWNER_PRESET)
+      if (!owned) return null
+      return jsxs('span', { 'data-pshermes-preset': '', title: 'Hermes が所有する会話（dsh の Agent Preset ではありません）',
+        style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' }, children: [
+          // shortcut: pinned dsh 0.2.1-rc.2 preset-label class, recheck on dsh upgrades.
+          jsx('style', { children: '[data-slot="conversation.session.header.actions"]:has(>[data-pshermes-preset])>.SVAs4q_label{display:none}' }),
+          'Hermes',
+        ] })
+    }
+
+    function HermesSettings({ sessionId, useSessions }) {
+      const owned = useSessions(state => state.byId[sessionId]?.projectionValues?.agentPreset === OWNER_PRESET)
+      const [snapshot, setSnapshot] = React.useState({ sessionId, value: null })
+      React.useEffect(() => {
+        if (!owned) return undefined
+        const lifetime = new AbortController()
+        let timer
+        const refresh = async () => {
+          try {
+            const response = await fetch(`/api/pshermes/hermes/settings?sessionId=${encodeURIComponent(sessionId)}`, {
+              signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]), cache: 'no-store',
+            })
+            const value = response.ok ? await response.json() : { status: 'unavailable' }
+            if (!lifetime.signal.aborted) setSnapshot({ sessionId, value })
+          } catch {
+            if (!lifetime.signal.aborted) setSnapshot({ sessionId, value: { status: 'unavailable' } })
+          } finally {
+            if (!lifetime.signal.aborted) timer = setTimeout(refresh, 5000)
+          }
+        }
+        void refresh()
+        return () => { lifetime.abort(); clearTimeout(timer) }
+      }, [owned, sessionId])
+      if (!owned) return null
+      const value = snapshot.sessionId === sessionId ? snapshot.value : null
+      const ready = value?.status === 'ready'
+      const model = ready ? value.model || '未確認' : value?.status === 'not-started' ? '初回送信後に取得' : value ? '取得不可' : '確認中…'
+      const approval = ready && value.yolo === true ? 'YOLO（承認省略）'
+        : ready && value.yolo === false && value.approvalMode ? value.approvalMode : '未確認'
+      const scope = `[data-conversation-session="${CSS.escape(sessionId)}"]`
+      return jsxs('span', { 'data-pshermes-settings': sessionId,
+        title: `Hermes の報告値（読み取り専用）。${ready ? `確認: ${new Date(value.observedAt).toLocaleTimeString()}。` : ''}dsh のモデル・権限操作は反映されません。ツール権限や中央承認の保証ではありません。`,
+        style: { display: 'inline-flex', flexDirection: 'column', maxWidth: 'min(400px, 55vw)', color: 'var(--dsw-alias-label-secondary)', fontSize: '11px', lineHeight: '16px' },
+        children: [
+          // shortcut: scoped to pinned dsh slot wrappers, replace with native per-runtime seats when available.
+          jsx('style', { children: ['conversation.input.model', 'conversation.input.permission', 'conversation.input.plan', 'conversation.hero.agentPreset']
+            .map(slot => `${scope} [data-slot="${slot}"]`).join(',') + '{display:none!important}' }),
+          jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `モデル: ${model}` }),
+          jsx('span', { children: `承認: ${approval} · Hermes / 読み取り専用` }),
+        ] })
+    }
+
     exports.inject = ['slots', 'uiWorkspace', 'sessions']
     exports.apply = ctx => {
       const onStart = async (harness, workspaceId) => {
@@ -124,6 +177,12 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
         name: 'sidebar.brand.name', id: 'pshermes-hermes-harness', inject: () => ({ onStart }),
       }, HermesHarness))
+      ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+        name: 'conversation.session.header.actions', id: 'pshermes-owner', order: -11,
+      }, HermesPresetLabel))
+      ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+        name: 'conversation.input.left', id: 'pshermes-settings', order: -10,
+      }, HermesSettings))
       // The brand row exists only while the sidebar is expanded; the rail shows this instead.
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'pshermes-hermes-harness-rail', inject: () => ({ onStart }),
