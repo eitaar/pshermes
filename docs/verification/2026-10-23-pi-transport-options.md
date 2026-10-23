@@ -55,7 +55,7 @@ nothing. That is a real integration surface, not a typo.
 | Consistency with what exists | New pattern for this repo (Hermes is a separate process over a gateway) | Same shape as the Hermes adapter: spawn, JSON-RPC, session index, pending/checkpoint gate |
 | Session identity | `SessionManager` is authoritative; must open/continue by id or path (documented example, not yet probed) | `--session-id <id>` is explicit and does exactly what our mapping needs |
 | Version coupling | Adapter must resolve Pi's package inside a release directory | Adapter must resolve Pi's CLI inside a release directory |
-| Windows specifics | In-process, no shell/pipe issues | Launcher unusable; must spawn `node <cli> `; piped stdin was unresponsive in probes |
+| Windows specifics | In-process, no shell/pipe issues | Launcher unusable; must spawn `node <cli>`; piped stdin was unresponsive in probes |
 
 ## Recommendation
 
