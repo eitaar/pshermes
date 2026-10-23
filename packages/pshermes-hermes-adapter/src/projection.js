@@ -127,6 +127,10 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
 
   return {
     closeStep,
+    snapshot() {
+      const text = active?.blocks.filter(entry => entry.content.type === 'text').map(entry => entry.content.text).join('')
+      return text ? { turn, text } : undefined
+    },
     accept(type, payload) {
       if (type === 'message.delta') delta('text', payload.text)
       else if (type === 'reasoning.delta') delta('reasoning', payload.text)

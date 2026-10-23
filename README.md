@@ -56,3 +56,7 @@ Measured first-output and model-switch delays are separated in the
 The committed build also passed real dsh/Hermes Stop, idle Host restart,
 effort retention and post-restart inference checks
 ([lifecycle checkpoint](docs/verification/2026-10-23-lifecycle-checkpoint.md)).
+An active-generation Hermes Host crash now restores the observed text from a
+bounded display checkpoint, labelled **outcome unknown** rather than a completed
+answer. Uncertain input stays blocked without replay; explicit reconciliation
+is still required ([crash checkpoint and limits](docs/verification/2026-10-23-active-host-crash.md)).

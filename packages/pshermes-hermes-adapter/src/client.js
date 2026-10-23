@@ -159,6 +159,12 @@ window.__ModuleLoader__.load({
             .map(slot => `${scope} [data-slot="${slot}"]`).join(',') + '{display:none!important}' }),
           !routed && jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `モデル: ${model}` }),
           jsx('span', { children: `承認: ${approval} · Hermes / 読み取り専用` }),
+          !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
+            jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),
+            value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
+              style: { display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '160px', overflow: 'auto' },
+              children: value.checkpoint.text }),
+          ] }),
         ] })
     }
 

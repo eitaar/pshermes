@@ -130,6 +130,21 @@ test('read-only Hermes settings and friendly preset label never alter native dsh
   assert.match(unknown.renderSettings().props.children[2].props.children, /承認: 未確認/)
 })
 
+test('a recovered partial answer is labelled unknown, escaped and scoped to its Hermes view', async () => {
+  const sessions = { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } }
+  const settings = { status: 'unavailable', recoveryRequired: true, checkpoint: { turn: 2, text: '<script>partial</script>\nretained' } }
+  const h = await load({ sessions, settings })
+  const recovery = h.renderSettings().props.children.at(-1)
+  assert.equal(recovery.props.role, 'status')
+  assert.equal(recovery.props['data-pshermes-recovery'], 'a')
+  assert.match(recovery.props.children[0].props.children, /結果未確定.*自動再送/)
+  const text = recovery.props.children[1]
+  assert.equal(text.props.children, '<script>partial</script>\nretained')
+  assert.equal(text.props.dangerouslySetInnerHTML, undefined)
+  const other = await load({ sessions, settings, settingsSessionId: 'other' })
+  assert.equal(other.renderSettings().props.children.at(-1), false)
+})
+
 test('switching views does not display another session settings while fetching', async () => {
   const h = await load({ sessions: { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
     settingsSessionId: 'other', settings: { status: 'ready', model: 'foreign-model', yolo: true } })

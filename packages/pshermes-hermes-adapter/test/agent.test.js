@@ -202,6 +202,84 @@ test('changed canonical history blocks sending instead of starting a replacement
   await second.dispose()
 })
 
+test('a crashed Host restores observed text as an unknown-outcome snapshot, never as a new native turn', async () => {
+  const first = await host()
+  let second
+  try {
+    first.agent.followup(message('long response'))
+    await tick()
+    first.delta('observed prefix')
+    await tick()
+    // Copy only durable state before graceful disposal can settle the original.
+    const crashed = structuredClone(first.shared)
+    second = await host(crashed)
+    const recovered = await second.readSettings()
+    assert.equal(recovered.status, 'unavailable')
+    assert.equal(recovered.recoveryRequired, true)
+    assert.deepEqual(recovered.checkpoint, { turn: 1, text: 'observed prefix' })
+    assert.equal(crashed.mapping.get(sessionId).storedId, 'stored-1')
+    assert.equal(crashed.mapping.get(sessionId).pending, true)
+    second.agent.followup(message('must not send'))
+    await second.agent.whenIdle()
+    assert.equal(crashed.requests.filter(r => r.method === 'prompt.submit').length, 1)
+    assert.equal(crashed.requests.filter(r => r.method === 'session.create').length, 1)
+    assert.equal(crashed.requests.some(r => r.method === 'session.resume'), false)
+    assert.equal(crashed.events.some(e => e.type === 'assistant/message'), false)
+    assert.match(second.notifications.find(n => n.name === 'agent/error').error.message, /outcome is unknown/)
+  } finally { await second?.dispose(); await first.dispose() }
+})
+
+test('visible deltas wait for durable checkpoints and retain order through settlement', async () => {
+  const shared = state()
+  let release
+  const barrier = new Promise(resolve => { release = resolve })
+  const h = await host(shared, { mappings: {
+    get: id => shared.mapping.get(id),
+    async put(id, value) {
+      if (value.checkpoint) await barrier
+      shared.mapping.set(id, structuredClone(value))
+    },
+  } })
+  const deltas = () => h.notifications.filter(n => n.frame?.chunk?.type === 'text-delta').map(n => n.frame.chunk.text)
+  try {
+    h.agent.followup(message('stream'))
+    await tick()
+    h.delta('first ')
+    h.delta('second')
+    h.complete('first second')
+    await tick()
+    assert.deepEqual(deltas(), [], 'never expose output whose checkpoint is still writing')
+    release()
+    await h.agent.whenIdle()
+    assert.deepEqual(deltas(), ['first ', 'second'])
+    assert.equal(shared.mapping.get(sessionId).pending, false)
+    assert.equal(shared.mapping.get(sessionId).checkpoint, undefined)
+    assert.equal(shared.events.filter(e => e.type === 'assistant/message').length, 1)
+    assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+  } finally { release(); await h.dispose() }
+})
+
+test('checkpoint write failure closes the turn as an error and never clears the uncertain outcome', async () => {
+  const shared = state()
+  const h = await host(shared, { mappings: {
+    get: id => shared.mapping.get(id),
+    async put(id, value) {
+      if (value.checkpoint) throw new Error('checkpoint disk full')
+      shared.mapping.set(id, structuredClone(value))
+    },
+  } })
+  try {
+    h.agent.followup(message('stream'))
+    await tick()
+    h.delta('partial')
+    await h.agent.whenIdle()
+    assert.equal(shared.mapping.get(sessionId).pending, true)
+    assert.equal(shared.events.at(-1).data.reason.kind, 'error')
+    assert.equal(shared.events.find(e => e.type === 'assistant/message').data.interrupted, true)
+    assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /checkpoint disk full/)
+  } finally { await h.dispose() }
+})
+
 test('pending native outcomes are not automatically resubmitted after restart', async () => {
   const h = await host()
   h.agent.followup(message('unknown'))

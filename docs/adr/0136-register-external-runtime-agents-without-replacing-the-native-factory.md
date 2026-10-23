@@ -41,6 +41,19 @@ omitted data cannot be detected without an upstream native transcript digest.
 A count/projection mismatch also blocks sending. Importing external history
 changes remains a separate recovery operation (ADRs 0001, 0115, 0119).
 
+For an in-flight text step, the same local index may retain a bounded
+non-authoritative `{turn, text}` display checkpoint. Native events are processed
+serially and the checkpoint write completes before live frames are published.
+A settled cached message is flushed before removing that checkpoint. Restoring
+it never creates a native message or a completed view turn: the owner settings
+route exposes unavailable/recovery-required state and the UI labels the text
+**outcome unknown**. The pending marker and send/rebind gates remain unchanged.
+Only active-step text is copied, capped at 1,000,000 string characters and
+validated before writing as well as on reopen; tool arguments and provider
+reasoning are not part of this checkpoint. Unresolved checkpoints remain local
+until settlement/recovery rather than being silently discarded. This is not a
+general unified-event-cache retention policy or full history reconciliation.
+
 New display sessions carry the reserved `pshermes-hermes-owned` preset identity
 in their header. It is not a runnable native dsh preset: without the owner plugin,
 native cold activation must refuse it instead of running the cached Hermes
@@ -74,8 +87,11 @@ declared, so additive tables are the supported change here.
 Hermes backend ownership remains ADR-0135's rule. Existing backends are
 credential-authenticated and identity-verified through Hermes' per-user native
 rendezvous; attaching never grants shutdown/restart ownership. Backends started
-by this adapter may be restarted with bounded backoff. Secrets are neither
-stored in the Session Index nor included in logs. The native rendezvous is not
+by this adapter may be restarted with bounded backoff. Backend credentials are
+neither stored in the Session Index nor included in logs. A display checkpoint
+can contain the same sensitive answer text as the cached Chat transcript; it is
+served only through the authenticated owner route, not as a diagnostic log.
+The native rendezvous is not
 the spawn ledger, and its installed-version layout is a pinned compatibility
 boundary.
 

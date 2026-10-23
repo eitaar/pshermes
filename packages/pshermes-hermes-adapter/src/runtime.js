@@ -171,7 +171,25 @@ export function createRuntime(ctx, config, deps, emit) {
         }, { surfaceOp: 'append' })
       }
       const publish = frame => emit({ ...frame, revision: ++revision })
-      const projection = createProjection({ session, turn, nativeSessionId, startTurn, emit: publish })
+      const frames = []
+      const projection = createProjection({ session, turn, nativeSessionId, startTurn, emit: frame => frames.push(frame) })
+      const project = async action => {
+        action()
+        if (mappings) {
+          const saved = mappings.get(sessionId)
+          const snapshot = projection.snapshot()
+          // Persist before publishing: an observed prefix must survive Host death.
+          if (snapshot) await mappings.put(sessionId, { ...saved, checkpoint: snapshot })
+          else if (frames.some(frame => frame.type === 'end' && frame.outcome.kind === 'committed')) {
+            await ctx.sessions.flush(session)
+            if (saved.checkpoint) {
+              const { checkpoint: _checkpoint, ...settled } = saved
+              await mappings.put(sessionId, settled)
+            }
+          }
+        }
+        for (const frame of frames.splice(0)) publish(frame)
+      }
       const closeTurn = async reason => {
         if (!started || closed) return
         projection.closeStep()
@@ -181,6 +199,7 @@ export function createRuntime(ctx, config, deps, emit) {
       }
       let timer
       let stopEvents
+      let eventQueue = Promise.resolve()
       try {
         const reply = await new Promise((resolve, reject) => {
           let terminal = false
@@ -189,7 +208,8 @@ export function createRuntime(ctx, config, deps, emit) {
           timer = setTimeout(() => fail(new Error('hermes turn timed out')), 600_000)
           stopEvents = gateway.onEvent((type, payload, sid) => {
             if (terminal || (sid !== undefined && sid !== nativeSessionId)) return
-            try {
+            const handle = async () => {
+              if (terminal) return
               if (type === 'message.complete') {
                 if (payload.status === 'interrupted') {
                   terminal = true
@@ -197,8 +217,10 @@ export function createRuntime(ctx, config, deps, emit) {
                 } else if (payload.status === 'error') fail(new Error(payload.error ?? payload.failure_reason ?? 'hermes turn error'))
                 else { terminal = true; resolve(payload) }
               } else if (type === 'error') fail(new Error(payload.message ?? 'hermes reported an error'))
-              else projection.accept(type, payload)
-            } catch (error) { fail(error) }
+              else await project(() => projection.accept(type, payload))
+            }
+            if (mappings) eventQueue = eventQueue.then(handle).catch(fail)
+            else void handle().catch(fail)
           })
           void (async () => {
             if (mappings) await mappings.put(sessionId, { ...mappings.get(sessionId), pending: true })
@@ -210,16 +232,17 @@ export function createRuntime(ctx, config, deps, emit) {
         })
         if (reply.interrupted) {
           if (submitted) startTurn()
-          projection.abort(cancelCause ?? { kind: 'user' })
+          await project(() => projection.abort(cancelCause ?? { kind: 'user' }))
           await closeTurn({ kind: 'aborted', reason: cancelCause ?? { kind: 'user' } })
         } else {
-          projection.complete(reply)
+          await project(() => projection.complete(reply))
           await closeTurn({ kind: 'completed' })
         }
         await checkpoint(gateway)
       } catch (error) {
         try {
-          try { projection.fail(error) }
+          await eventQueue
+          try { await project(() => projection.fail(error)) }
           finally { await closeTurn({ kind: 'error', error: { code: 'UNKNOWN', message: String(error?.message ?? error) } }) }
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Hermes turn and settlement both failed', { cause: error })
@@ -277,6 +300,10 @@ export function createRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async readSettings() {
+      const saved = mappings?.get(sessionId)
+      if (!disposed && !running && saved?.pending) return { status: 'unavailable', recoveryRequired: true,
+        ...(saved.checkpoint ? { checkpoint: saved.checkpoint } : {}),
+      }
       if (disposed || (client && client.closed) || backend?.exited?.()) return { status: 'unavailable' }
       if (!nativeSessionId && !mappings?.get(sessionId)) return { status: 'not-started',
         ...(config.modelRoute ? { selectedModel: config.modelRoute.model } : {}),

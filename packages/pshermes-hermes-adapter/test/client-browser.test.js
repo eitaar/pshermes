@@ -115,10 +115,14 @@ test('pshermes uses the real dsh model selector for both runtimes, with native s
 test('Hermes shows read-only native settings and a friendly owner label while dsh keeps its selectors', {
   skip: !entry || !session,
 }, () => {
-  // Sidebar layout tests remount the tree and reset its recent-session limit.
-  browser('eval', `Array.from(document.querySelectorAll('button')).filter(n => /^Show \\d+ more sessions$/.test(n.textContent.trim())).forEach(n => n.click())`)
-  browser('wait', '--fn', `!!document.querySelector('[data-row-key^="session:session-pshermes-hermes-"]') &&
-    [...document.querySelectorAll('[data-row-key^="session:session-"]')].some(n => !n.dataset.rowKey.startsWith('session:session-pshermes-'))`)
+  // Each click reveals one page, not every older verification session.
+  browser('press', 'Escape')
+  browser('wait', '--fn', `(() => {
+    if (document.querySelector('[data-row-key^="session:session-pshermes-hermes-"]') &&
+      [...document.querySelectorAll('[data-row-key^="session:session-"]')].some(n => !n.dataset.rowKey.startsWith('session:session-pshermes-'))) return true;
+    [...document.querySelectorAll('button')].filter(n => /^Show \\d+ more sessions$/.test(n.textContent.trim())).forEach(n => n.click());
+    return false;
+  })()`)
   const rows = browser('eval', `(() => {
     const keys = [...document.querySelectorAll('[data-row-key]')].map(n => n.dataset.rowKey);
     return { hermes: keys.find(k => k.startsWith('session:session-pshermes-hermes-')),

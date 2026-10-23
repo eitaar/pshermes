@@ -56,6 +56,10 @@ test('mapping declaration is accepted by the installed Host SDK', { skip: !proce
     assert.match(spec.name, /^[a-z][a-z0-9_]*$/);
     await mappings.put('test', { storedId: 'stored', fingerprint: 'hash', pending: false });
     assert.equal(mappings.get('test').storedId, 'stored');
+    await mappings.put('partial', { storedId: 'stored', fingerprint: 'hash', pending: true, checkpoint: { turn: 2, text: 'prefix' } });
+    assert.deepEqual(mappings.get('partial').checkpoint, { turn: 2, text: 'prefix' });
+    assert.throws(() => mappings.put('oversized', { storedId: 'stored', fingerprint: 'hash', pending: true, checkpoint: { turn: 2, text: 'x'.repeat(1_000_001) } }));
+    assert.equal(mappings.get('oversized'), undefined, 'never poison a store that validates only on reopen');
     await mappings.close();
   `
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8' })

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { hostModule } from './host-modules.js'
 
-/** Native history stays canonical; the index stores IDs and comparison hashes only. */
+/** Native history stays canonical; unfinished text is only a bounded display checkpoint. */
 export function historyFingerprint(history) {
   if (!Array.isArray(history?.messages) || history.count !== history.messages.length) {
     throw new Error('Hermes returned incomplete history; recovery required')
@@ -15,7 +15,9 @@ export async function openMappings(ctx) {
   const { defineDomain, domainTable } = await hostModule('@deepseek-ai/dsh-storage-domain')
   const { z } = await hostModule('zod')
   const spec = defineDomain({ name: 'pshermes_hermes', version: 1, tables: {
-    sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean() })),
+    sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(),
+      checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
+    })),
     views: domainTable(z.object({ cwd: z.string().min(1),
       modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),
         reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
@@ -26,7 +28,7 @@ export async function openMappings(ctx) {
   const table = domain.table('sessions')
   const views = domain.table('views')
   return {
-    get: id => table.get(id), put: (id, value) => table.put(id, value),
+    get: id => table.get(id), put: (id, value) => table.put(id, spec.tables.sessions.valueSchema.parse(value)),
     views: () => [...views.entries()], rememberView: (id, value) => views.put(id, value),
     close: () => domain.close(),
   }
