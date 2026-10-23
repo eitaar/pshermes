@@ -53,3 +53,6 @@ new-session methods, not the ModelSelect UI or the native inference factory. See
 [model-routing verification and limits](docs/verification/2026-10-23-model-driven-mode.md).
 Measured first-output and model-switch delays are separated in the
 [latency investigation](docs/verification/2026-10-23-latency.md).
+The committed build also passed real dsh/Hermes Stop, idle Host restart,
+effort retention and post-restart inference checks
+([lifecycle checkpoint](docs/verification/2026-10-23-lifecycle-checkpoint.md)).
