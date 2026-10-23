@@ -72,3 +72,29 @@ Bundles restored, Host restarted on the same overlay:
   readiness deadline alone does not prove the new Host is the only one.
 - Transient driver/results: `%TEMP%/pshermes-disable-*`. No product code changed;
   no credentials or authentication URLs are recorded here.
+
+## Live unload through dsh's own plugin manager
+
+The strongest form of the criterion — a real unload of the *running* plugin,
+with no Host restart — is available: the pinned build ships a plugin manager
+(Settings → **Plugins**, `setPluginEnabled`/`setBundleEnabled` with a live
+reload) and lists all three pshermes packages with per-package switches.
+
+Driven on the running Host, no restart between steps:
+
+| Step | Observed |
+| --- | --- |
+| Toggle `Enable @pshermes/hermes-adapter` off | pshermes brand marks and the mode trigger disappeared from the live UI; settings panel stayed open; no page reload (`window.__DSH_BOOT__` unchanged) |
+| Native chat in the same live Host | **Pass** — plain native `session-2b312205-…` answered `LIVE-UNLOAD-4AA6A1` |
+| Toggle it back on | mode trigger and brand mark returned live; opening an owned view showed its settings panel and the unknown-outcome checkpoint |
+| Sidebar rows | Owned `session-pshermes-*` rows persist throughout (they are ordinary saved sessions) |
+
+So the UI and host handlers really are registered through the plugin lifecycle:
+disabling unregisters them and native dsh keeps working, and enabling restores
+them without a restart.
+
+Two caveats recorded rather than explained away: the `role="switch"`
+`aria-checked` readback still said `false` after re-enabling a plugin that was
+demonstrably active again (possible panel refresh lag), and this exercise
+disables the adapter while `@pshermes/session` stays enabled — a full teardown of
+every pshermes package at once was not exercised.
