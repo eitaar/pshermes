@@ -62,5 +62,5 @@ export async function mountAgent(ctx, config, deps) {
   // Backend readiness is independent of lazy native conversation reconnection.
   if (!deps.lazyStart) void runtime.start().catch(error => dispatch.emit('agent/error', { error }))
   return { agent, dispose, readSettings: runtime.readSettings, setReasoning: runtime.setReasoning,
-    respondUI: runtime.respondUI }
+    discard: runtime.discard?.bind(runtime), respondUI: runtime.respondUI }
 }

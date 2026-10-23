@@ -29,7 +29,8 @@ async function host(shared = state(), overrides = {}, config = {}) {
         shared.effort = params.reasoning_effort ?? 'medium'
         return { session_id: 'live-' + ++shared.serial, stored_session_id: 'stored-1', info: overrides.nativeInfo }
       }
-      if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id, running: false, info: overrides.nativeInfo }
+      if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id,
+        running: overrides.resumeBusy === true, info: overrides.nativeInfo }
       if (method === 'session.history') return { count: shared.rows.length, messages: structuredClone(shared.rows) }
       if (method === 'config.get') return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
       if (method === 'config.set') { shared.effort = params.value; return { value: params.value } }
@@ -226,6 +227,63 @@ test('a crashed Host restores observed text as an unknown-outcome snapshot, neve
     assert.equal(crashed.requests.some(r => r.method === 'session.resume'), false)
     assert.equal(crashed.events.some(e => e.type === 'assistant/message'), false)
     assert.match(second.notifications.find(n => n.name === 'agent/error').error.message, /outcome is unknown/)
+  } finally { await second?.dispose(); await first.dispose() }
+})
+
+test('discarding an unknown-outcome turn keeps its prefix and re-allows the same native session', async () => {
+  const first = await host()
+  let second
+  try {
+    first.agent.followup(message('long response'))
+    await tick()
+    first.delta('observed prefix')
+    await tick()
+    const crashed = structuredClone(first.shared)
+    second = await host(crashed)
+    assert.equal((await second.readSettings()).recoveryRequired, true)
+    await second.discard()
+    const saved = crashed.mapping.get(sessionId)
+    assert.equal(saved.pending, false)
+    assert.equal(saved.storedId, 'stored-1')
+    assert.equal(saved.abandoned.reason, 'abandoned by user')
+    assert.equal(typeof saved.abandoned.at, 'number')
+    assert.deepEqual(saved.checkpoint, { turn: 1, text: 'observed prefix' })
+    // The crashed turn stays visibly unsettled: it is closed as aborted, never completed or failed.
+    assert.deepEqual(crashed.events.filter(e => /^turn\/|^step\//.test(e.type))
+      .map(e => [e.type, e.data.turn, e.data.step ?? e.data.reason?.kind ?? '']),
+    [['turn/start', 1, ''], ['step/start', 1, 1], ['step/end', 1, 1], ['turn/end', 1, 'aborted']])
+    assert.equal(crashed.events.some(e => e.type === 'assistant/message'), false)
+    assert.equal(crashed.requests.filter(r => r.method === 'session.create').length, 1)
+    const after = await second.readSettings()
+    assert.equal(after.recoveryRequired, undefined)
+    assert.deepEqual(after.discarded, saved.abandoned)
+    assert.deepEqual(after.checkpoint, { turn: 1, text: 'observed prefix' })
+    second.agent.followup(message('after discard'))
+    await tick()
+    second.complete('fresh')
+    await second.agent.whenIdle()
+    assert.equal(crashed.requests.filter(r => r.method === 'prompt.submit').length, 2)
+    assert.deepEqual(crashed.events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind), ['aborted', 'completed'])
+    // The abandoned turn never got a durable message, so its labelled prefix is kept.
+    assert.deepEqual(crashed.mapping.get(sessionId).checkpoint, { turn: 1, text: 'observed prefix' })
+    assert.equal(second.notifications.some(n => n.name === 'agent/error'), false)
+    await assert.rejects(second.discard(), /unknown-outcome/)
+  } finally { await second?.dispose(); await first.dispose() }
+})
+
+test('a discard that cannot prove an idle native session changes nothing', async () => {
+  const first = await host()
+  let second
+  try {
+    first.agent.followup(message('unknown'))
+    await tick()
+    await first.dispose()
+    const shared = first.shared
+    second = await host(shared, { nativeInfo: {} , resumeBusy: true })
+    await assert.rejects(second.discard(), /idle|changed/)
+    assert.equal(shared.mapping.get(sessionId).pending, true)
+    assert.equal(shared.mapping.get(sessionId).abandoned, undefined)
+    assert.equal((await second.readSettings()).recoveryRequired, true)
   } finally { await second?.dispose(); await first.dispose() }
 })
 

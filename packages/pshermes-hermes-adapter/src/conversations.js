@@ -7,7 +7,7 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning,
-  harness = 'hermes', respondUI }) {
+  harness = 'hermes', respondUI, discard }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   const defaultRoute = () => {
@@ -33,7 +33,8 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
     if (workspaceId !== undefined && !workspace) throw new Error('Workspace is no longer available')
     const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
-    const mode = modelRoute ? `model${harness === 'pi' ? '-pi' : ''}` : harness
+    let mode = harness
+    if (modelRoute) mode = harness === 'pi' ? 'model-pi' : 'model'
     if (harness === 'pi') modelRoute ??= defaultRoute()
     const sessionId = `session-pshermes-${mode}-${randomUUID()}`
     await mappings.rememberView(sessionId, { cwd, ...(modelRoute ? { modelRoute } : {}) })
@@ -116,6 +117,34 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
     },
   }), `pshermes-${harness}.reasoning-route`)
+  if (discard) ctx.effect(() => ctx.connection.fetch.register({
+    path: `${basePath}/discard`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      const headers = { 'cache-control': 'no-store' }
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+        return Response.json({ error: 'Expected application/json' }, { status: 415, headers })
+      }
+      let input
+      try { input = await request.json() } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
+      }
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => key !== 'sessionId')
+        || typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 256) {
+        return Response.json({ error: 'Expected one sessionId' }, { status: 400, headers })
+      }
+      if (!mappings.views().some(([id]) => id === input.sessionId)) {
+        return Response.json({ error: `Not an owned ${harness} view` }, { status: 404, headers })
+      }
+      try {
+        const result = await discard(input.sessionId)
+        if (!result) throw new Error('View unavailable')
+        return Response.json(result, { headers })
+      } catch {
+        return Response.json({ error: `No unknown-outcome ${harness} turn was discarded` }, { status: 409, headers })
+      }
+    },
+  }), `pshermes-${harness}.discard-route`)
   if (respondUI) ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/ui-response`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {

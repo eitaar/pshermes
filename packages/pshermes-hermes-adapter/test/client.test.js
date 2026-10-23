@@ -134,7 +134,9 @@ test('a recovered partial answer is labelled unknown, escaped and scoped to its 
   const sessions = { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } }
   const settings = { status: 'unavailable', recoveryRequired: true, checkpoint: { turn: 2, text: '<script>partial</script>\nretained' } }
   const h = await load({ sessions, settings })
-  const recovery = h.renderSettings().props.children.at(-1)
+  const children = h.renderSettings().props.children
+  const recovery = children.find(child => child?.props?.['data-pshermes-recovery'])
+  assert.ok(recovery, 'the unknown-outcome warning is rendered')
   assert.equal(recovery.props.role, 'status')
   assert.equal(recovery.props['data-pshermes-recovery'], 'a')
   assert.match(recovery.props.children[0].props.children, /結果未確定.*自動再送/)
@@ -142,7 +144,35 @@ test('a recovered partial answer is labelled unknown, escaped and scoped to its 
   assert.equal(text.props.children, '<script>partial</script>\nretained')
   assert.equal(text.props.dangerouslySetInnerHTML, undefined)
   const other = await load({ sessions, settings, settingsSessionId: 'other' })
-  assert.equal(other.renderSettings().props.children.at(-1), false)
+  assert.equal(other.renderSettings().props.children.some(child => child?.props?.['data-pshermes-recovery']), false)
+})
+
+test('an unknown-outcome view offers one explicit discard and then shows it as abandoned', async () => {
+  const sessions = { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } }
+  const checkpoint = { turn: 2, text: 'partial answer' }
+  const calls = []
+  const h = await load({ sessions, settings: { status: 'unavailable', recoveryRequired: true, checkpoint } },
+    async (url, options) => {
+      calls.push([url, options?.body && JSON.parse(options.body)])
+      return Response.json({ discarded: true })
+    })
+  const recovery = h.renderSettings().props.children.find(child => child?.props?.['data-pshermes-recovery'])
+  const button = recovery.props.children.find(child => child?.props?.['data-pshermes-discard'])
+  assert.equal(button.props['data-pshermes-discard'], 'a')
+  assert.match(button.props.children, /破棄.*再送しません/)
+  await button.props.onClick()
+  assert.deepEqual(calls, [['/api/pshermes/hermes/discard', { sessionId: 'a' }]])
+  const refused = await load({ sessions, settings: { status: 'unavailable', recoveryRequired: true, checkpoint } },
+    async () => Response.json({ error: 'No unknown-outcome Hermes turn was discarded' }, { status: 409 }))
+  const refusedButton = refused.renderSettings().props.children
+    .find(child => child?.props?.['data-pshermes-recovery']).props.children
+    .find(child => child?.props?.['data-pshermes-discard'])
+  await refusedButton.props.onClick()
+  const discarded = await load({ sessions, settings: { status: 'ready', model: 'native-model', observedAt: 0,
+    discarded: { at: 1, reason: 'abandoned by user' }, checkpoint } })
+  const banner = discarded.renderSettings().props.children.find(child => child?.props?.['data-pshermes-discarded'])
+  assert.match(banner.props.children[0].props.children, /破棄済み.*自動再送はしていません/)
+  assert.equal(banner.props.children[1].props.children, 'partial answer')
 })
 
 test('switching views does not display another session settings while fetching', async () => {

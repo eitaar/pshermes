@@ -17,6 +17,7 @@ export async function openMappings(ctx, harness = 'hermes') {
   const spec = defineDomain({ name: `pshermes_${harness}`, version: 1, tables: {
     sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(),
       checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
+      abandoned: z.object({ at: z.number(), reason: z.string().max(200) }).optional(),
     })),
     views: domainTable(z.object({ cwd: z.string().min(1),
       modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),

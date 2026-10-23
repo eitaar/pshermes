@@ -182,7 +182,8 @@ export function createRuntime(ctx, config, deps, emit) {
           if (snapshot) await mappings.put(sessionId, { ...saved, checkpoint: snapshot })
           else if (frames.some(frame => frame.type === 'end' && frame.outcome.kind === 'committed')) {
             await ctx.sessions.flush(session)
-            if (saved.checkpoint) {
+            // An abandoned turn has no durable message, so its observed prefix is the only record left.
+            if (saved.checkpoint && !saved.abandoned) {
               const { checkpoint: _checkpoint, ...settled } = saved
               await mappings.put(sessionId, settled)
             }
@@ -282,6 +283,45 @@ export function createRuntime(ctx, config, deps, emit) {
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
   return { start, submit, cancel,
+    /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
+    async discard() {
+      const saved = mappings?.get(sessionId)
+      if (!saved?.pending) throw new Error('No unknown-outcome Hermes turn to discard')
+      if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
+      running = true
+      try {
+        const gateway = await start()
+        const resumed = await gateway.request('session.resume', { session_id: saved.storedId, lazy: true, inline_images: false })
+        const storedId = resumed.stored_session_id ?? resumed.session_key ?? resumed.info?.stored_session_id
+        if (storedId !== saved.storedId || typeof resumed.session_id !== 'string'
+          || resumed.running || resumed.inflight?.streaming || resumed.auto_continue || resumed.queued) {
+          throw new Error('Hermes native session identity changed or is not idle; cannot discard')
+        }
+        nativeSessionId = resumed.session_id
+        rememberSettings(resumed.info)
+        // The crashed turn is still open in the durable log; close it as aborted so the same
+        // conversation can accept new input without an invalid turn sequence.
+        const { events } = await ctx.sessionQuery.readSession(sessionId)
+        let openTurn
+        let openStep
+        for (const event of events) {
+          if (event.type === 'turn/start') { openTurn = event.data.turn; openStep = undefined }
+          else if (event.type === 'step/start') openStep = event.data.step
+          else if (event.type === 'step/end') openStep = undefined
+          else if (event.type === 'turn/end') openTurn = undefined
+        }
+        if (openTurn !== undefined) {
+          if (openStep !== undefined) session.append('step/end', { turn: openTurn, step: openStep })
+          session.append('turn/end', { turn: openTurn, reason: { kind: 'aborted', reason: { kind: 'abandoned' } } })
+          await ctx.sessions.flush(session)
+        }
+        // Adopt the current native history as the baseline so this view can continue; any
+        // unobserved divergence stays an acknowledged gap (ADR-0130), never a settled turn.
+        await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(gateway)),
+          pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user' } })
+        return { discarded: true }
+      } finally { running = false }
+    },
     async setReasoning(effort) {
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -319,7 +359,8 @@ export function createRuntime(ctx, config, deps, emit) {
         const actual = await gateway.request('config.get', { key: 'reasoning', session_id: nativeSessionId })
         if (typeof actual?.value === 'string' && actual.value.length <= 256) settings.reasoningEffort = actual.value
       }
-      return settings ? { ...settings } : { status: 'unavailable' }
+      const discarded = saved?.abandoned ? { discarded: saved.abandoned, ...(saved.checkpoint ? { checkpoint: saved.checkpoint } : {}) } : {}
+      return settings ? { ...settings, ...discarded } : { status: 'unavailable', ...discarded }
     },
     dispose() {
       disposed = true

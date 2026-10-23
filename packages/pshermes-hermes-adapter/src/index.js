@@ -32,6 +32,7 @@ export async function apply(ctx, config = {}) {
   const conversations = await installConversations(ctx, config, { mappings, mount,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
+    discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
   })
   const piMappings = await openMappings(ctx, 'pi')
   ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')

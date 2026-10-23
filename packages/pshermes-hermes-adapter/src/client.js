@@ -164,6 +164,8 @@ window.__ModuleLoader__.load({
       const harness = runtimeFor(summary)
       const owned = !!harness
       const [snapshot, setSnapshot] = React.useState({ sessionId, value: null })
+      const [discarding, setDiscarding] = React.useState(false)
+      const [error, setError] = React.useState(null)
       React.useEffect(() => {
         if (!owned) return undefined
         const lifetime = new AbortController()
@@ -185,6 +187,19 @@ window.__ModuleLoader__.load({
         return () => { lifetime.abort(); clearTimeout(timer) }
       }, [owned, sessionId, harness])
       const routed = sessionId.startsWith('session-pshermes-model-') || harness === 'pi'
+      // Only an owner-declared abandonment; the Host still verifies the native session before clearing pending.
+      const discardTurn = async () => {
+        setDiscarding(true); setError(null)
+        try {
+          const response = await fetch(`/api/pshermes/${harness}/discard`, { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId }),
+            signal: AbortSignal.timeout(60_000) })
+          if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? '破棄できませんでした')
+          if (!snapshot.value) return
+          setSnapshot({ sessionId, value: { ...snapshot.value, recoveryRequired: false,
+            discarded: { at: Date.now(), reason: 'abandoned by user' } } })
+        } catch (cause) { setError(cause.message) } finally { setDiscarding(false) }
+      }
       if (!owned) return null
       const value = snapshot.sessionId === sessionId ? snapshot.value : null
       const ready = value?.status === 'ready'
@@ -211,6 +226,16 @@ window.__ModuleLoader__.load({
           ...(harness === 'pi' ? (value?.dialogs ?? []).map(dialog => jsx(PiDialog, { sessionId, dialog, key: dialog.id })) : []),
           !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
             jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),
+            value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
+              style: { display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '160px', overflow: 'auto' },
+              children: value.checkpoint.text }),
+            harness === 'hermes' && jsx('button', { type: 'button', 'data-pshermes-discard': sessionId, disabled: discarding,
+              onClick: () => discardTurn(), children: discarding ? '破棄中…' : 'この未確定ターンを破棄（再送しません）' }),
+            error && jsx('span', { role: 'alert', children: error }),
+          ] }),
+          // A discarded turn keeps its observed text, labelled as abandoned; delivery stays unproven.
+          !value?.recoveryRequired && !!value?.discarded && jsxs('span', { role: 'status', 'data-pshermes-discarded': sessionId, children: [
+            jsx('span', { children: '破棄済み — 未確認のターンです。自動再送はしていません' }),
             value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
               style: { display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '160px', overflow: 'auto' },
               children: value.checkpoint.text }),

@@ -62,5 +62,8 @@ effort retention and post-restart inference checks
 ([lifecycle checkpoint](docs/verification/2026-10-23-lifecycle-checkpoint.md)).
 An active-generation Hermes Host crash now restores the observed text from a
 bounded display checkpoint, labelled **outcome unknown** rather than a completed
-answer. Uncertain input stays blocked without replay; explicit reconciliation
-is still required ([crash checkpoint and limits](docs/verification/2026-10-23-active-host-crash.md)).
+answer. Uncertain input stays blocked without replay; the owner can explicitly
+abandon that turn, which keeps the labelled prefix, records it as abandoned by
+the user rather than delivered, and lets the same native conversation continue
+([crash checkpoint and limits](docs/verification/2026-10-23-active-host-crash.md),
+[discard and limits](docs/verification/2026-10-23-unknown-outcome-discard.md)).

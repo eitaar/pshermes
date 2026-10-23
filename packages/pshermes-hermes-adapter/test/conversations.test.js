@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, modelRoutes } = {}) {
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, modelRoutes } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -24,7 +24,7 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default', modelRoutes }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning,
+    readSettings, setReasoning, discard,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, disposeAll,
@@ -123,6 +123,32 @@ test('reasoning writes accept only configured levels on indexed Hermes routes, n
   assert.deepEqual(calls, [['owned', 'high']])
   await h.disposeAll()
   assert.equal(h.routes.has('/api/pshermes/hermes/reasoning'), false)
+})
+
+test('discard is owner-only, requires an unknown-outcome view and never resends', async () => {
+  const discarded = []
+  const h = await host({ saved: [['owned', { cwd: '/work' }]],
+    discard: async id => {
+      if (id === 'stale') throw new Error('No unknown-outcome Hermes turn to discard')
+      discarded.push(id); return { discarded: true }
+    },
+  })
+  const route = h.routes.get('/api/pshermes/hermes/discard')
+  assert.deepEqual(route.methods, ['POST'])
+  const post = body => route.fetch(new Request('http://localhost/api/pshermes/hermes/discard', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  for (const body of [null, [], {}, { sessionId: 'owned', resend: true }, { sessionId: '' }, { sessionId: 'native' }]) {
+    assert.ok([400, 404].includes((await post(body)).status))
+  }
+  assert.deepEqual(discarded, [])
+  const response = await post({ sessionId: 'owned' })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { discarded: true })
+  assert.deepEqual(discarded, ['owned'])
+  await h.disposeAll()
+  assert.equal(h.routes.has('/api/pshermes/hermes/discard'), false)
 })
 
 test('settings failures return unavailable without exposing backend details', async () => {
