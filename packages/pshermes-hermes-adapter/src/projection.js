@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 /** Translate one Hermes turn into dsh presentation, never execute its tools. */
-export function createProjection({ session, turn, nativeSessionId, startTurn, emit }) {
+export function createProjection({ session, turn, nativeSessionId, startTurn, emit, harness = 'hermes' }) {
   let active
   let step = 0
   let stepOpen = false
@@ -51,7 +51,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     let text = payload?.summary ?? ''
     if (value !== undefined) text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
     if (typeof payload?.result_text === 'string' && payload.result_text) text = payload.result_text
-    if (unknown) text = 'Tool outcome unknown: Hermes did not deliver a completion. No retry was attempted.'
+    if (unknown) text = `Tool outcome unknown: ${harness} did not deliver a completion. No retry was attempted.`
     session.append('tool/result', {
       turn, step,
       message: {
@@ -74,7 +74,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     if (content.length) {
       data.message = {
         id: randomUUID(), role: 'assistant',
-        source: { kind: 'model', provider: 'hermes', model: nativeSessionId }, content,
+        source: { kind: 'model', provider: harness, model: nativeSessionId }, content,
       }
       if (interrupted) data.interrupted = true
     }
@@ -113,7 +113,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     let args = '{}'
     if (payload.args != null) args = JSON.stringify(payload.args)
     else if (typeof payload.args_text === 'string') args = payload.args_text
-    const tool = { callId: `hermes:${turn}:${payload.tool_id}`, name: payload.name, args, done: false }
+    const tool = { callId: `${harness}:${turn}:${payload.tool_id}`, name: payload.name, args, done: false }
     tools.set(payload.tool_id, tool)
     const state = open()
     state.tools.push(tool)
@@ -148,6 +148,13 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         if (active?.tools.every(call => call.result)) settle({ kind: 'tool-calls' })
       }
       // thinking.delta includes spinners/diagnostics, not provider reasoning.
+    },
+    replaceContent(content) {
+      const state = open()
+      for (const entry of state.blocks) if ('text' in entry.content) entry.content.text = ''
+      for (const part of content) {
+        if (part.type === 'text' || part.type === 'reasoning') block(part.type).content.text += part.text
+      }
     },
     complete(payload) {
       beforeAssistant()

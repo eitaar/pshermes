@@ -98,8 +98,9 @@ test('streams Hermes deltas before committing exactly one reply', async t => {
   const messages = events.filter(e => e.type === 'assistant/message')
   assert.equal(messages.length, 1)
   assert.equal(messages[0].data.message.content[0].text, 'hello world')
-  assert.deepEqual(messages[0].data.stream, frames.filter(f => f.type === 'chunk')
-    .map(({ time, chunk }) => ({ type: 'chunk', time, chunk })))
+  const liveChunks = frames.filter(f => f.type === 'chunk').map(({ time, chunk }) => ({ type: 'chunk', time, chunk }))
+  assert.deepEqual(messages[0].data.stream.slice(0, liveChunks.length), liveChunks)
+  assert.equal(liveChunks.some(frame => frame.chunk.type === 'finish'), false, 'terminal chunks belong to the durable settlement, not a late live cursor')
   assert.deepEqual(frames.at(-1).outcome, { kind: 'committed', eventType: 'assistant/message', seq: messages[0].seq })
   assert.equal(events.at(-1).data.reason.kind, 'completed')
   const count = frames.length
@@ -155,7 +156,8 @@ test('only the bound Hermes session can contribute text or finish the turn', asy
   await pending
   const reply = events.find(e => e.type === 'assistant/message')
   assert.equal(reply.data.message.content[0].text, 'authoritative final')
-  assert.equal(frames.filter(f => f.chunk?.type === 'block-end').at(-1).chunk.block.text, 'authoritative final')
+  assert.equal(reply.data.stream.filter(f => f.chunk?.type === 'block-end').at(-1).chunk.block.text, 'authoritative final')
+  assert.equal(frames.some(frame => frame.chunk?.type === 'block-end'), false)
 })
 
 test('a completion-only provider is saved and an empty completion falls back to its deltas', async () => {

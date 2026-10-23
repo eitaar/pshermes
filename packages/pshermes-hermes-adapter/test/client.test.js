@@ -151,12 +151,12 @@ test('switching views does not display another session settings while fetching',
   assert.equal(h.renderSettings().props.children[1].props.children, 'モデル: 確認中…')
 })
 
-test('pshermes is a third, model-first option and routed conversations use its supplied wordmark', async () => {
+test('Pi joins the model-first and manual modes without changing routed wordmarks', async () => {
   const h = await load({ sessions: {
     a: { id: 'session-pshermes-model-a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-hermes-owned' } },
   } })
   const menu = h.renderName().props
-  assert.deepEqual(Array.from(menu.items.filter(item => item.type !== 'label'), item => item.id), ['pshermes', 'hermes', 'dsh'])
+  assert.deepEqual(Array.from(menu.items.filter(item => item.type !== 'label'), item => item.id), ['pshermes', 'hermes', 'dsh', 'pi'])
   assert.equal(menu.items.find(item => item.id === 'pshermes').label, 'pshermes')
   assert.match(menu.anchor.props['aria-label'], /現在のモード: pshermes/)
   assert.equal(menu.anchor.props.children[0].props.src, '/api/pshermes/wordmark.svg')
@@ -266,6 +266,33 @@ test('the standard selector on a routed Hermes view uses its own native/selected
   assert.equal(directory.projected.getSnapshot().next.reasoningEffort, 'high', 'failure must not invent a new selected effort')
   assert.deepEqual(h.opened, [])
   h.dispose()
+})
+
+test('Pi opens its owned endpoint, shows its own label and retains the standard model seat', async () => {
+  const id = 'session-pshermes-pi-one'
+  const calls = []
+  const h = await load({ sessions: { [id]: { id, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-pi-owned' } } },
+    settings: { status: 'ready', model: 'glm', observedAt: 0 } }, async (url, options) => {
+    calls.push([url, options?.body && JSON.parse(options.body)])
+    return Response.json({ sessionId: id }, { status: 201 })
+  })
+  await h.start('pi', 'work')
+  assert.equal(calls[0][0], '/api/pshermes/pi/sessions')
+  assert.deepEqual(calls[0][1], { workspaceId: 'work' })
+  assert.deepEqual(h.opened, [id])
+  assert.match(h.renderName().props.anchor.props['aria-label'], /モード: pi/)
+  assert.equal(h.renderPreset(id).props.children.at(-1), 'Pi')
+  const settings = h.renderSettings(id)
+  assert.doesNotMatch(settings.props.children[0].props.children, /conversation.input.model/)
+  assert.match(settings.props.children[2].props.children, /Pi RPC/)
+  const routedId = 'session-pshermes-model-pi-two'
+  await h.uiWorkspace.restoreBlank('work', routedId)
+  assert.match(calls.at(-1)[0], /^\/api\/pshermes\/pi\/settings\?/)
+  h.dispose()
+  const routed = await load({ sessions: { [routedId]: { id: routedId, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-pi-owned' } } } })
+  assert.match(routed.renderName().props.anchor.props['aria-label'], /モード: pshermes/)
+  assert.equal(routed.renderPreset(routedId).props.children.at(-1), 'Pi')
+  routed.dispose()
 })
 
 test('native model-load and selection failures surface without opening or falling back', async () => {

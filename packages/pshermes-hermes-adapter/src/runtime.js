@@ -188,7 +188,11 @@ export function createRuntime(ctx, config, deps, emit) {
             }
           }
         }
-        for (const frame of frames.splice(0)) publish(frame)
+        const committed = new Set(frames.filter(frame => frame.type === 'end' && frame.outcome.kind === 'committed').map(frame => frame.attemptId))
+        for (const frame of frames.splice(0)) {
+          // Settlement already published the durable message; never append its live chunks afterward.
+          if (frame.type === 'end' || !committed.has(frame.attemptId)) publish(frame)
+        }
       }
       const closeTurn = async reason => {
         if (!started || closed) return

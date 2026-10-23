@@ -3,18 +3,19 @@ import { createRuntime } from './runtime.js'
 
 /** A narrow native-runtime handle, not a replacement dsh inference loop. */
 export async function mountAgent(ctx, config, deps) {
+  const label = deps.label ?? 'Hermes'
   const { createScope } = deps.scope ?? await hostModule('@deepseek-ai/dsh-scope')
   const { agentEvents } = deps.events ?? await hostModule('@deepseek-ai/dsh-agent')
   const session = ctx.sessions.get(config.sessionId) ?? await new Promise(resolve => {
     ctx.on('session/created', candidate => { if (candidate.id === config.sessionId) resolve(candidate) })
   })
-  if (ctx.agents.get(session.id)) throw new Error(`Hermes session ${session.id} is already owned`)
+  if (ctx.agents.get(session.id)) throw new Error(`${label} session ${session.id} is already owned`)
   let status = 'idle'
   let pending
   let idle = Promise.resolve()
   let disposed = false
   let cancellation
-  const unsupported = () => { throw new Error('Hermes Agent supports text followup and Stop; this operation is unsupported') }
+  const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
   const agent = {
     id: session.id, session, options: {},
     get status() { return status },
@@ -23,8 +24,8 @@ export async function mountAgent(ctx, config, deps) {
       clear: unsupported, append: unsupported, prepend: unsupported, replace: unsupported, remove: unsupported, splice: unsupported,
     },
     followup(message) {
-      if (disposed) throw new Error('Hermes Agent disposed')
-      if (status !== 'idle') throw new Error('Hermes Agent is busy; queued turns are unsupported')
+      if (disposed) throw new Error(`${label} Agent disposed`)
+      if (status !== 'idle') throw new Error(`${label} Agent is busy; queued turns are unsupported`)
       if (!message.content.length || message.content.some(part => part.type !== 'text')
         || !message.content.some(part => part.text.trim())) unsupported()
       pending = message
@@ -47,7 +48,7 @@ export async function mountAgent(ctx, config, deps) {
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
   const dispatch = agentEvents(ctx, agent)
-  const runtime = createRuntime(ctx, config, { ...deps, onError: error => dispatch.emit('agent/error', { error }) },
+  const runtime = (deps.createRuntime ?? createRuntime)(ctx, config, { ...deps, onError: error => dispatch.emit('agent/error', { error }) },
     frame => dispatch.emit('agent/assistant-stream', { frame }))
   scope.ctx.on('session/event', (owner, event) => {
     if (owner === session && event.type === 'user/message' && event.data.source.rpcId === pending?.source.rpcId) pending = undefined
@@ -57,8 +58,9 @@ export async function mountAgent(ctx, config, deps) {
     yield ctx.agents.enter(agent, undefined)
     yield async () => { disposed = true; cancellation?.abort({ kind: 'disposed' }); runtime.dispose(); await idle }
     await ctx.agents.announce(agent, 'startup')
-  }, 'pshermes-hermes-agent.lifecycle')
+  }, `pshermes-${label.toLowerCase()}-agent.lifecycle`)
   // Backend readiness is independent of lazy native conversation reconnection.
-  void runtime.start().catch(error => dispatch.emit('agent/error', { error }))
-  return { agent, dispose, readSettings: runtime.readSettings, setReasoning: runtime.setReasoning }
+  if (!deps.lazyStart) void runtime.start().catch(error => dispatch.emit('agent/error', { error }))
+  return { agent, dispose, readSettings: runtime.readSettings, setReasoning: runtime.setReasoning,
+    respondUI: runtime.respondUI }
 }

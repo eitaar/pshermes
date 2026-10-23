@@ -6,9 +6,17 @@ export const CREATE_PATH = '/api/pshermes/hermes/sessions'
 export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
-export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning }) {
+export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning,
+  harness = 'hermes', respondUI }) {
+  const ownerPreset = `pshermes-${harness}-owned`
+  const basePath = `/api/pshermes/${harness}`
+  const defaultRoute = () => {
+    const entry = Object.entries(config.modelRoutes ?? {}).find(([, route]) => route.harness === harness)
+    if (!entry) throw new Error(`No model configured for ${harness}`)
+    return { model: entry[0], provider: entry[1].provider, reasoningEffort: entry[1].reasoningEfforts?.[0] }
+  }
   const attach = async (sessionId, cwd, modelRoute) => {
-    const publication = await ctx.pshermesSessions.publish(ctx, { sessionId, cwd, agentPreset: OWNER_PRESET })
+    const publication = await ctx.pshermesSessions.publish(ctx, { sessionId, cwd, agentPreset: ownerPreset })
     try {
       await mount({ ...config, sessionId, modelRoute })
     } catch (error) {
@@ -25,13 +33,15 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
     if (workspaceId !== undefined && !workspace) throw new Error('Workspace is no longer available')
     const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
-    const sessionId = `session-pshermes-${modelRoute ? 'model' : 'hermes'}-${randomUUID()}`
+    const mode = modelRoute ? `model${harness === 'pi' ? '-pi' : ''}` : harness
+    if (harness === 'pi') modelRoute ??= defaultRoute()
+    const sessionId = `session-pshermes-${mode}-${randomUUID()}`
     await mappings.rememberView(sessionId, { cwd, ...(modelRoute ? { modelRoute } : {}) })
     await attach(sessionId, cwd, modelRoute)
     return { sessionId }
   }
   ctx.effect(() => ctx.connection.fetch.register({
-    path: CREATE_PATH, methods: ['POST'], requestBody: 'buffered',
+    path: `${basePath}/sessions`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
       if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
         return Response.json({ error: 'Expected application/json' }, { status: 415 })
@@ -50,13 +60,13 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
       try { return Response.json(await create(input.workspaceId), { status: 201 }) }
       catch (error) {
-        ctx.logger('pshermes').error('Could not create Hermes conversation: %s', error.message)
-        return Response.json({ error: 'Could not create Hermes conversation; no prompt was sent' }, { status: 503 })
+        ctx.logger('pshermes').error('Could not create %s conversation: %s', harness, error.message)
+        return Response.json({ error: `Could not create ${harness} conversation; no prompt was sent` }, { status: 503 })
       }
     },
-  }), 'pshermes-hermes.create-route')
+  }), `pshermes-${harness}.create-route`)
   ctx.effect(() => ctx.connection.fetch.register({
-    path: '/api/pshermes/hermes/settings', methods: ['GET'], requestBody: 'buffered',
+    path: `${basePath}/settings`, methods: ['GET'], requestBody: 'buffered',
     async fetch(request) {
       const headers = { 'cache-control': 'no-store' }
       let query
@@ -70,15 +80,15 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       try {
         const settings = await readSettings?.(ids[0])
         return settings === undefined
-          ? Response.json({ error: 'Hermes view is not available' }, { status: 404, headers })
+          ? Response.json({ error: `${harness} view is not available` }, { status: 404, headers })
           : Response.json(settings, { headers })
       } catch {
         return Response.json({ status: 'unavailable' }, { status: 503, headers })
       }
     },
-  }), 'pshermes-hermes.settings-route')
+  }), `pshermes-${harness}.settings-route`)
   ctx.effect(() => ctx.connection.fetch.register({
-    path: '/api/pshermes/hermes/reasoning', methods: ['POST'], requestBody: 'buffered',
+    path: `${basePath}/reasoning`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
       const headers = { 'cache-control': 'no-store' }
       if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
@@ -92,22 +102,37 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       const route = view?.modelRoute && config.modelRoutes?.[view.modelRoute.model]
       if (!input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => !['sessionId', 'reasoningEffort'].includes(key))
-        || !view || route?.harness !== 'hermes' || route.provider !== view.modelRoute.provider
+        || !view || route?.harness !== harness || route.provider !== view.modelRoute.provider
         || !route.reasoningEfforts?.length
         || (input.reasoningEffort !== undefined && !route.reasoningEfforts.includes(input.reasoningEffort))) {
-        return Response.json({ error: 'Choose an available Hermes view and configured effort' }, { status: 400, headers })
+        return Response.json({ error: `Choose an available ${harness} view and configured effort` }, { status: 400, headers })
       }
       try {
         const result = await setReasoning?.(input.sessionId, input.reasoningEffort)
         if (!result) throw new Error('Hermes view is unavailable')
         return Response.json(result, { headers })
       } catch {
-        return Response.json({ error: 'Could not confirm Hermes effort; no prompt was sent' }, { status: 503, headers })
+        return Response.json({ error: `Could not confirm ${harness} effort; no prompt was sent` }, { status: 503, headers })
       }
     },
-  }), 'pshermes-hermes.reasoning-route')
+  }), `pshermes-${harness}.reasoning-route`)
+  if (respondUI) ctx.effect(() => ctx.connection.fetch.register({
+    path: `${basePath}/ui-response`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return Response.json({ error: 'Expected application/json' }, { status: 415 })
+      let input
+      try { input = await request.json() } catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }) }
+      if (!input || Array.isArray(input) || typeof input.sessionId !== 'string' || typeof input.id !== 'string'
+        || Object.keys(input).some(key => !['sessionId', 'id', 'value', 'confirmed', 'cancelled'].includes(key))
+        || !mappings.views().some(([id]) => id === input.sessionId)) return Response.json({ error: 'Invalid Pi dialog response' }, { status: 400 })
+      try {
+        if (!await respondUI(input.sessionId, input)) throw new Error('View unavailable')
+        return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } })
+      } catch { return Response.json({ error: 'Pi dialog is unavailable or response is invalid' }, { status: 409 }) }
+    },
+  }), 'pshermes-pi.ui-response')
   // Fixed package assets only; no client-selected file paths.
-  for (const [path, file] of [[BRAND_PATH, 'brand.svg'], ['/api/pshermes/hermes/wordmark.svg', 'wordmark.svg'], ['/api/pshermes/wordmark.svg', 'pshermes.svg']]) {
+  for (const [path, file] of (harness === 'hermes' ? [[BRAND_PATH, 'brand.svg'], ['/api/pshermes/hermes/wordmark.svg', 'wordmark.svg'], ['/api/pshermes/wordmark.svg', 'pshermes.svg']] : [])) {
     const asset = readFile(new URL(`../assets/${file}`, import.meta.url)).then(
       svg => () => new Response(svg, { headers: {
         'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=86400',

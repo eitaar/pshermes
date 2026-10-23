@@ -6,6 +6,8 @@ window.__ModuleLoader__.load({
     const { Menu, BrandWordmark } = require('@deepseek-ai/dsh-client-ui-primitives')
     const exports = {}
     const OWNER_PRESET = 'pshermes-hermes-owned'
+    const runtimeFor = summary => summary?.projectionValues?.agentPreset === 'pshermes-pi-owned' ? 'pi'
+      : summary?.projectionValues?.agentPreset === OWNER_PRESET ? 'hermes' : undefined
     const BRAND_SRC = '/api/pshermes/hermes/brand.svg'
 
     // The supplied mark is black; invert it only where the shell uses a dark theme.
@@ -33,7 +35,7 @@ window.__ModuleLoader__.load({
       const workspaces = useWorkspaces(state => state.items)
       const active = useSessions(state => Object.values(state.byId).find(session => session.retainedBy.mainView > 0))
       const owner = !active || active.id.startsWith('session-pshermes-model-') ? 'pshermes'
-        : active?.projectionValues?.agentPreset === OWNER_PRESET ? 'hermes' : 'deepseek harness'
+        : runtimeFor(active) ?? 'deepseek harness'
       const workspaceId = currentWorkspace(workspaces, active?.id)
       const [open, setOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
@@ -61,7 +63,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const letter = owner === 'pshermes' ? 'P' : owner === 'hermes' ? 'H' : 'D'
+      const letter = owner === 'pshermes' ? 'P' : owner === 'hermes' ? 'H' : owner === 'pi' ? 'Pi' : 'D'
       let trigger
       if (rail) {
         trigger = jsxs('button', {
@@ -76,14 +78,14 @@ window.__ModuleLoader__.load({
         trigger = jsxs('button', {
           type: 'button', onClick: toggle, 'aria-haspopup': 'menu',
           'aria-expanded': open, 'aria-label': `現在のモード: ${owner}。新しい会話を開始`,
-          title: 'pshermes はモデルからハーネスを決定。dsh / Hermes は明示指定',
+          title: 'pshermes はモデルからハーネスを決定。dsh / Hermes / Pi は明示指定',
           style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 4px', cursor: 'pointer',
             color: 'inherit', background: 'transparent', border: 'none', font: 'inherit', letterSpacing: 'inherit' },
           children: [
             owner === 'hermes' || owner === 'pshermes'
               ? jsx('img', { src: owner === 'pshermes' ? '/api/pshermes/wordmark.svg' : '/api/pshermes/hermes/wordmark.svg', alt: '', 'data-pshermes-brand': '',
                 width: owner === 'pshermes' ? 92 : 86, height: owner === 'pshermes' ? 26 : 20, style: { display: 'block', flexShrink: 0 } })
-              : jsx(BrandWordmark, { size: 24, includeMark: false }),
+              : owner === 'pi' ? jsx('span', { children: 'Pi' }) : jsx(BrandWordmark, { size: 24, includeMark: false }),
             jsx('span', { 'aria-hidden': 'true', style: { fontSize: '10px' }, children: '▾' }),
           ],
         })
@@ -99,25 +101,68 @@ window.__ModuleLoader__.load({
           { id: 'pshermes', label: 'pshermes', disabled: busy },
           { id: 'hermes', label: busy ? '作成中…' : 'Hermes', disabled: busy },
           { id: 'dsh', label: 'DeepSeek Harness', disabled: busy },
+          { id: 'pi', label: 'Pi', disabled: busy },
         ],
         children: error && jsx('div', { role: 'alert', style: { padding: '6px 10px', overflowWrap: 'anywhere', color: 'var(--dsw-alias-state-error-primary)' }, children: error }),
       })
     }
 
     function HermesPresetLabel({ sessionId, useSessions }) {
-      const owned = useSessions(state => state.byId[sessionId]?.projectionValues?.agentPreset === OWNER_PRESET)
-      if (!owned) return null
-      return jsxs('span', { 'data-pshermes-preset': '', title: 'Hermes が所有する会話（dsh の Agent Preset ではありません）',
+      const harness = useSessions(state => runtimeFor(state.byId[sessionId]))
+      if (!harness) return null
+      return jsxs('span', { 'data-pshermes-preset': '', title: `${harness === 'pi' ? 'Pi' : 'Hermes'} が所有する会話（dsh の Agent Preset ではありません）`,
         style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' }, children: [
           // shortcut: pinned dsh 0.2.1-rc.2 preset-label class, recheck on dsh upgrades.
           jsx('style', { children: '[data-slot="conversation.session.header.actions"]:has(>[data-pshermes-preset])>.SVAs4q_label{display:none}' }),
-          'Hermes',
+          harness === 'pi' ? 'Pi' : 'Hermes',
+        ] })
+    }
+
+    function PiDialog({ sessionId, dialog }) {
+      const [value, setValue] = React.useState(dialog.prefill ?? dialog.options?.[0] ?? '')
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const [answered, setAnswered] = React.useState(false)
+      const respond = async response => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        try {
+          const result = await fetch('/api/pshermes/pi/ui-response', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId, id: dialog.id, cancelled: false, ...response }), signal: AbortSignal.timeout(10_000),
+          })
+          if (!result.ok) throw new Error('確認の期限が切れたか、Piとの接続が切れました')
+          setAnswered(true)
+        } catch (failure) { setError(failure.message) }
+        finally { setBusy(false) }
+      }
+      if (answered) return null
+      return jsxs('form', { 'data-pshermes-pi-dialog': dialog.id,
+        style: { display: 'flex', flexDirection: 'column', gap: '8px', paddingBlock: '8px', fontSize: '13px' },
+        onSubmit: event => { event.preventDefault(); void respond(dialog.method === 'confirm' ? { confirmed: true } : { value }) },
+        children: [
+          jsx('label', { htmlFor: `pi-dialog-${dialog.id}`, children: dialog.title ?? 'Piからの確認' }),
+          dialog.message && jsx('span', { children: dialog.message }),
+          dialog.method === 'select' ? jsx('select', { id: `pi-dialog-${dialog.id}`, value, disabled: busy,
+            onChange: event => setValue(event.target.value),
+            children: dialog.options.map(option => jsx('option', { value: option, children: option }, option)) })
+            : dialog.method !== 'confirm' && jsx(dialog.method === 'editor' ? 'textarea' : 'input', {
+              id: `pi-dialog-${dialog.id}`, value, disabled: busy, placeholder: dialog.placeholder,
+              onChange: event => setValue(event.target.value),
+            }),
+          jsxs('span', { style: { display: 'flex', gap: '8px' }, children: [
+            jsx('button', { type: 'submit', disabled: busy, children: busy ? '応答中…' : dialog.method === 'confirm' ? '許可する' : '送信' }),
+            jsx('button', { type: 'button', disabled: busy, onClick: () => { void respond({ cancelled: true }) }, children: 'キャンセル' }),
+          ] }),
+          error && jsx('span', { role: 'alert', children: error }),
         ] })
     }
 
     function HermesSettings({ sessionId, useSessions }) {
       const summary = useSessions(state => state.byId[sessionId])
-      const owned = summary?.projectionValues?.agentPreset === OWNER_PRESET
+      const harness = runtimeFor(summary)
+      const owned = !!harness
       const [snapshot, setSnapshot] = React.useState({ sessionId, value: null })
       React.useEffect(() => {
         if (!owned) return undefined
@@ -125,7 +170,7 @@ window.__ModuleLoader__.load({
         let timer
         const refresh = async () => {
           try {
-            const response = await fetch(`/api/pshermes/hermes/settings?sessionId=${encodeURIComponent(sessionId)}`, {
+            const response = await fetch(`/api/pshermes/${harness}/settings?sessionId=${encodeURIComponent(sessionId)}`, {
               signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]), cache: 'no-store',
             })
             const value = response.ok ? await response.json() : { status: 'unavailable' }
@@ -133,13 +178,13 @@ window.__ModuleLoader__.load({
           } catch {
             if (!lifetime.signal.aborted) setSnapshot({ sessionId, value: { status: 'unavailable' } })
           } finally {
-            if (!lifetime.signal.aborted) timer = setTimeout(refresh, 5000)
+            if (!lifetime.signal.aborted) timer = setTimeout(refresh, harness === 'pi' ? 1000 : 5000)
           }
         }
         void refresh()
         return () => { lifetime.abort(); clearTimeout(timer) }
-      }, [owned, sessionId])
-      const routed = sessionId.startsWith('session-pshermes-model-')
+      }, [owned, sessionId, harness])
+      const routed = sessionId.startsWith('session-pshermes-model-') || harness === 'pi'
       if (!owned) return null
       const value = snapshot.sessionId === sessionId ? snapshot.value : null
       const ready = value?.status === 'ready'
@@ -151,14 +196,19 @@ window.__ModuleLoader__.load({
       const scope = `[data-conversation-session="${CSS.escape(sessionId)}"]`
       return jsxs('span', { 'data-pshermes-settings': owned ? sessionId : undefined,
         'data-pshermes-model-routing': routed ? sessionId : undefined,
-        title: `Hermes の報告値。${ready ? `確認: ${new Date(value.observedAt).toLocaleTimeString()}。` : ''}承認表示は読み取り専用で、ツール権限や中央承認の保証ではありません。`,
+        title: `${harness === 'pi' ? 'Pi' : 'Hermes'} の報告値。${ready ? `確認: ${new Date(value.observedAt).toLocaleTimeString()}。` : ''}承認表示は読み取り専用で、ツール権限や中央承認の保証ではありません。`,
         style: { display: 'inline-flex', flexDirection: 'column', maxWidth: 'min(400px, 55vw)', color: 'var(--dsw-alias-label-secondary)', fontSize: '11px', lineHeight: '16px' },
         children: [
           // shortcut: scoped to pinned dsh slot wrappers, replace with native per-runtime seats when available.
           jsx('style', { children: [...(routed ? [] : ['conversation.input.model']), 'conversation.input.permission', 'conversation.input.plan', 'conversation.hero.agentPreset']
             .map(slot => `${scope} [data-slot="${slot}"]`).join(',') + '{display:none!important}' }),
           !routed && jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `モデル: ${model}` }),
-          jsx('span', { children: `承認: ${approval} · Hermes / 読み取り専用` }),
+          jsx('span', { role: 'status', children: harness === 'pi'
+            ? value?.status === 'starting' || !value ? 'Pi 起動中… 初回は20〜40秒ほどかかります'
+              : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
+                : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
+            : `承認: ${approval} · Hermes / 読み取り専用` }),
+          ...(harness === 'pi' ? (value?.dialogs ?? []).map(dialog => jsx(PiDialog, { sessionId, dialog, key: dialog.id })) : []),
           !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
             jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),
             value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
@@ -191,7 +241,7 @@ window.__ModuleLoader__.load({
       const adapted = new WeakSet()
       const directoryFor = function (sessionId) {
         const directory = originalDirectoryFor.call(this, sessionId)
-        if (!sessionId.startsWith('session-pshermes-model-') || adapted.has(directory)) return directory
+        if ((!sessionId.startsWith('session-pshermes-model-') && !sessionId.startsWith('session-pshermes-pi-')) || adapted.has(directory)) return directory
         adapted.add(directory)
         const nativeCatalog = directory.catalog
         const nativeProjected = directory.projected
@@ -204,13 +254,13 @@ window.__ModuleLoader__.load({
         directory.catalog = {
           reasoningFor: selection => {
             const route = routes.find(route => route.model === selection.model && route.provider === selection.provider)
-            return route?.harness === 'hermes' ? route.reasoning : nativeCatalog.reasoningFor(selection)
+            return route && route.harness !== 'dsh' ? route.reasoning : nativeCatalog.reasoningFor(selection)
           },
           store: { getSnapshot: () => {
             const state = nativeCatalog.store.getSnapshot()
             if (!state.value) return state
             const groups = state.value.groups.map(group => ({ ...group, models: group.models.map(model => {
-              const route = routes.find(route => route.harness === 'hermes' && route.provider === group.id && route.model === model.id)
+              const route = routes.find(route => route.harness !== 'dsh' && route.provider === group.id && route.model === model.id)
               return route ? { ...model, reasoning: route.reasoning } : model
             }) }))
             for (const route of routes) {
@@ -228,14 +278,14 @@ window.__ModuleLoader__.load({
               const result = await response.json()
               if (!Array.isArray(result.models)) throw new Error('モデル対応表を確認できませんでした')
               routes = result.models
-              const owned = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset === OWNER_PRESET
-              if (owned) {
-                const settingsResponse = await fetch(`/api/pshermes/hermes/settings?sessionId=${encodeURIComponent(sessionId)}`, {
+              const harness = runtimeFor(ctx.sessions.list.getSnapshot().byId[sessionId])
+              if (harness) {
+                const settingsResponse = await fetch(`/api/pshermes/${harness}/settings?sessionId=${encodeURIComponent(sessionId)}`, {
                   cache: 'no-store', signal: AbortSignal.timeout(10_000),
                 })
                 if (!settingsResponse.ok) throw new Error('Hermes のモデルを確認できませんでした')
                 const settings = await settingsResponse.json()
-                const route = routes.find(route => route.harness === 'hermes' && route.model === (settings.model ?? settings.selectedModel))
+                const route = routes.find(route => route.harness === harness && route.model === (settings.model ?? settings.selectedModel))
                 if (!route) throw new Error('Hermes のモデルに対応する設定を確認できませんでした')
                 const effort = settings.reasoningEffort ?? settings.selectedReasoningEffort
                 hermesSelection = { model: route.model, provider: route.provider,
@@ -257,7 +307,7 @@ window.__ModuleLoader__.load({
             if (current?.model === selection.model && current.provider === selection.provider) {
               if (route.harness === 'dsh') return nativeSessions.selectModel(selection)
               if (selection.reasoningEffort !== undefined && !route.reasoning?.efforts.some(level => level.id === selection.reasoningEffort)) throw new Error('このモデルでは指定したeffortを使えません')
-              const response = await fetch('/api/pshermes/hermes/reasoning', {
+              const response = await fetch(`/api/pshermes/${route.harness}/reasoning`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ sessionId, reasoningEffort: selection.reasoningEffort }), signal: AbortSignal.timeout(30_000),
               })
@@ -291,9 +341,10 @@ window.__ModuleLoader__.load({
       // Native restoreBlank retries an unknown preset with Standard; never do that to an owned Hermes draft.
       const originalRestoreBlank = ctx.uiWorkspace.restoreBlank
       const restoreBlank = async function (workspaceId, sessionId) {
-        const owned = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset === OWNER_PRESET
+        const harness = runtimeFor(ctx.sessions.list.getSnapshot().byId[sessionId]) ?? (sessionId.startsWith('session-pshermes-pi-') || sessionId.startsWith('session-pshermes-model-pi-') ? 'pi' : 'hermes')
+        const owned = !!runtimeFor(ctx.sessions.list.getSnapshot().byId[sessionId]) || harness === 'pi'
         if (owned || sessionId.startsWith('session-pshermes-model-')) {
-          const response = await fetch(`/api/pshermes/hermes/settings?sessionId=${encodeURIComponent(sessionId)}`, {
+          const response = await fetch(`/api/pshermes/${harness}/settings?sessionId=${encodeURIComponent(sessionId)}`, {
             cache: 'no-store', signal: AbortSignal.timeout(10_000),
           })
           if (response.ok) return sessionId
@@ -332,8 +383,8 @@ window.__ModuleLoader__.load({
           await startPshermes(workspaceId)
           return
         }
-        if (harness !== 'hermes') throw new Error('会話モードを選択してください')
-        const response = await fetch('/api/pshermes/hermes/sessions', {
+        if (!['hermes', 'pi'].includes(harness)) throw new Error('会話モードを選択してください')
+        const response = await fetch(`/api/pshermes/${harness}/sessions`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(workspaceId === undefined ? {} : { workspaceId }),
           signal: AbortSignal.timeout(30_000),

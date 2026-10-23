@@ -84,6 +84,24 @@ backend pshermes started. The index keeps version 1 because the pinned local
 storage backend rejects any version difference even when `compatibleVersions` is
 declared, so additive tables are the supported change here.
 
+The Pi chat preview uses the same registered-handle boundary over a separate
+native `pi --mode rpc` process (ADR-0061), with reserved identity
+`pshermes-pi-owned` and its own `pshermes_pi` index. Pi's native session files
+remain canonical; an opened view retains its own warm child rather than spawning
+an agent loop in the Host. Model-routed Pi views keep the pshermes mode label;
+the explicit Pi menu creates a manual Pi view. Both sending and effort mutation
+verify native identity, idle state and conversation history before accepting a
+changed fingerprint. Pi's post-settlement `om.observations.recorded` custom
+records are excluded from that comparison, with their parent links traversed;
+this is a documented conversation comparison, not full extension-state equality.
+The native factory and prompt method stay untouched. A lifecycle-scoped guard
+on Host session creation prevents native blank restoration from recomposing an
+owned handle before the client guard loads: matching explicit ownership returns
+the existing verified handle, a different explicit preset is refused, and a
+native default creation that proposes an external blank receives a fresh native
+identity. Teardown restores the original creation method. Blank restoration
+with the owner plugin absent still needs separate acceptance evidence.
+
 Hermes backend ownership remains ADR-0135's rule. Existing backends are
 credential-authenticated and identity-verified through Hermes' per-user native
 rendezvous; attaching never grants shutdown/restart ownership. Backends started

@@ -1,0 +1,307 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+import { connectPi } from '../src/pi-rpc.js'
+import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
+import { createProjection } from '../src/projection.js'
+import { installConversations } from '../src/conversations.js'
+import { guardOwnedCreation } from '../src/owned-creation.js'
+
+const tick = () => new Promise(setImmediate)
+function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
+  const id = 'session-pshermes-pi-test'
+  const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
+    modelRoutes: { glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] } } }
+  shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
+  const frames = []
+  const requests = []
+  const listeners = new Set()
+  const mappings = { get: key => shared.mappings.get(key),
+    put: async (key, value) => { if (options.writeBarrier && value.checkpoint) await options.writeBarrier; shared.mappings.set(key, structuredClone(value)) },
+    views: () => [...shared.views], rememberView: async (key, value) => shared.views.set(key, structuredClone(value)) }
+  let callbacks
+  let closed = false
+  let starts = 0
+  let effort = 'off'
+  const state = () => ({ sessionId: mappings.get(id).storedId, model: { id: options.wrongModel ? 'wrong' : 'glm', provider: 'river' },
+    thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
+  const client = {
+    get closed() { return closed },
+    close() { closed = true; callbacks.onExit(new Error('child lost')) },
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+    respond: async response => requests.push(['ui', response]),
+    async request(type, args) {
+      requests.push([type, args])
+      if (type === 'get_state') return state()
+      if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
+      if (type === 'set_thinking_level') { effort = args.level; return }
+      if (type === 'clear_queue') return { steering: [], followUp: [] }
+      if (type === 'abort') {
+        emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'authoritative prefix' }] } })
+        emit({ type: 'agent_settled', aborted: true }); return
+      }
+      if (type === 'prompt') {
+        shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'user', content: args.message })
+        emit({ type: 'message_start', message: { role: 'user', content: args.message } })
+        if (options.promptFailure) throw new Error('lost prompt response')
+        return { disposition: 'started' }
+      }
+      throw new Error(type)
+    },
+  }
+  const emit = event => { for (const listener of listeners) listener(event) }
+  const session = { header: { cwd: '/work' }, append(type, data, extra) {
+    const event = { seq: shared.events.length + 1, type, data, ...extra }; shared.events.push(event); return event
+  } }
+  const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
+    sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
+    mappings, startPi: async args => { starts++; callbacks = args; return client },
+  }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
+  return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
+    ui: request => callbacks.onUI(request),
+    submit: (signal) => runtime.submit({ requestId: 'r1', content: [{ type: 'text', text: 'hello' }], signal }),
+    delta: text => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }),
+    end(text = 'done', stopReason = 'stop') {
+      shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'assistant', content: text })
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } })
+      emit({ type: 'agent_settled', aborted: stopReason === 'aborted' })
+    },
+  }
+}
+async function admitted(h) {
+  for (let i = 0; i < 30; i++) { if (h.requests.some(([type]) => type === 'prompt')) return; await tick() }
+  assert.fail('prompt was not admitted')
+}
+
+test('authoritative-only thinking keeps live stream block indexes stable', () => {
+  const events = []
+  const frames = []
+  const projection = createProjection({ session: { append(type, data) { events.push({ type, data }); return { seq: events.length } } },
+    turn: 1, nativeSessionId: 'pi-id', harness: 'pi', startTurn() {}, emit: frame => frames.push(frame) })
+  projection.accept('message.delta', { text: 'draft' })
+  projection.replaceContent([{ type: 'reasoning', text: 'final thinking' }, { type: 'text', text: 'final answer' }])
+  projection.complete({ response_reused: true })
+  const starts = new Map()
+  for (const frame of frames) {
+    if (frame.chunk?.type === 'block-start') starts.set(frame.chunk.index, frame.chunk.blockType)
+    if (frame.chunk?.type === 'block-end') assert.equal(starts.get(frame.chunk.index), frame.chunk.block.type)
+  }
+  assert.equal(starts.size, 2)
+})
+
+test('Pi history tolerates late observation metadata but detects messages, branch moves and arbitrary custom state', () => {
+  const entry = { id: 'a', type: 'message', parentId: null, message: { role: 'user', content: 'original' } }
+  const original = { entries: [entry], leafId: 'a' }
+  const custom = { id: 'b', parentId: 'a', type: 'custom', customType: 'om.observations.recorded', data: {} }
+  assert.equal(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, custom], leafId: 'b' }))
+  for (const changed of [
+    { entries: [{ ...entry, message: { role: 'user', content: 'changed' } }], leafId: 'a' },
+    { entries: [entry], leafId: null },
+    { entries: [entry, { ...custom, customType: 'other' }], leafId: 'b' },
+    { entries: [entry, { ...custom, type: 'custom_message', content: 'context' }], leafId: 'b' },
+    { entries: [entry, { id: 'c', parentId: 'a', type: 'context_edit', targetId: 'a', replacement: null }], leafId: 'c' },
+  ]) assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint(changed))
+  assert.throws(() => piHistoryFingerprint({ entries: [], leafId: 'missing' }), /Incomplete/)
+})
+
+test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.delta('partial')
+  h.emit({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'draft reasoning' } })
+  h.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [
+    { type: 'thinking', thinking: 'final reasoning' }, { type: 'text', text: 'using read' },
+  ] } })
+  h.emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'README.md' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', isError: true, result: { content: [{ type: 'text', text: 'denied' }] } })
+  h.end('final answer'); await run
+  assert.equal(h.mappings.get(h.id).pending, false)
+  assert.ok(h.shared.events.some(event => event.type === 'assistant/message' && event.data.message.content.some(part => part.text === 'final reasoning')))
+  assert.ok(h.shared.events.some(event => event.type === 'tool/result' && event.data.message.isError))
+  assert.ok(h.shared.events.some(event => event.type === 'turn/end' && event.data.reason.kind === 'completed'))
+  const again = h.submit(); await tick(); await tick(); h.end('second'); await again
+  assert.equal(h.starts(), 1)
+  const savedId = h.mappings.get(h.id).storedId
+  const resumed = host(h.shared); await resumed.runtime.start()
+  assert.equal(resumed.mappings.get(h.id).storedId, savedId)
+  assert.equal(resumed.requests.some(([type]) => type === 'prompt'), false)
+  h.runtime.dispose(); resumed.runtime.dispose()
+})
+
+test('live terminal chunks never follow their durable assistant settlement', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.delta('prefix'); await tick()
+  h.end('answer'); await run
+  const settled = h.shared.events.find(event => event.type === 'assistant/message')
+  assert.ok(h.frames.filter(frame => frame.type === 'chunk').every(frame => frame.emittedAfterSeq < settled.seq),
+    'late live chunks cause native conversation Context non-appended Match failures')
+  h.runtime.dispose()
+})
+
+test('Pi checkpoints are durable before visible deltas and an exit preserves uncertainty without fabricated completion', async () => {
+  let release
+  const barrier = new Promise(resolve => { release = resolve })
+  const h = host(undefined, { writeBarrier: barrier })
+  const run = h.submit(); await admitted(h)
+  h.delta('survives')
+  await tick()
+  assert.equal(h.frames.length, 0)
+  release(); await tick()
+  assert.equal(h.mappings.get(h.id).checkpoint.text, 'survives')
+  assert.ok(h.frames.some(frame => frame.type === 'chunk'))
+  h.client.close(); await assert.rejects(run, /child lost/)
+  assert.equal(h.mappings.get(h.id).pending, true)
+  assert.equal(h.shared.events.some(event => event.type === 'turn/end'), false)
+  assert.equal(h.shared.events.some(event => event.type === 'assistant/message'), false)
+  const settings = await h.runtime.readSettings()
+  assert.equal(settings.recoveryRequired, true)
+  assert.equal(settings.checkpoint.text, 'survives')
+  const restored = host(h.shared)
+  await assert.rejects(restored.submit(), /unknown/)
+  assert.equal(restored.starts(), 0)
+  h.runtime.dispose(); restored.runtime.dispose()
+})
+
+test('Pi Stop clears queues before abort, preserves final prefix and records aborted, not failed', async () => {
+  const h = host()
+  const controller = new AbortController()
+  const run = h.submit(controller.signal); await admitted(h)
+  h.delta('short prefix'); controller.abort(); await run
+  assert.deepEqual(h.requests.filter(([type]) => ['clear_queue', 'abort'].includes(type)).map(([type]) => type), ['clear_queue', 'abort'])
+  assert.equal(h.shared.events.find(event => event.type === 'turn/end').data.reason.kind, 'aborted')
+  assert.equal(h.shared.events.find(event => event.type === 'assistant/message').data.message.content[0].text, 'authoritative prefix')
+  assert.equal(h.mappings.get(h.id).pending, false)
+  h.runtime.dispose()
+})
+
+test('Pi model/history mismatch and an unknown prompt response never fall back or resend', async () => {
+  const wrong = host(undefined, { wrongModel: true })
+  await assert.rejects(wrong.submit(), /selected model/)
+  assert.equal(wrong.requests.some(([type]) => type === 'prompt'), false)
+  wrong.runtime.dispose()
+  const h = host(undefined, { promptFailure: true })
+  await assert.rejects(h.submit(), /lost prompt response/)
+  assert.equal(h.mappings.get(h.id).pending, true)
+  await assert.rejects(h.submit(), /unknown/)
+  assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+  h.runtime.dispose()
+})
+
+test('Pi provider failures settle as errors and do not claim successful completion', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end('', 'error'); await run
+  assert.equal(h.shared.events.find(event => event.type === 'turn/end').data.reason.kind, 'error')
+  assert.equal(h.mappings.get(h.id).pending, false)
+  h.runtime.dispose()
+})
+
+test('Pi effort changes cannot bless divergent history or bypass the recovery gate', async () => {
+  const h = host()
+  await h.runtime.start()
+  const saved = structuredClone(h.mappings.get(h.id))
+  const setters = h.requests.filter(([type]) => type === 'set_thinking_level').length
+  h.shared.native.push({ type: 'message', id: '1', parentId: null, role: 'user', content: 'external input' })
+  await assert.rejects(h.runtime.setReasoning('high'), /history|recovery/)
+  assert.equal(h.requests.filter(([type]) => type === 'set_thinking_level').length, setters)
+  assert.deepEqual(h.mappings.get(h.id), saved)
+  assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'off')
+  assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+  h.shared.native.length = 0
+  await assert.rejects(h.runtime.setReasoning('high'), /recovery/)
+  await assert.rejects(h.submit(), /unknown|recovery/)
+  assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+  h.runtime.dispose()
+})
+
+test('Pi effort changes stay session-scoped, while dialogs require an explicit valid response', async () => {
+  const h = host(); await h.runtime.start()
+  await h.runtime.setReasoning('high')
+  assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+  await assert.rejects(h.runtime.setReasoning('medium'), /Unsupported/)
+  h.ui({ id: 'd1', method: 'select', title: 'Permission', options: ['Allow', 'Block'] })
+  assert.equal((await h.runtime.readSettings()).dialogs.length, 1)
+  assert.equal(h.requests.some(([type]) => type === 'ui'), false)
+  await assert.rejects(h.runtime.respondUI({ id: 'd1', value: 'unlisted', cancelled: false }), /invalid/)
+  await h.runtime.respondUI({ id: 'd1', value: 'Block', cancelled: false })
+  assert.equal((await h.runtime.readSettings()).dialogs.length, 0)
+  await assert.rejects(h.runtime.respondUI({ id: 'd1', cancelled: true }), /available/)
+  assert.equal(h.requests.filter(([type]) => type === 'ui').length, 1)
+  h.runtime.dispose()
+})
+
+test('Pi transport preserves Unicode separators and correlates out-of-order responses; exit rejects pending requests', async () => {
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  const sent = []
+  child.stdin = new Writable({ write(data, _encoding, callback) { sent.push(JSON.parse(data.toString())); callback() } })
+  child.kill = () => child.emit('exit', 1)
+  const events = []
+  const client = connectPi(child, { timeoutMs: 1000 })
+  client.onEvent(event => events.push(event))
+  const a = client.request('get_state'); const b = client.request('get_messages'); await tick()
+  child.stdout.write(JSON.stringify({ type: 'response', id: sent[1].id, success: true, data: 'b' }) + '\r\n')
+  const event = JSON.stringify({ type: 'message_update', text: 'a\u2028b\u2029c' }) + '\n'
+  child.stdout.write(event.slice(0, 12)); child.stdout.write(event.slice(12))
+  child.stdout.write(JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: 'a' }) + '\n')
+  assert.equal(await a, 'a'); assert.equal(await b, 'b')
+  assert.equal(events[0].text, 'a\u2028b\u2029c')
+  const pending = client.request('get_state'); child.emit('exit', 1)
+  await assert.rejects(pending, /exited/)
+})
+
+test('native blank restoration keeps external ownership and native creation never reuses its identity', async () => {
+  const calls = []
+  let cleanup
+  const agent = { session: { header: { cwd: '/work', agentPreset: 'pshermes-pi-owned' } } }
+  const controller = { async create(request) { calls.push(request); return { sessionId: request.sessionId ?? 'native-fresh' } } }
+  const original = controller.create
+  const ctx = { sessionController: controller, agents: { get: id => id === 'owned' ? agent : undefined },
+    workspaceRegistry: { get: id => id === 'work' ? { path: '/work', sessionIds: ['owned'] } : undefined },
+    effect: setup => { cleanup = setup() } }
+  guardOwnedCreation(ctx, id => id === 'owned' ? 'pshermes-pi-owned' : undefined)
+  assert.deepEqual(await controller.create({ sessionId: 'owned', workspaceId: 'work', agentPreset: 'pshermes-pi-owned' }),
+    { sessionId: 'owned', agentPreset: 'pshermes-pi-owned' })
+  assert.equal(calls.length, 0, 'initial native restoreBlank must not compose or fall back')
+  assert.deepEqual(await controller.create({ sessionId: 'owned', workspaceId: 'work' }), { sessionId: 'native-fresh' })
+  assert.deepEqual(calls, [{ workspaceId: 'work' }])
+  for (const request of [
+    { sessionId: 'owned', agentPreset: 'standard' },
+    { sessionId: 'owned', agentPreset: 'pshermes-pi-owned', workspaceId: 'missing' },
+    { sessionId: 'owned', agentPreset: 'pshermes-pi-owned', cwd: '/elsewhere' },
+  ]) await assert.rejects(controller.create(request), /owner|workspace/)
+  cleanup()
+  assert.equal(controller.create, original)
+})
+
+test('Pi owner endpoints preserve preset identity and reject forged dialog responses', async () => {
+  const routes = new Map(); const views = new Map(); const published = []; const mounted = []; const replies = []
+  const ctx = {
+    effect: setup => setup(), connection: { fetch: { register: route => { routes.set(route.path, route); return () => {} } } },
+    workspaceRegistry: { get: id => id === 'work' ? { path: '/work' } : undefined },
+    sessionPersistence: { stat: async () => true },
+    pshermesSessions: { publish: async (_ctx, view) => { published.push(view); return { dispose() {} } } },
+    logger: () => ({ error() {} }),
+  }
+  const service = await installConversations(ctx, { modelRoutes: { glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] } } }, {
+    harness: 'pi', mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
+    mount: async config => mounted.push(config), respondUI: async (id, input) => { replies.push([id, input]); return true },
+  })
+  const post = (path, body) => routes.get('/api/pshermes/pi/' + path).fetch(new Request('http://localhost/api/pshermes/pi/' + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  const response = await post('sessions', { workspaceId: 'work' }); assert.equal(response.status, 201)
+  const { sessionId } = await response.json(); assert.match(sessionId, /^session-pshermes-pi-/)
+  assert.equal(published[0].agentPreset, 'pshermes-pi-owned')
+  assert.deepEqual(mounted[0].modelRoute, { model: 'glm', provider: 'river', reasoningEffort: 'off' })
+  assert.equal((await post('ui-response', { sessionId: 'native', id: 'd', cancelled: true })).status, 400)
+  assert.equal((await post('ui-response', { sessionId, id: 'd', cancelled: true, cwd: '/secret' })).status, 400)
+  assert.equal(replies.length, 0)
+  assert.equal((await post('ui-response', { sessionId, id: 'd', cancelled: true })).status, 200)
+  assert.equal(routes.has('/api/pshermes/hermes/wordmark.svg'), false)
+  const routed = await service.create('work', { model: 'glm', provider: 'river', reasoningEffort: 'high' })
+  assert.match(routed.sessionId, /^session-pshermes-model-pi-/, 'model-driven Pi retains the pshermes mode label')
+  assert.equal(published.at(-1).agentPreset, 'pshermes-pi-owned')
+})

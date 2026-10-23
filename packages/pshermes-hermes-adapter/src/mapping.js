@@ -11,16 +11,16 @@ export function historyFingerprint(history) {
   return createHash('sha256').update(JSON.stringify(history.messages)).digest('hex')
 }
 
-export async function openMappings(ctx) {
+export async function openMappings(ctx, harness = 'hermes') {
   const { defineDomain, domainTable } = await hostModule('@deepseek-ai/dsh-storage-domain')
   const { z } = await hostModule('zod')
-  const spec = defineDomain({ name: 'pshermes_hermes', version: 1, tables: {
+  const spec = defineDomain({ name: `pshermes_${harness}`, version: 1, tables: {
     sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(),
       checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
     })),
     views: domainTable(z.object({ cwd: z.string().min(1),
       modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),
-        reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
+        reasoningEffort: z.enum(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
       }).optional(),
     })),
   } })
@@ -29,7 +29,7 @@ export async function openMappings(ctx) {
   const views = domain.table('views')
   return {
     get: id => table.get(id), put: (id, value) => table.put(id, spec.tables.sessions.valueSchema.parse(value)),
-    views: () => [...views.entries()], rememberView: (id, value) => views.put(id, value),
+    views: () => [...views.entries()], rememberView: (id, value) => views.put(id, spec.tables.views.valueSchema.parse(value)),
     close: () => domain.close(),
   }
 }

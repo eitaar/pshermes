@@ -1,20 +1,21 @@
 import { randomUUID } from 'node:crypto'
 
 /** Model IDs, not a client-selected harness, are the routing authority. */
-export function installModelRouting(ctx, config, { createHermes }) {
+export function installModelRouting(ctx, config, { createHermes, createPi }) {
   const table = config.modelRoutes === undefined ? {} : config.modelRoutes
   const word = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 256
   if (!table || typeof table !== 'object' || Array.isArray(table)) throw new Error('modelRoutes must be a model-to-harness table')
   const models = Object.entries(table).map(([model, route]) => {
-    if (!word(model) || !route || !['dsh', 'hermes'].includes(route.harness) || !word(route.provider)
+    if (!word(model) || !route || !['dsh', 'hermes', 'pi'].includes(route.harness) || !word(route.provider)
+      || (route.harness === 'pi' && !route.reasoningEfforts?.length)
       || Object.keys(route).some(key => !['harness', 'provider', 'reasoningEfforts'].includes(key))
-      || (route.reasoningEfforts !== undefined && (route.harness !== 'hermes' || !Array.isArray(route.reasoningEfforts)
+      || (route.reasoningEfforts !== undefined && (!['hermes', 'pi'].includes(route.harness) || !Array.isArray(route.reasoningEfforts)
         || !route.reasoningEfforts.length || new Set(route.reasoningEfforts).size !== route.reasoningEfforts.length
-        || route.reasoningEfforts.some(level => !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(level))))) {
-      throw new Error('modelRoutes entries require an exact model ID, harness (dsh/hermes) and provider')
+        || route.reasoningEfforts.some(level => !(route.harness === 'pi' ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).includes(level))))) {
+      throw new Error('modelRoutes entries require an exact model ID, harness (dsh/hermes/pi) and provider')
     }
     return { model, harness: route.harness, provider: route.provider,
-      ...(route.reasoningEfforts ? { reasoning: { efforts: route.reasoningEfforts.map(id => ({ id, name: id === 'none' ? 'Off' : id[0].toUpperCase() + id.slice(1) })) } } : {}),
+      ...(route.reasoningEfforts ? { reasoning: { efforts: route.reasoningEfforts.map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) } } : {}),
     }
   })
   const byModel = new Map(models.map(route => [route.model, route]))
@@ -41,13 +42,13 @@ export function installModelRouting(ctx, config, { createHermes }) {
         return Response.json({ error: 'Choose a configured model and an available workspace' }, { status: 400, headers })
       }
       const { model, harness, provider } = byModel.get(input.model)
-      if (harness === 'hermes' && input.reasoningEffort !== undefined && !table[model].reasoningEfforts?.includes(input.reasoningEffort)) {
+      if (harness !== 'dsh' && input.reasoningEffort !== undefined && !table[model].reasoningEfforts?.includes(input.reasoningEffort)) {
         return Response.json({ error: 'Choose a configured reasoning effort for this Hermes model' }, { status: 400, headers })
       }
       try {
         let result
-        if (harness === 'hermes') {
-          result = await createHermes(input.workspaceId, { model, provider,
+        if (harness !== 'dsh') {
+          result = await (harness === 'pi' ? createPi : createHermes)(input.workspaceId, { model, provider,
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
           })
         } else {

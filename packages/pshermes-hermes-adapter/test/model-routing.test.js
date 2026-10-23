@@ -25,6 +25,7 @@ function host(modelRoutes = {
   }
   installModelRouting(ctx, { modelRoutes, cwd: '/default' }, {
     async createHermes(workspaceId, modelRoute) { calls.push(['hermes', workspaceId, modelRoute]); return { sessionId: 'session-pshermes-model-hermes' } },
+    async createPi(workspaceId, modelRoute) { calls.push(['pi', workspaceId, modelRoute]); return { sessionId: 'session-pshermes-pi-new' } },
   })
   return { calls, routes,
     post: (input, contentType = 'application/json') => routes.get('/api/pshermes/sessions').fetch(
@@ -84,6 +85,14 @@ test('reasoning selection reaches each runtime and unsupported Hermes levels are
   for (const input of [{ model: 'solar-test', reasoningEffort: 'max' }, { model: 'deepseek-test', reasoningEffort: '' },
     { model: 'deepseek-test', reasoningEffort: 7 }]) assert.equal((await h.post(input)).status, 400)
   assert.equal(h.calls.length, before)
+})
+
+test('configured Pi routes create Pi-owned conversations and enforce their own thinking vocabulary', async () => {
+  const h = host({ glm: { harness: 'pi', provider: 'custom-river-ai', reasoningEfforts: ['off', 'high'] } })
+  assert.equal((await h.post({ model: 'glm', reasoningEffort: 'off', workspaceId: 'work' })).status, 201)
+  assert.deepEqual(h.calls, [['pi', 'work', { model: 'glm', provider: 'custom-river-ai', reasoningEffort: 'off' }]])
+  assert.equal((await h.post({ model: 'glm', reasoningEffort: 'medium' })).status, 400)
+  assert.throws(() => host({ glm: { harness: 'pi', provider: 'p', reasoningEfforts: ['none'] } }), /modelRoutes/)
 })
 
 test('a failed model selection does not send, retry, open a fallback runtime or expose backend errors', async () => {

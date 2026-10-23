@@ -19,7 +19,7 @@ test('the harness menu is visible and hit-testable outside the sidebar in both l
   const trigger = 'button[aria-label^="現在のモード:"]'
   const visibleItems = `(() => {
     const menu = document.querySelector('[role="menu"]');
-    return !!menu && [...menu.querySelectorAll('[role="menuitem"]')].length === 3 &&
+    return !!menu && [...menu.querySelectorAll('[role="menuitem"]')].length === 4 &&
       [...menu.querySelectorAll('[role="menuitem"]')].every(item => {
         const r = item.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
@@ -61,18 +61,33 @@ test('pshermes uses the real dsh model selector for both runtimes, with native s
 }, () => {
   const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
   const views = browser('eval', `(async () => {
-    const keys = [...document.querySelectorAll('[data-row-key^="session:session-pshermes-model-"]')].map(n => n.dataset.rowKey);
     const views = [];
-    for (const key of keys) {
-      const response = await fetch('/api/pshermes/hermes/settings?sessionId=' + encodeURIComponent(key.slice(8)));
-      if (response.ok || response.status === 404) views.push({key, hermes: response.ok});
+    const seen = new Set();
+    for (let page = 0; page < 10; page++) {
+      const keys = [...document.querySelectorAll('[data-row-key^="session:session-pshermes-model-"]')].map(n => n.dataset.rowKey);
+      for (const key of keys) {
+        if (seen.has(key) || key.startsWith('session:session-pshermes-model-pi-')) continue;
+        seen.add(key);
+        const response = await fetch('/api/pshermes/hermes/settings?sessionId=' + encodeURIComponent(key.slice(8)));
+        if (response.ok) {
+          const settings = await response.json();
+          if (!settings.recoveryRequired && (settings.model || settings.selectedModel)) views.push({key, hermes: true, model: settings.model || settings.selectedModel});
+        } else if (response.status === 404) views.push({key, hermes: false});
+      }
+      if (views.some(v => v.hermes) && views.some(v => !v.hermes)) break;
+      const more = [...document.querySelectorAll('button')].filter(n => n.textContent.trim().startsWith('Show ') && n.textContent.includes('more sessions'));
+      if (!more.length) break;
+      more.forEach(button => button.click());
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }
     return views;
   })()`)
   assert.ok(views.some(v => v.hermes) && views.some(v => !v.hermes), 'expand the workspace with verified model-routed Hermes and dsh conversations')
   try {
     for (const hermes of [true, false]) {
-      const key = views.findLast(v => v.hermes === hermes).key
+      const view = views.findLast(v => v.hermes === hermes)
+      const key = view.key
+      browser('eval', `document.querySelector('[data-row-key=${JSON.stringify(key)}]').scrollIntoView({ block: 'center', behavior: 'instant' })`)
       browser('click', `[data-row-key=${JSON.stringify(key)}]`)
       browser('wait', `[data-conversation-session=${JSON.stringify(key.slice(8))}]`)
       browser('wait', 'button[aria-label^="現在のモード: pshermes"]')
@@ -83,6 +98,10 @@ test('pshermes uses the real dsh model selector for both runtimes, with native s
       })`)
       assert.equal(state.modelVisible, true)
       assert.equal(state.permissionVisible, !hermes)
+      browser('wait', '--fn', `(() => {
+        const label = document.querySelector('[data-slot="conversation.input.model"] button')?.getAttribute('aria-label');
+        return !!label && label.startsWith('Select model, current ') && ${hermes ? `label.includes(${JSON.stringify(view.model)})` : 'true'};
+      })()`)
       browser('click', '[data-slot="conversation.input.model"] button')
       browser('wait', '[role="menuitem"]')
       assert.ok(browser('eval', `Array.from(document.querySelectorAll('[role="menuitem"]'), n => n.textContent).some(text => text.startsWith('Effort'))`), `${hermes ? 'Hermes' : 'dsh'} must retain the stock Effort row`)
@@ -108,7 +127,10 @@ test('pshermes uses the real dsh model selector for both runtimes, with native s
   } finally {
     browser('press', 'Escape')
     if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
-    if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) browser('click', `[data-row-key=${JSON.stringify(original)}]`)
+    if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) {
+      browser('eval', `document.querySelector('[data-row-key=${JSON.stringify(original)}]').scrollIntoView({ block: 'center', behavior: 'instant' })`)
+      browser('click', `[data-row-key=${JSON.stringify(original)}]`)
+    }
   }
 })
 

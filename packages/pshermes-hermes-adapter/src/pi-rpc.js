@@ -1,0 +1,97 @@
+import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+
+/** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
+export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot }) {
+  const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
+  const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
+  if (version !== '1.4.0') throw new Error('Pi adapter requires the verified Pi 1.4.0 RPC protocol')
+  const cli = cliPath ?? join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
+  const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
+    '--provider', modelRoute.provider, '--model', modelRoute.model]
+  const child = spawn(process.execPath, args, { cwd, windowsHide: true,
+    env: { ...process.env, PI_MANAGED_INSTALL_ROOT: root }, stdio: ['pipe', 'pipe', 'pipe'] })
+  return connectPi(child, { onUI, onExit })
+}
+
+export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs = 90_000 } = {}) {
+  const pending = new Map()
+  const listeners = new Set()
+  let buffer = ''
+  let closed = false
+  let writes = Promise.resolve()
+  const fail = error => {
+    if (closed) return
+    closed = true
+    for (const request of pending.values()) { clearTimeout(request.timer); request.reject(error) }
+    pending.clear()
+    onExit(error)
+  }
+  const send = record => {
+    const line = JSON.stringify(record) + '\n'
+    const written = writes.then(() => new Promise((resolve, reject) => {
+      if (closed) { reject(new Error('Pi RPC is closed')); return }
+      child.stdin.write(line, error => error ? reject(error) : resolve())
+    }))
+    writes = written.catch(fail)
+    return written
+  }
+  child.stdin.on('error', fail)
+  child.on('error', fail)
+  child.on('exit', () => fail(new Error('Pi process exited; outcome may be unknown, no resend')))
+  // Drain without logging: extension/provider diagnostics can contain secrets.
+  child.stderr.resume()
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', data => {
+    buffer += data
+    try {
+      if (buffer.length > 16_000_000) throw new Error('Pi RPC record exceeds display limit')
+      let newline
+      while ((newline = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '')
+        buffer = buffer.slice(newline + 1)
+        if (!line) continue
+        const record = JSON.parse(line)
+        if (record.type === 'response') {
+          const request = pending.get(record.id)
+          if (!request) continue
+          pending.delete(record.id)
+          clearTimeout(request.timer)
+          if (record.success) request.resolve(record.data)
+          else request.reject(new Error(record.error ?? 'Pi command failed'))
+        } else if (record.type === 'extension_ui_request') {
+          if (['select', 'confirm', 'input', 'editor'].includes(record.method)) onUI(record)
+        } else for (const listener of [...listeners]) listener(record)
+      }
+    } catch (error) { fail(error); child.kill() }
+  })
+  return {
+    get closed() { return closed },
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+    respond: response => send({ ...response, type: 'extension_ui_response' }),
+    request(type, args = {}) {
+      if (closed) return Promise.reject(new Error('Pi RPC is closed'))
+      const id = randomUUID()
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id)
+          reject(new Error(`Pi ${type} timed out; no automatic retry`))
+        }, timeoutMs)
+        pending.set(id, { resolve, reject, timer })
+        void send({ ...args, id, type }).catch(error => {
+          clearTimeout(timer); pending.delete(id); reject(error)
+        })
+      })
+    },
+    close() {
+      fail(new Error('Pi adapter closed'))
+      child.stdin.end()
+      const timer = setTimeout(() => child.kill(), 2000)
+      timer.unref?.()
+      child.once('exit', () => clearTimeout(timer))
+    },
+  }
+}

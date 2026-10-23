@@ -6,6 +6,8 @@ import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { installModelRouting } from './model-routing.js'
+import { createPiRuntime } from './pi-runtime.js'
+import { guardOwnedCreation } from './owned-creation.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -31,7 +33,30 @@ export async function apply(ctx, config = {}) {
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
   })
-  installModelRouting(ctx, config, { createHermes: conversations.create })
+  const piMappings = await openMappings(ctx, 'pi')
+  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
+  const piHandles = new Map()
+  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
+    mount: async options => {
+      const handle = await mountAgent(ctx, options, { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi' })
+      piHandles.set(options.sessionId, handle)
+      return handle
+    },
+    readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
+    setReasoning: (id, effort) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort) : undefined,
+    respondUI: async (id, input) => {
+      const handle = ctx.sessions.get(id) && piHandles.get(id)
+      if (!handle) return false
+      await handle.respondUI(input)
+      return true
+    },
+  })
+  guardOwnedCreation(ctx, id => {
+    if (piHandles.has(id)) return 'pshermes-pi-owned'
+    if (handles.has(id)) return 'pshermes-hermes-owned'
+    return undefined
+  })
+  installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */

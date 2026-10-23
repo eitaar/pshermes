@@ -1,0 +1,285 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { startPi } from './pi-rpc.js'
+import { createProjection } from './projection.js'
+
+export function piHistoryFingerprint(history) {
+  if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
+  // Observation-memory records arrive after agent_settled; they are not conversation messages.
+  const metadata = new Map(history.entries.filter(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded')
+    .map(entry => [entry.id, entry.parentId]))
+  const parent = id => {
+    const seen = new Set()
+    while (metadata.has(id)) {
+      if (seen.has(id)) throw new Error('Incomplete Pi history: cyclic metadata')
+      seen.add(id)
+      id = metadata.get(id)
+    }
+    return id
+  }
+  const entries = history.entries.filter(entry => !metadata.has(entry.id)).map(entry => ({ ...entry, parentId: parent(entry.parentId) }))
+  const leafId = parent(history.leafId)
+  if (leafId !== null && !entries.some(entry => entry.id === leafId)) throw new Error('Incomplete Pi history: missing leaf')
+  return createHash('sha256').update(JSON.stringify({ entries, leafId })).digest('hex')
+}
+const content = message => (Array.isArray(message.content) ? message.content : [])
+  .filter(part => part.type === 'text' || part.type === 'thinking')
+  .map(part => ({ type: part.type === 'thinking' ? 'reasoning' : 'text', text: part.text ?? part.thinking ?? '' }))
+
+/** A warm child per Pi conversation. Unknown outcomes are never replayed. */
+export function createPiRuntime(ctx, config, deps, emit) {
+  const id = config.sessionId
+  const session = ctx.sessions.get(id)
+  const mappings = deps.mappings
+  const dialogs = new Map()
+  let client
+  let opening
+  let status = 'not-started'
+  let running = false
+  let disposed = false
+  let state
+  let rejectActive
+  let recoveryRequired = false
+  let revision = 0
+  const route = () => config.modelRoute
+  const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
+  const history = async () => {
+    const entries = await client.request('get_entries')
+    if (!Array.isArray(entries?.entries) || !('leafId' in entries)) throw new Error('Incomplete Pi history')
+    return piHistoryFingerprint(entries)
+  }
+  const verifyState = value => {
+    if (value.sessionId !== mappings.get(id).storedId || value.isStreaming || value.isCompacting || value.pendingMessageCount
+      || value.model?.id !== route().model || value.model?.provider !== route().provider) {
+      throw new Error('Pi identity, selected model or idle state was not preserved; no prompt sent')
+    }
+  }
+  const start = () => {
+    if (disposed) return Promise.reject(new Error('Pi adapter disposed'))
+    if (opening) return opening
+    status = 'starting'
+    opening = (async () => {
+      if (!route()) throw new Error('Choose a configured Pi model')
+      let saved = mappings.get(id)
+      if (saved?.pending) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
+      if (!saved) {
+        const view = await ctx.sessionQuery.readSession(id)
+        if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
+        saved = { storedId: randomUUID(), fingerprint: '', pending: false }
+        await mappings.put(id, saved)
+      }
+      client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
+        modelRoute: route(), ...config.pi,
+        onUI: request => {
+          dialogs.set(request.id, request)
+          if (request.timeout) {
+            const timer = setTimeout(() => dialogs.delete(request.id), request.timeout)
+            timer.unref?.()
+          }
+        },
+        onExit: error => { status = 'unavailable'; rejectActive?.(error) },
+      })
+      if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
+      state = await client.request('get_state')
+      verifyState(state)
+      if (saved.fingerprint && await history() !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
+      const effort = route().reasoningEffort ?? allowed()[0]
+      if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
+      await client.request('set_thinking_level', { level: effort })
+      state = await client.request('get_state')
+      if (state.thinkingLevel !== effort) throw new Error('Pi did not preserve the thinking level')
+      await mappings.put(id, { ...saved, fingerprint: await history() })
+      status = 'ready'
+      return client
+    })().catch(error => { status = 'unavailable'; client?.close(); throw error })
+    return opening
+  }
+  const respondUI = async input => {
+    const request = dialogs.get(input.id)
+    if (!request || typeof input.cancelled !== 'boolean'
+      || (!input.cancelled && (request.method === 'confirm' ? typeof input.confirmed !== 'boolean'
+        : typeof input.value !== 'string' || input.value.length > 100_000
+          || (request.method === 'select' && !request.options?.includes(input.value))))) throw new Error('Pi dialog is no longer available or response is invalid')
+    await client.respond({ id: request.id, ...(input.cancelled ? { cancelled: true }
+      : request.method === 'confirm' ? { confirmed: input.confirmed } : { value: input.value }) })
+    dialogs.delete(request.id)
+  }
+  return {
+    start, respondUI,
+    async readSettings() {
+      const saved = mappings.get(id)
+      if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, checkpoint: saved?.checkpoint }
+      if (!opening && !disposed) void start().catch(() => {})
+      return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
+        selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
+        observedAt: Date.now(), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+          ({ id, method, title, message, options, prefill, placeholder })) }
+    },
+    async setReasoning(effort) {
+      if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
+      effort ??= allowed()[0]
+      if (!allowed().includes(effort)) throw new Error('Unsupported Pi thinking level')
+      running = true
+      try {
+        await start()
+        state = await client.request('get_state')
+        verifyState(state)
+        if (await history() !== mappings.get(id).fingerprint) {
+          recoveryRequired = true
+          throw new Error('Pi history changed; reconciliation required before changing effort')
+        }
+        await client.request('set_thinking_level', { level: effort })
+        state = await client.request('get_state')
+        if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')
+        const modelRoute = { ...route(), reasoningEffort: effort }
+        const view = mappings.views().find(([key]) => key === id)?.[1]
+        await mappings.rememberView(id, { ...view, modelRoute })
+        config.modelRoute = modelRoute
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history() })
+        return { reasoningEffort: effort }
+      } finally { running = false }
+    },
+    async submit(request) {
+      if (running || disposed) throw new Error('Pi is busy or disposed')
+      if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
+      const text = request.content.map(part => part.text).join('')
+      if (!text.trim()) throw new Error('Pi needs nonempty text')
+      running = true
+      let stopEvents
+      let timer
+      let queue = Promise.resolve()
+      let projection
+      let attemptId
+      let index = 0
+      let stopRequested = false
+      let terminal = false
+      const abort = () => {
+        stopRequested = true
+        if (client && status === 'ready') void client.request('clear_queue').then(() => client.request('abort')).catch(error => rejectActive?.(error))
+      }
+      request.signal?.addEventListener('abort', abort, { once: true })
+      try {
+        await start()
+        if (disposed || request.signal?.aborted || stopRequested) return
+        state = await client.request('get_state')
+        verifyState(state)
+        if (await history() !== mappings.get(id).fingerprint) { recoveryRequired = true; throw new Error('Pi history changed; no prompt sent') }
+        const { events } = await ctx.sessionQuery.readSession(id)
+        const turn = events.reduce((last, event) => event.type === 'turn/start' ? Math.max(last, event.data.turn) : last, 0) + 1
+        let started = false
+        const startTurn = () => {
+          if (started) return
+          started = true
+          session.append('turn/start', { turn })
+          session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
+            content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+        }
+        const frames = []
+        projection = createProjection({ session, turn, startTurn, nativeSessionId: state.sessionId, harness: 'pi', emit: frame => frames.push(frame) })
+        const publish = async action => {
+          action()
+          const saved = mappings.get(id)
+          const checkpoint = projection.snapshot()
+          if (checkpoint) await mappings.put(id, { ...saved, checkpoint })
+          else if (frames.some(frame => frame.type === 'end')) {
+            await ctx.sessions.flush(session)
+            if (saved.checkpoint) {
+              const { checkpoint: _checkpoint, ...rest } = saved
+              await mappings.put(id, rest)
+            }
+          }
+          const committed = new Set(frames.filter(frame => frame.type === 'end' && frame.outcome.kind === 'committed').map(frame => frame.attemptId))
+          for (const frame of frames.splice(0)) {
+            // The durable message already contains these chunks; sending them late rewinds dsh's event cursor.
+            if (frame.type !== 'end' && committed.has(frame.attemptId)) continue
+            if (frame.type === 'start') { attemptId = frame.attemptId; index = 0 }
+            if (frame.index !== undefined) index = frame.index
+            emit({ ...frame, revision: ++revision })
+            if (frame.type === 'end') attemptId = undefined
+          }
+        }
+        let failure
+        let aborted = false
+        await new Promise((resolve, reject) => {
+          rejectActive = reject
+          timer = setTimeout(() => reject(new Error('Pi turn timed out; outcome unknown, no resend')), 600_000)
+          stopEvents = client.onEvent(record => {
+            queue = queue.then(async () => {
+              if (terminal) return
+              if (record.type === 'message_start' && record.message.role === 'user') startTurn()
+              else if (record.type === 'message_update') {
+                const update = record.assistantMessageEvent
+                if (update.type === 'text_delta' || update.type === 'thinking_delta') await publish(() => projection.accept(
+                  update.type === 'text_delta' ? 'message.delta' : 'reasoning.delta', { text: update.delta }))
+              } else if (record.type === 'message_end' && record.message.role === 'assistant') {
+                const message = record.message
+                failure = message.stopReason === 'error' ? new Error(message.errorMessage ?? 'Pi provider error') : undefined
+                aborted = message.stopReason === 'aborted'
+                await publish(() => {
+                  projection.replaceContent(content(message))
+                  if (aborted) projection.abort()
+                  else if (failure) projection.fail(failure)
+                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join('') })
+                })
+              } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
+                tool_id: record.toolCallId, name: record.toolName, args: record.args }))
+              else if (record.type === 'tool_execution_end') await publish(() => projection.accept('tool.complete', {
+                tool_id: record.toolCallId, name: record.toolName,
+                result: { is_error: record.isError }, result_text: record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '',
+              }))
+              else if (record.type === 'agent_settled') {
+                aborted ||= record.aborted
+                await publish(() => {
+                  if (aborted) projection.abort()
+                  else if (failure) projection.fail(failure)
+                  else projection.complete({ response_reused: true })
+                })
+                if (started) {
+                  projection.closeStep()
+                  session.append('turn/end', { turn, reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
+                    : failure ? { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } } : { kind: 'completed' } })
+                  await ctx.sessions.flush(session)
+                }
+                state = await client.request('get_state')
+                verifyState(state)
+                await mappings.put(id, { storedId: state.sessionId, fingerprint: await history(), pending: false })
+                terminal = true
+                resolve()
+              }
+            }).catch(reject)
+          })
+          void (async () => {
+            await mappings.put(id, { ...mappings.get(id), pending: true })
+            if (disposed || terminal) return
+            if (request.signal?.aborted || stopRequested) {
+              await mappings.put(id, { ...mappings.get(id), pending: false }); resolve(); return
+            }
+            const reply = await client.request('prompt', { message: text })
+            if (reply?.disposition === 'handled') {
+              await queue
+              // Extension commands may start independent work: require idle before clearing uncertainty.
+              state = await client.request('get_state')
+              verifyState(state)
+              await mappings.put(id, { storedId: state.sessionId, fingerprint: await history(), pending: false })
+              terminal = true
+              resolve()
+            } else if (reply?.disposition !== 'started') reject(new Error('Pi did not start this input; reconciliation required'))
+          })().catch(reject)
+        })
+      } catch (error) {
+        terminal = true
+        await queue.catch(() => {})
+        if (attemptId) emit({ type: 'end', attemptId, index, revision: ++revision, outcome: { kind: 'abandoned' } })
+        // An exit/timeout is not native completion. Keep pending and its display checkpoint.
+        if (mappings.get(id)?.pending) { status = 'unavailable'; client?.close() }
+        throw error
+      } finally {
+        clearTimeout(timer)
+        stopEvents?.()
+        rejectActive = undefined
+        request.signal?.removeEventListener('abort', abort)
+        running = false
+      }
+    },
+    dispose() { disposed = true; status = 'unavailable'; rejectActive?.(new Error('Pi adapter disposed')); client?.close(); dialogs.clear() },
+  }
+}
