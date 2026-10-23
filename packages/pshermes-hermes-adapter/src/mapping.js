@@ -16,7 +16,11 @@ export async function openMappings(ctx) {
   const { z } = await hostModule('zod')
   const spec = defineDomain({ name: 'pshermes_hermes', version: 1, tables: {
     sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean() })),
-    views: domainTable(z.object({ cwd: z.string().min(1) })),
+    views: domainTable(z.object({ cwd: z.string().min(1),
+      modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),
+        reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
+      }).optional(),
+    })),
   } })
   const domain = await ctx.storageDomain.open(spec)
   const table = domain.table('sessions')

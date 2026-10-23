@@ -5,11 +5,12 @@ import { openMappings } from './mapping.js'
 import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
+import { installModelRouting } from './model-routing.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
 export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
-  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection']
+  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController']
 
 /** Mount beside the native dsh factory; never intercept SessionController.prompt. */
 export async function apply(ctx, config = {}) {
@@ -26,9 +27,11 @@ export async function apply(ctx, config = {}) {
     return handle
   }
   await mount(config)
-  await installConversations(ctx, config, { mappings, mount,
+  const conversations = await installConversations(ctx, config, { mappings, mount,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
+    setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
   })
+  installModelRouting(ctx, config, { createHermes: conversations.create })
 }
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */

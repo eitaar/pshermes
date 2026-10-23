@@ -60,5 +60,5 @@ export async function mountAgent(ctx, config, deps) {
   }, 'pshermes-hermes-agent.lifecycle')
   // Backend readiness is independent of lazy native conversation reconnection.
   void runtime.start().catch(error => dispatch.emit('agent/error', { error }))
-  return { agent, dispose, readSettings: runtime.readSettings }
+  return { agent, dispose, readSettings: runtime.readSettings, setReasoning: runtime.setReasoning }
 }

@@ -1,0 +1,74 @@
+import { randomUUID } from 'node:crypto'
+
+/** Model IDs, not a client-selected harness, are the routing authority. */
+export function installModelRouting(ctx, config, { createHermes }) {
+  const table = config.modelRoutes === undefined ? {} : config.modelRoutes
+  const word = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 256
+  if (!table || typeof table !== 'object' || Array.isArray(table)) throw new Error('modelRoutes must be a model-to-harness table')
+  const models = Object.entries(table).map(([model, route]) => {
+    if (!word(model) || !route || !['dsh', 'hermes'].includes(route.harness) || !word(route.provider)
+      || Object.keys(route).some(key => !['harness', 'provider', 'reasoningEfforts'].includes(key))
+      || (route.reasoningEfforts !== undefined && (route.harness !== 'hermes' || !Array.isArray(route.reasoningEfforts)
+        || !route.reasoningEfforts.length || new Set(route.reasoningEfforts).size !== route.reasoningEfforts.length
+        || route.reasoningEfforts.some(level => !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(level))))) {
+      throw new Error('modelRoutes entries require an exact model ID, harness (dsh/hermes) and provider')
+    }
+    return { model, harness: route.harness, provider: route.provider,
+      ...(route.reasoningEfforts ? { reasoning: { efforts: route.reasoningEfforts.map(id => ({ id, name: id === 'none' ? 'Off' : id[0].toUpperCase() + id.slice(1) })) } } : {}),
+    }
+  })
+  const byModel = new Map(models.map(route => [route.model, route]))
+  const headers = { 'cache-control': 'no-store' }
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/pshermes/models', methods: ['GET'], requestBody: 'buffered',
+    fetch: () => Response.json({ models }, { headers }),
+  }), 'pshermes.models-route')
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/pshermes/sessions', methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+        return Response.json({ error: 'Expected application/json' }, { status: 415, headers })
+      }
+      let input
+      try { input = await request.json() } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
+      }
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => !['model', 'workspaceId', 'reasoningEffort'].includes(key))
+        || !byModel.has(input.model)
+        || (input.reasoningEffort !== undefined && !word(input.reasoningEffort))
+        || (input.workspaceId !== undefined && (!word(input.workspaceId) || !ctx.workspaceRegistry.get(input.workspaceId)))) {
+        return Response.json({ error: 'Choose a configured model and an available workspace' }, { status: 400, headers })
+      }
+      const { model, harness, provider } = byModel.get(input.model)
+      if (harness === 'hermes' && input.reasoningEffort !== undefined && !table[model].reasoningEfforts?.includes(input.reasoningEffort)) {
+        return Response.json({ error: 'Choose a configured reasoning effort for this Hermes model' }, { status: 400, headers })
+      }
+      try {
+        let result
+        if (harness === 'hermes') {
+          result = await createHermes(input.workspaceId, { model, provider,
+            ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
+          })
+        } else {
+          const sessionId = `session-pshermes-model-${randomUUID()}`
+          result = await ctx.sessionController.create({ sessionId,
+            ...(input.workspaceId === undefined ? { cwd: config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd() } : { workspaceId: input.workspaceId }),
+          })
+          if (result.sessionId !== sessionId) throw new Error('Native session identity was not preserved')
+          const { selected } = await ctx.sessionController.selectModel({ sessionId, model, provider,
+            ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
+          })
+          if (selected.model !== model || selected.provider !== provider
+            || (input.reasoningEffort !== undefined && selected.reasoningEffort !== input.reasoningEffort)) {
+            throw new Error('Native model selection was not preserved')
+          }
+          await ctx.sessions.flush(ctx.sessions.get(sessionId))
+        }
+        return Response.json(result, { status: 201, headers })
+      } catch {
+        return Response.json({ error: 'Could not prepare the selected model; no prompt was sent and no fallback was used' }, { status: 503, headers })
+      }
+    },
+  }), 'pshermes.model-session-route')
+}

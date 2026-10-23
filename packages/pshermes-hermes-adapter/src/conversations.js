@@ -6,11 +6,11 @@ export const CREATE_PATH = '/api/pshermes/hermes/sessions'
 export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
-export async function installConversations(ctx, config, { mappings, mount, readSettings }) {
-  const attach = async (sessionId, cwd) => {
+export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning }) {
+  const attach = async (sessionId, cwd, modelRoute) => {
     const publication = await ctx.pshermesSessions.publish(ctx, { sessionId, cwd, agentPreset: OWNER_PRESET })
     try {
-      await mount({ ...config, sessionId })
+      await mount({ ...config, sessionId, modelRoute })
     } catch (error) {
       try { await publication.dispose?.() }
       catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Hermes view and cleanup failed') }
@@ -19,15 +19,15 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   }
   for (const [sessionId, view] of mappings.views()) {
     if (sessionId === config.sessionId || !await ctx.sessionPersistence.stat(sessionId)) continue
-    await attach(sessionId, view.cwd)
+    await attach(sessionId, view.cwd, view.modelRoute)
   }
-  const create = async workspaceId => {
+  const create = async (workspaceId, modelRoute) => {
     const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
     if (workspaceId !== undefined && !workspace) throw new Error('Workspace is no longer available')
     const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
-    const sessionId = `session-pshermes-hermes-${randomUUID()}`
-    await mappings.rememberView(sessionId, { cwd })
-    await attach(sessionId, cwd)
+    const sessionId = `session-pshermes-${modelRoute ? 'model' : 'hermes'}-${randomUUID()}`
+    await mappings.rememberView(sessionId, { cwd, ...(modelRoute ? { modelRoute } : {}) })
+    await attach(sessionId, cwd, modelRoute)
     return { sessionId }
   }
   ctx.effect(() => ctx.connection.fetch.register({
@@ -77,8 +77,37 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
     },
   }), 'pshermes-hermes.settings-route')
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/pshermes/hermes/reasoning', methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      const headers = { 'cache-control': 'no-store' }
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+        return Response.json({ error: 'Expected application/json' }, { status: 415, headers })
+      }
+      let input
+      try { input = await request.json() } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
+      }
+      const view = typeof input?.sessionId === 'string' && mappings.views().find(([id]) => id === input.sessionId)?.[1]
+      const route = view?.modelRoute && config.modelRoutes?.[view.modelRoute.model]
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => !['sessionId', 'reasoningEffort'].includes(key))
+        || !view || route?.harness !== 'hermes' || route.provider !== view.modelRoute.provider
+        || !route.reasoningEfforts?.length
+        || (input.reasoningEffort !== undefined && !route.reasoningEfforts.includes(input.reasoningEffort))) {
+        return Response.json({ error: 'Choose an available Hermes view and configured effort' }, { status: 400, headers })
+      }
+      try {
+        const result = await setReasoning?.(input.sessionId, input.reasoningEffort)
+        if (!result) throw new Error('Hermes view is unavailable')
+        return Response.json(result, { headers })
+      } catch {
+        return Response.json({ error: 'Could not confirm Hermes effort; no prompt was sent' }, { status: 503, headers })
+      }
+    },
+  }), 'pshermes-hermes.reasoning-route')
   // Fixed package assets only; no client-selected file paths.
-  for (const [path, file] of [[BRAND_PATH, 'brand.svg'], ['/api/pshermes/hermes/wordmark.svg', 'wordmark.svg']]) {
+  for (const [path, file] of [[BRAND_PATH, 'brand.svg'], ['/api/pshermes/hermes/wordmark.svg', 'wordmark.svg'], ['/api/pshermes/wordmark.svg', 'pshermes.svg']]) {
     const asset = readFile(new URL(`../assets/${file}`, import.meta.url)).then(
       svg => () => new Response(svg, { headers: {
         'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=86400',

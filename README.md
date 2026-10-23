@@ -1,9 +1,55 @@
 # pshermes
 
-A local multi-harness agent workspace integrating **Hermes**, **Pi**, and **dsh**, while each keeps its native agent loop and conversation history.
+A **model-driven** local agent workspace: choose a model, and pshermes selects its harness from an explicit model–harness mapping. **Hermes**, **Pi**, and **dsh** retain their native agent loops and conversation histories; pshermes is a coordination mode, not another harness.
 
 **First milestone:** use the existing **dsh WebUI** to talk to **Hermes**, then have Hermes delegate tasks to **Pi** or **dsh** through a thin pshermes Control Plane.
 
 See [MVP implementation scope](docs/MVP.md), [ADR-0132](docs/adr/0132-prioritize-hermes-first-dsh-and-pi-vertical-slice.md), and the [domain glossary](CONTEXT.md).
 
-A bounded local PoC now creates Hermes conversations from the WebUI (brand dropdown), streams replies with thinking/tool history, resumes the same native conversation after a Host restart, supports Stop, and keeps ordinary dsh sessions working. See [verification and limits](docs/verification/2026-10-22-new-hermes-conversations.md). Hermes conversations show read-only native model/approval metadata rather than misleading dsh controls; this uses a pinned-UI CSS workaround, not permission enforcement ([verification](docs/verification/2026-10-23-hermes-settings.md)). A full Harness selector, model/permission editing and Hermes delegation to Pi/dsh are **not yet complete**; this is not production-ready.
+The WebUI dropdown offers **pshermes** (model-first routing), **Hermes**, and **DeepSeek Harness** (explicit runtime choices). Configured dsh/Hermes models can start new pshermes conversations; an unmapped model never falls back to a guessed harness. The bounded local PoC also creates Hermes conversations, streams replies with thinking/tool history, resumes the same native conversation after a Host restart, supports Stop, and keeps ordinary dsh sessions working. See [verification and limits](docs/verification/2026-10-22-new-hermes-conversations.md). Hermes conversations show read-only native approval metadata rather than misleading dsh permission controls; this uses a pinned-UI CSS workaround, not permission enforcement ([verification](docs/verification/2026-10-23-hermes-settings.md)). Cross-runtime history migration, permission editing, a directly Pi-owned chat, and Hermes delegation to Pi/dsh are **not yet complete**; this is not production-ready.
+
+## Model-driven dropdown
+
+Set `modelRoutes` in the `pshermes-hermes-adapter` plugin configuration:
+
+```yaml
+modelRoutes:
+  your-dsh-model-id:
+    harness: dsh
+    provider: your-configured-dsh-provider-id
+  your-hermes-model-id:
+    harness: hermes
+    provider: your-configured-hermes-provider-id
+```
+
+Keys and provider IDs must match the native runtimes exactly. No routes are
+inferred when the table is absent. Choose **pshermes** to start with the native
+dsh default model (which must be mapped), then use **dsh's standard composer
+model selector** to choose another model. There is no custom model submenu in
+the brand dropdown. Its native model list/search/keyboard behavior is reused;
+configured Hermes models are included for pshermes conversations. Model changes
+start a separate conversation; existing history is never moved or replayed to
+another harness. **Effort-only changes keep the current conversation**. dsh
+uses its native model capability metadata; a custom provider must declare the
+levels it actually supports. Hermes routes can declare `reasoningEfforts`
+(for example `[low, medium, high]` only when that exact provider/model supports
+those values). The stock Effort menu applies these per session and verifies
+Hermes's reported value, without rewriting its global configuration. See
+[effort-selector verification and configuration](docs/verification/2026-10-23-effort-selector.md).
+The selected mode keeps the pshermes wordmark while the native owner remains
+dsh or Hermes. **New Session** and its keyboard shortcut default to pshermes in
+the current workspace. The dropdown's pshermes item is plain text; the top-left
+wordmark is unchanged. Explicit Hermes/dsh choices remain available, and requests
+that explicitly name a native preset or initialize a native draft retain their
+native behavior. An unmapped default model produces a notification, not a dsh
+fallback. Existing conversations are not converted.
+
+Hermes receives a per-session model/provider override; its global config is not
+changed. dsh uses its native model-selection operation, which also saves the
+native default, just like its own model picker. The native `/model` UI uses the
+same pshermes selection path; direct model-selection RPCs are not intercepted.
+The client integration adapts pinned dsh model-directory, blank-restore and
+new-session methods, not the ModelSelect UI or the native inference factory. See
+[model-routing verification and limits](docs/verification/2026-10-23-model-driven-mode.md).
+Measured first-output and model-switch delays are separated in the
+[latency investigation](docs/verification/2026-10-23-latency.md).

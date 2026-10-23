@@ -6,7 +6,7 @@ const sessionId = 'hermes-formal-test'
 const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user', rpcId: 'rpc-' + text }, content: [{ type: 'text', text }] })
 
 function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0 } }
-async function host(shared = state(), overrides = {}) {
+async function host(shared = state(), overrides = {}, config = {}) {
   const listeners = new Set()
   const emit = (type, payload, sid) => { for (const listener of [...listeners]) listener(type, payload, sid) }
   const notifications = []
@@ -25,9 +25,14 @@ async function host(shared = state(), overrides = {}) {
     close() { closed = true },
     async request(method, params) {
       shared.requests.push({ method, params })
-      if (method === 'session.create') return { session_id: 'live-' + ++shared.serial, stored_session_id: 'stored-1' }
-      if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id, running: false }
+      if (method === 'session.create') {
+        shared.effort = params.reasoning_effort ?? 'medium'
+        return { session_id: 'live-' + ++shared.serial, stored_session_id: 'stored-1', info: overrides.nativeInfo }
+      }
+      if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id, running: false, info: overrides.nativeInfo }
       if (method === 'session.history') return { count: shared.rows.length, messages: structuredClone(shared.rows) }
+      if (method === 'config.get') return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
+      if (method === 'config.set') { shared.effort = params.value; return { value: params.value } }
       if (method === 'session.interrupt') {
         setImmediate(() => emit('message.complete', { status: 'interrupted' }))
         return { status: 'interrupted' }
@@ -57,7 +62,7 @@ async function host(shared = state(), overrides = {}) {
       return async () => { for (const dispose of cleanup.reverse()) await dispose() }
     },
   }
-  const handle = await mountAgent(ctx, { sessionId }, {
+  const handle = await mountAgent(ctx, { sessionId, ...config }, {
     scope: { createScope: () => ({ ctx, rawDispose() {} }) },
     events: { agentEvents: (_ctx, agent) => ({ emit: (name, payload) => notifications.push({ name, agent, ...payload }) }) },
     startBackend: async () => ({ port: 1, owned: false, stop() {} }),
@@ -65,6 +70,8 @@ async function host(shared = state(), overrides = {}) {
     mappings: {
       get: id => shared.mapping.get(id),
       async put(id, value) { shared.mapping.set(id, structuredClone(value)) },
+      views: () => [[sessionId, { cwd: process.cwd(), modelRoute: shared.modelRoute ?? config.modelRoute }]],
+      async rememberView(_id, view) { shared.modelRoute = structuredClone(view.modelRoute) },
     },
     ...overrides,
   })
@@ -77,6 +84,83 @@ async function host(shared = state(), overrides = {}) {
   }
 }
 const tick = () => new Promise(setImmediate)
+
+test('a model-routed Hermes session applies its pin at creation and preserves it on native resume', async () => {
+  const modelRoute = { model: 'chosen-model', provider: 'chosen-provider' }
+  const config = { modelRoute }
+  const first = await host(state(), { nativeInfo: modelRoute }, config)
+  assert.deepEqual(await first.readSettings(), { status: 'not-started', selectedModel: modelRoute.model })
+  first.agent.followup(message('model route'))
+  await tick()
+  assert.deepEqual(first.shared.requests.find(r => r.method === 'session.create').params,
+    { cwd: process.cwd(), ...modelRoute })
+  first.complete()
+  await first.agent.whenIdle()
+  await first.dispose()
+  const resumed = await host(first.shared, { nativeInfo: modelRoute }, config)
+  try {
+    assert.equal((await resumed.readSettings()).model, modelRoute.model)
+    assert.equal(resumed.shared.requests.filter(r => r.method === 'session.create').length, 1)
+    assert.equal(resumed.shared.requests.filter(r => r.method === 'session.resume').length, 1)
+  } finally { await resumed.dispose() }
+})
+
+test('effort changes stay in the Hermes conversation, persist per view and restore without global writes', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    assert.equal(typeof h.setReasoning, 'function')
+    await h.setReasoning('none')
+    assert.equal(h.shared.requests.length, 0, 'an untouched draft stays lazy')
+    assert.equal((await h.readSettings()).selectedReasoningEffort, 'none')
+    h.agent.followup(message('first effort'))
+    await tick()
+    assert.equal(h.shared.requests.find(r => r.method === 'session.create').params.reasoning_effort, 'none')
+    await assert.rejects(h.setReasoning('low'), /running|busy/)
+    h.complete()
+    await h.agent.whenIdle()
+    const before = h.shared.requests.filter(r => r.method === 'prompt.submit').length
+    await h.setReasoning('high')
+    assert.equal((await h.readSettings()).reasoningEffort, 'high')
+    assert.equal(h.shared.modelRoute.reasoningEffort, 'high')
+    assert.equal(h.shared.requests.filter(r => r.method === 'prompt.submit').length, before)
+    assert.ok(h.shared.requests.filter(r => r.method === 'config.set').every(r => r.params.scope === 'session' && r.params.session_id))
+    await assert.rejects(h.setReasoning('show'), /effort/)
+    await h.setReasoning(undefined)
+    assert.equal((await h.readSettings()).reasoningEffort, 'medium', 'Default reads config but writes only the session')
+    await h.setReasoning('high')
+  } finally { await h.dispose() }
+  h.shared.effort = 'low'
+  const resumed = await host(h.shared, { nativeInfo: modelRoute }, { modelRoute: h.shared.modelRoute })
+  try {
+    assert.equal((await resumed.readSettings()).reasoningEffort, 'high')
+    assert.equal(h.shared.requests.filter(r => r.method === 'session.create').length, 1)
+    assert.equal(h.shared.requests.filter(r => r.method === 'prompt.submit').length, 1)
+  } finally { await resumed.dispose() }
+})
+
+test('an unconfirmed Hermes effort prevents dispatch rather than silently using a default', async () => {
+  const h = await host(state(), { nativeInfo: { model: 'chosen', provider: 'p' }, effortMismatch: true },
+    { modelRoute: { model: 'chosen', provider: 'p', reasoningEffort: 'high' } })
+  try {
+    h.agent.followup(message('must not dispatch effort mismatch'))
+    await h.agent.whenIdle()
+    assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
+    assert.equal(h.shared.events.length, 0)
+    assert.ok(h.notifications.some(n => n.name === 'agent/error' && /reasoning effort/.test(n.error.message)))
+  } finally { await h.dispose() }
+})
+
+test('a runtime returning a different model is refused before any prompt or view history is written', async () => {
+  const h = await host(state(), { nativeInfo: { model: 'wrong' } }, { modelRoute: { model: 'chosen', provider: 'p' } })
+  try {
+    h.agent.followup(message('must not dispatch'))
+    await h.agent.whenIdle()
+    assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
+    assert.equal(h.shared.events.length, 0)
+    assert.ok(h.notifications.some(n => n.name === 'agent/error' && /selected model route/.test(n.error.message)))
+  } finally { await h.dispose() }
+})
 
 test('registered Agent resumes the same durable Hermes session after Host replacement', async () => {
   const first = await host()

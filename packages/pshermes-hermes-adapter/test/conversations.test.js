@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined } = {}) {
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, modelRoutes } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
   const mounted = []
+  const mountedOptions = []
   const released = []
   const disposers = []
   const ctx = {
@@ -20,13 +21,13 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
     effect: setup => { disposers.push(setup()) },
     logger: () => ({ error() {} }),
   }
-  const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
+  const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default', modelRoutes }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value) },
-    mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId) },
-    readSettings,
+    mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
+    readSettings, setReasoning,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
-  return { ctx, routes, service, views, published, mounted, released, disposeAll,
+  return { ctx, routes, service, views, published, mounted, mountedOptions, released, disposeAll,
     brand: () => routes.get(BRAND_PATH).fetch(new Request('http://localhost' + BRAND_PATH)),
     post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(CREATE_PATH).fetch(
       new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
@@ -99,6 +100,31 @@ test('settings are read-only, uncached and reject native/unknown selectors', asy
   assert.equal(h.routes.has(path), false)
 })
 
+test('reasoning writes accept only configured levels on indexed Hermes routes, never global/native selectors', async () => {
+  const calls = []
+  const h = await host({ saved: [['owned', { cwd: '/work', modelRoute: { model: 'solar', provider: 'nous' } }]],
+    modelRoutes: { solar: { harness: 'hermes', provider: 'nous', reasoningEfforts: ['low', 'high'] } },
+    setReasoning: async (id, effort) => { calls.push([id, effort]); return { reasoningEffort: effort } },
+  })
+  const route = h.routes.get('/api/pshermes/hermes/reasoning')
+  assert.ok(route)
+  const post = body => route.fetch(new Request('http://localhost/api/pshermes/hermes/reasoning', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  for (const body of [null, [], { sessionId: 'native', reasoningEffort: 'high' }, { sessionId: 'owned', reasoningEffort: 'max' },
+    { sessionId: 'owned', reasoningEffort: 'show' }, { sessionId: 'owned', reasoningEffort: 'high', scope: 'global' }]) {
+    assert.equal((await post(body)).status, 400)
+  }
+  assert.deepEqual(calls, [])
+  const response = await post({ sessionId: 'owned', reasoningEffort: 'high' })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { reasoningEffort: 'high' })
+  assert.deepEqual(calls, [['owned', 'high']])
+  await h.disposeAll()
+  assert.equal(h.routes.has('/api/pshermes/hermes/reasoning'), false)
+})
+
 test('settings failures return unavailable without exposing backend details', async () => {
   const h = await host({ readSettings: () => { throw new Error('secret') } })
   const response = await h.routes.get('/api/pshermes/hermes/settings').fetch(new Request('http://localhost/api/pshermes/hermes/settings?sessionId=owned'))
@@ -110,6 +136,31 @@ test('restore reopens indexed Hermes views, not deleted logs or ordinary session
   const h = await host({ saved: [['hermes-a', { cwd: '/a' }], ['deleted', { cwd: '/gone' }]], missing: ['deleted'] })
   assert.deepEqual(h.mounted, ['hermes-a'])
   assert.deepEqual(h.published, [{ sessionId: 'hermes-a', cwd: '/a', agentPreset: OWNER_PRESET }])
+})
+
+test('model-driven Hermes views persist the selected model route across restore', async () => {
+  const modelRoute = { model: 'chosen', provider: 'provider' }
+  const h = await host()
+  const created = await h.service.create('workspace-a', modelRoute)
+  assert.match(created.sessionId, /^session-pshermes-model-/)
+  assert.deepEqual(h.views.get(created.sessionId), { cwd: '/workspace-a', modelRoute })
+  assert.deepEqual(h.mountedOptions[0].modelRoute, modelRoute)
+  const restored = await host({ saved: [...h.views] })
+  assert.deepEqual(restored.mountedOptions[0].modelRoute, modelRoute)
+  await h.disposeAll()
+  await restored.disposeAll()
+})
+
+test('the pshermes wordmark is self-contained vector geometry, not a font-dependent text element', async () => {
+  const h = await host()
+  const path = '/api/pshermes/wordmark.svg'
+  const response = await h.routes.get(path).fetch(new Request('http://localhost' + path))
+  assert.equal(response.status, 200)
+  const svg = await response.text()
+  assert.match(svg, /<title>pshermes<\/title>/)
+  assert.match(svg, /<path /)
+  assert.doesNotMatch(svg, /<text|<script|<image|<foreignObject|href=/i)
+  await h.disposeAll()
 })
 
 test('create rejects untrusted selectors and malformed input before publication', async () => {

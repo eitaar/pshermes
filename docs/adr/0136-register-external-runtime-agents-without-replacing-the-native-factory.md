@@ -49,16 +49,22 @@ silently migrated. Publication/teardown must retain the Session writer until
 Agent work drains, then detach the Agent and its scope.
 
 Creation stays inside the owner plugin: the sidebar **brand row** hosts a
-harness dropdown that starts a conversation, and it calls one owner-only
-exact fetch route which mints the display identity, records the view directory,
-publishes through the same session owner, and registers that conversation's
-Agent. Clients never supply an identity, directory or preset, and native dsh
-blanks are never reused as Hermes views, so ordinary **New Session** keeps its
-native meaning. The dropdown label reports the open conversation's recorded
-owner and each item starts a new conversation; it never rebinds the visible one.
-The brand seats are single occupants, so pshermes replaces the official brand row
-rather than adding beside it — a second registration in a single seat conflicts
-and the whole client entry fails to activate. Reopening enumerates the index
+conversation-mode dropdown. Its primary **pshermes** mode selects a model and
+resolves the runtime through ADR-0030's explicit table; **Hermes** and **DeepSeek
+Harness** are manual runtime choices. Owner-only exact routes mint the display
+identity. Hermes creation records the view directory, publishes through the
+same session owner and registers that conversation's Agent; model-driven dsh
+creation uses the unchanged native session controller. Clients never supply an
+identity, directory or preset, and native dsh blanks are never reused as Hermes
+views. Ordinary **New Session** defaults to pshermes through a scoped client
+adapter; explicit native preset/draft requests and the manual dsh entry retain
+the native creation path. Manual conversations show their owner wordmark;
+model-routed conversations keep the pshermes wordmark without changing native
+ownership. A model or mode change starts a new conversation, never rebinding
+the visible one; effort-only changes remain within that conversation.
+The brand seats elect one occupant by priority. pshermes disables the official
+brand row to avoid an equal-priority registration conflict, which would fail
+the whole client entry; distinct-priority registrations are otherwise supported. Reopening enumerates the index
 instead of guessing from stored
 logs. All conversations share one backend owner; only plugin teardown may stop a
 backend pshermes started. The index keeps version 1 because the pinned local
@@ -74,8 +80,8 @@ the spawn ledger, and its installed-version layout is a pinned compatibility
 boundary.
 
 This is a change in integration route, not a declaration that all of #3/#4 or
-the MVP is complete. Starting a conversation picks the harness; per-session
-harness selection, full plugin-unload regression,
+the MVP is complete. Model-driven creation now resolves a configured dsh/Hermes model to its
+runtime, but it does not migrate an existing conversation. Full plugin-unload regression,
 credential-gated remote configurations and native permission/approval coverage
 still require their own acceptance evidence. Hermes-to-Pi/dsh delegation remains
 #5/#6 and is not implemented by Agent registration.

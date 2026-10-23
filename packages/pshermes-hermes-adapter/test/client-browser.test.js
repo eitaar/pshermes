@@ -16,10 +16,10 @@ test('the harness menu is visible and hit-testable outside the sidebar in both l
   skip: !entry || !session,
 }, () => {
   assert.equal(browser('eval', '!!window.__ModuleLoader__'), true, 'open an authenticated dsh verification tab first')
-  const trigger = 'button[aria-label^="現在のハーネス:"]'
+  const trigger = 'button[aria-label^="現在のモード:"]'
   const visibleItems = `(() => {
     const menu = document.querySelector('[role="menu"]');
-    return !!menu && [...menu.querySelectorAll('[role="menuitem"]')].length === 2 &&
+    return !!menu && [...menu.querySelectorAll('[role="menuitem"]')].length === 3 &&
       [...menu.querySelectorAll('[role="menuitem"]')].every(item => {
         const r = item.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && item.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
@@ -39,6 +39,8 @@ test('the harness menu is visible and hit-testable outside the sidebar in both l
       })()`)
       browser('click', trigger)
       assert.equal(browser('eval', visibleItems), true, `${layout}: DOM presence alone is not visibility`)
+      const first = browser('eval', `(() => { const n=document.querySelector('[role="menuitem"]'); return { text:n.textContent, images:n.querySelectorAll('img').length }; })()`)
+      assert.deepEqual(first, { text: 'pshermes', images: 0 })
       browser('press', 'Escape')
       assert.equal(browser('eval', '!!document.querySelector(\'[role="menu"]\')'), false)
       browser('click', trigger)
@@ -54,9 +56,69 @@ test('the harness menu is visible and hit-testable outside the sidebar in both l
   }
 })
 
+test('pshermes uses the real dsh model selector for both runtimes, with native search and keyboard dismissal', {
+  skip: !entry || !session,
+}, () => {
+  const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
+  const views = browser('eval', `(async () => {
+    const keys = [...document.querySelectorAll('[data-row-key^="session:session-pshermes-model-"]')].map(n => n.dataset.rowKey);
+    const views = [];
+    for (const key of keys) {
+      const response = await fetch('/api/pshermes/hermes/settings?sessionId=' + encodeURIComponent(key.slice(8)));
+      if (response.ok || response.status === 404) views.push({key, hermes: response.ok});
+    }
+    return views;
+  })()`)
+  assert.ok(views.some(v => v.hermes) && views.some(v => !v.hermes), 'expand the workspace with verified model-routed Hermes and dsh conversations')
+  try {
+    for (const hermes of [true, false]) {
+      const key = views.findLast(v => v.hermes === hermes).key
+      browser('click', `[data-row-key=${JSON.stringify(key)}]`)
+      browser('wait', `[data-conversation-session=${JSON.stringify(key.slice(8))}]`)
+      browser('wait', 'button[aria-label^="現在のモード: pshermes"]')
+      browser('wait', '--fn', `document.querySelector('button img[src="/api/pshermes/wordmark.svg"]')?.naturalWidth > 0`)
+      const state = browser('eval', `({
+        modelVisible: !!document.querySelector('[data-slot="conversation.input.model"] button')?.checkVisibility(),
+        permissionVisible: [...document.querySelectorAll('[data-slot="conversation.input.permission"]')].some(n => getComputedStyle(n).display !== 'none')
+      })`)
+      assert.equal(state.modelVisible, true)
+      assert.equal(state.permissionVisible, !hermes)
+      browser('click', '[data-slot="conversation.input.model"] button')
+      browser('wait', '[role="menuitem"]')
+      assert.ok(browser('eval', `Array.from(document.querySelectorAll('[role="menuitem"]'), n => n.textContent).some(text => text.startsWith('Effort'))`), `${hermes ? 'Hermes' : 'dsh'} must retain the stock Effort row`)
+      browser('click', '[role="menuitem"]:nth-of-type(2)')
+      browser('wait', '[role="menuitemradio"]')
+      const efforts = browser('eval', `Array.from(document.querySelectorAll('[role="menuitemradio"]'), n => ({ text: n.textContent, visible: n.checkVisibility() }))`)
+      assert.ok(efforts.some(level => level.text === 'High' && level.visible))
+      assert.ok(efforts.some(level => level.text === 'Max' && level.visible))
+      browser('press', 'Escape')
+      browser('click', '[role="menuitem"]:first-of-type')
+      browser('wait', '[role="menuitemradio"]')
+      const choices = browser('eval', `Array.from(document.querySelectorAll('[role="menuitemradio"]'), n => n.textContent)`)
+      assert.ok(choices.some(label => label.includes('upstage/solar-mini4:free')))
+      assert.ok(choices.some(label => label.includes('deepseek-ai/DeepSeek-V4.1-Flash-1017')))
+      assert.equal(browser('eval', `!!document.querySelector('style[data-plugin-css="@deepseek-ai/dsh-client-ui-model-selection/ModelSelect.module.css"]')`), true)
+      browser('fill', '[role="searchbox"][placeholder="Search models…"]', 'solar')
+      browser('wait', '--fn', `document.querySelectorAll('[role="menuitemradio"]').length === 1`)
+      assert.match(browser('eval', `document.querySelector('[role="menuitemradio"]').textContent`), /solar/)
+      browser('press', 'Escape')
+      browser('press', 'Escape')
+      assert.equal(browser('eval', `document.querySelector('[data-slot="conversation.input.model"] button').getAttribute('aria-expanded')`), 'false')
+    }
+  } finally {
+    browser('press', 'Escape')
+    if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
+    if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) browser('click', `[data-row-key=${JSON.stringify(original)}]`)
+  }
+})
+
 test('Hermes shows read-only native settings and a friendly owner label while dsh keeps its selectors', {
   skip: !entry || !session,
 }, () => {
+  // Sidebar layout tests remount the tree and reset its recent-session limit.
+  browser('eval', `Array.from(document.querySelectorAll('button')).filter(n => /^Show \\d+ more sessions$/.test(n.textContent.trim())).forEach(n => n.click())`)
+  browser('wait', '--fn', `!!document.querySelector('[data-row-key^="session:session-pshermes-hermes-"]') &&
+    [...document.querySelectorAll('[data-row-key^="session:session-"]')].some(n => !n.dataset.rowKey.startsWith('session:session-pshermes-'))`)
   const rows = browser('eval', `(() => {
     const keys = [...document.querySelectorAll('[data-row-key]')].map(n => n.dataset.rowKey);
     return { hermes: keys.find(k => k.startsWith('session:session-pshermes-hermes-')),
@@ -64,7 +126,10 @@ test('Hermes shows read-only native settings and a friendly owner label while ds
   })()`)
   assert.ok(rows.hermes && rows.dsh, 'expand a verification workspace containing both runtimes')
   const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
-  const select = key => browser('click', `[data-row-key=${JSON.stringify(key)}]`)
+  const select = key => {
+    browser('eval', `document.querySelector('[data-row-key=${JSON.stringify(key)}]').scrollIntoView({ block: 'center', behavior: 'instant' })`)
+    browser('click', `[data-row-key=${JSON.stringify(key)}]`)
+  }
   try {
     select(rows.hermes)
     browser('wait', '[data-pshermes-settings]')

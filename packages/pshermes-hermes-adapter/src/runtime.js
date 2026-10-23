@@ -62,6 +62,19 @@ export function createRuntime(ctx, config, deps, emit) {
     })().finally(() => { connecting = undefined })
     return connecting
   }
+  const verifyModel = info => {
+    const route = config.modelRoute
+    if (route && (info?.model !== route.model || (info.provider && info.provider !== route.provider))) {
+      throw new Error('Hermes did not preserve the selected model route; no prompt was sent')
+    }
+  }
+  const applyReasoning = async (gateway, effort, restore = false) => {
+    const params = { key: 'reasoning', session_id: nativeSessionId }
+    if (restore) await gateway.request('config.set', { ...params, value: effort, scope: 'session' })
+    const actual = await gateway.request('config.get', params)
+    if (actual?.value !== effort) throw new Error('Hermes did not preserve the selected reasoning effort; no prompt was sent')
+    if (settings) settings.reasoningEffort = actual.value
+  }
   const history = gateway => gateway.request('session.history', { session_id: nativeSessionId })
   const prepare = async gateway => {
     nativePreparing ??= (async () => {
@@ -77,6 +90,7 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         nativeSessionId = resumed.session_id
         rememberSettings(resumed.info)
+        verifyModel(resumed.info)
         if (historyFingerprint(await history(gateway)) !== saved.fingerprint) {
           throw new Error('Hermes canonical history changed; view reconciliation required before sending')
         }
@@ -84,10 +98,15 @@ export function createRuntime(ctx, config, deps, emit) {
         if (mappings && events.some(event => event.type === 'user/message')) {
           throw new Error('This view has no verified Hermes mapping; explicit recovery required')
         }
-        const created = await gateway.request('session.create', { cwd: session.header?.cwd })
+        const route = config.modelRoute
+        const created = await gateway.request('session.create', { cwd: session.header?.cwd,
+          ...(route ? { model: route.model, provider: route.provider } : {}),
+          ...(route?.reasoningEffort === undefined ? {} : { reasoning_effort: route.reasoningEffort }),
+        })
         nativeSessionId = created?.session_id
         if (typeof nativeSessionId !== 'string') throw new Error('Hermes returned no native session id')
         rememberSettings(created.info)
+        verifyModel(created.info)
         if (mappings) {
           if (typeof created.stored_session_id !== 'string' || !created.stored_session_id) {
             throw new Error('Hermes returned no durable session id')
@@ -95,6 +114,9 @@ export function createRuntime(ctx, config, deps, emit) {
           await mappings.put(sessionId, { storedId: created.stored_session_id,
             fingerprint: historyFingerprint(await history(gateway)), pending: false })
         }
+      }
+      if (config.modelRoute?.reasoningEffort !== undefined) {
+        await applyReasoning(gateway, config.modelRoute.reasoningEffort, Boolean(saved))
       }
     })().catch(error => { nativePreparing = undefined; throw error })
     await nativePreparing
@@ -125,6 +147,8 @@ export function createRuntime(ctx, config, deps, emit) {
     try {
       const gateway = await start()
       await prepare(gateway)
+      verifyModel(settings)
+      if (config.modelRoute?.reasoningEffort !== undefined) await applyReasoning(gateway, config.modelRoute.reasoningEffort)
       if (cancelCause) return
       const saved = mappings?.get(sessionId)
       if (saved && (saved.pending || historyFingerprint(await history(gateway)) !== saved.fingerprint)) {
@@ -231,11 +255,39 @@ export function createRuntime(ctx, config, deps, emit) {
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
   return { start, submit, cancel,
+    async setReasoning(effort) {
+      if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
+      if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
+      running = true
+      try {
+        if (effort === undefined) effort = (await (await start()).request('config.get', { key: 'reasoning' })).value
+        const allowed = config.modelRoutes?.[config.modelRoute.model]?.reasoningEfforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+        if (!allowed.includes(effort)) throw new Error('Unsupported reasoning effort')
+        if (nativeSessionId || mappings?.get(sessionId)) {
+          const gateway = await start()
+          await prepare(gateway)
+          await applyReasoning(gateway, effort, true)
+        }
+        const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
+        if (!view) throw new Error('Hermes view is unavailable')
+        const modelRoute = { ...config.modelRoute, reasoningEffort: effort }
+        await mappings.rememberView(sessionId, { ...view, modelRoute })
+        config.modelRoute = modelRoute
+        return { reasoningEffort: effort }
+      } finally { running = false }
+    },
     async readSettings() {
       if (disposed || (client && client.closed) || backend?.exited?.()) return { status: 'unavailable' }
-      if (!nativeSessionId && !mappings?.get(sessionId)) return { status: 'not-started' }
+      if (!nativeSessionId && !mappings?.get(sessionId)) return { status: 'not-started',
+        ...(config.modelRoute ? { selectedModel: config.modelRoute.model } : {}),
+        ...(config.modelRoute?.reasoningEffort === undefined ? {} : { selectedReasoningEffort: config.modelRoute.reasoningEffort }),
+      }
       const gateway = await start()
       await prepare(gateway)
+      if (config.modelRoute && settings && !settings.reasoningEffort) {
+        const actual = await gateway.request('config.get', { key: 'reasoning', session_id: nativeSessionId })
+        if (typeof actual?.value === 'string' && actual.value.length <= 256) settings.reasoningEffort = actual.value
+      }
       return settings ? { ...settings } : { status: 'unavailable' }
     },
     dispose() {

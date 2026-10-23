@@ -34,11 +34,11 @@ Cross-runtime metadata and references that let pshermes identify and reach sessi
 
 ### Routing Decision
 
-The selection of the agent runtime for a new session. A default may depend on task context, and the user can override it before a session is bound to its runtime.
+The selection of the agent runtime for a new session. In pshermes mode the selected model resolves through the explicit Model–Harness Lookup Table; manual dsh/Hermes modes are explicit runtime overrides before a session is bound.
 
 ### Harness Selector
 
-The control that sets a routing decision for a session that has not yet bound to a runtime, and shows which runtime owns the current session. It is a separate decision from model selection, and it never rebinds an established session.
+The manual runtime override in the conversation-mode dropdown, alongside the primary model-driven pshermes mode. In pshermes mode the user selects a model and its configured mapping determines the harness; manual dsh/Hermes entries choose a runtime explicitly. The dropdown displays the conversation's selected mode, not a claim that pshermes is another runtime. Selecting another model or mode starts a new session and never rebinds an established session.
 
 ### Cached Session View
 
