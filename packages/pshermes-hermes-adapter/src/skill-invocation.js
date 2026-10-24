@@ -62,7 +62,9 @@ export async function skillInstructions(ctx, agent, content, signal, deps = {}) 
   const instructions = []
   const resolved = []
   for (const name of names) {
-    const skill = await registry.get(name, { cwd, signal, scope: agent.ctx ?? agent })
+    // The Agent itself is the skill scope dsh uses for an owned session; its plain
+    // `ctx` scope chain does not include the skills an owned view is given.
+    const skill = await registry.get(name, { cwd, signal, scope: agent })
     signal?.throwIfAborted()
     if (skill === undefined || !isUserInvocable(skill)) continue
     instructions.push(renderSkillContent(skill))
