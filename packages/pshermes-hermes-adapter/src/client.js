@@ -229,7 +229,7 @@ window.__ModuleLoader__.load({
             value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
               style: { display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '160px', overflow: 'auto' },
               children: value.checkpoint.text }),
-            harness === 'hermes' && jsx('button', { type: 'button', 'data-pshermes-discard': sessionId, disabled: discarding,
+            jsx('button', { type: 'button', 'data-pshermes-discard': sessionId, disabled: discarding,
               onClick: () => discardTurn(), children: discarding ? '破棄中…' : 'この未確定ターンを破棄（再送しません）' }),
             error && jsx('span', { role: 'alert', children: error }),
           ] }),

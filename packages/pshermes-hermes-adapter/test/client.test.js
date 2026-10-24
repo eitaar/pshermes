@@ -173,6 +173,15 @@ test('an unknown-outcome view offers one explicit discard and then shows it as a
   const banner = discarded.renderSettings().props.children.find(child => child?.props?.['data-pshermes-discarded'])
   assert.match(banner.props.children[0].props.children, /破棄済み.*自動再送はしていません/)
   assert.equal(banner.props.children[1].props.children, 'partial answer')
+  const pi = await load({ sessions: { p: { id: 'session-pshermes-pi-x', projectionValues: { agentPreset: 'pshermes-pi-owned' } } },
+    settings: { status: 'unavailable', recoveryRequired: true, checkpoint } },
+  async (url, options) => { calls.push([url, options?.body && JSON.parse(options.body)]); return Response.json({ discarded: true }) })
+  const piButton = pi.renderSettings('p').props.children
+    .find(child => child?.props?.['data-pshermes-recovery']).props.children
+    .find(child => child?.props?.['data-pshermes-discard'])
+  assert.equal(piButton.props['data-pshermes-discard'], 'p')
+  await piButton.props.onClick()
+  assert.deepEqual(calls.at(-1), ['/api/pshermes/pi/discard', { sessionId: 'p' }])
   const pending = await load({ sessions, settings: { status: 'unavailable', recoveryRequired: true,
     checkpoint: { turn: 3, text: 'new uncertain prefix' },
     discarded: { at: 1, reason: 'abandoned by user', checkpoint } } })

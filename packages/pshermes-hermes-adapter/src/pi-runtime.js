@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { startPi } from './pi-rpc.js'
 import { createProjection } from './projection.js'
+import { closeUnfinishedTurn } from './session-close.js'
 
 export function piHistoryFingerprint(history) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -53,14 +54,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
       throw new Error('Pi identity, selected model or idle state was not preserved; no prompt sent')
     }
   }
-  const start = () => {
+  const start = (recovering = false) => {
     if (disposed) return Promise.reject(new Error('Pi adapter disposed'))
     if (opening) return opening
     status = 'starting'
     opening = (async () => {
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
-      if (saved?.pending) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
+      if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
         if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
@@ -81,7 +82,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
       state = await client.request('get_state')
       verifyState(state)
-      if (saved.fingerprint && await history() !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
+      if (saved.fingerprint && !recovering && await history() !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
       const effort = route().reasoningEffort ?? allowed()[0]
       if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
       await client.request('set_thinking_level', { level: effort })
@@ -92,6 +93,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       return client
     })().catch(error => { status = 'unavailable'; client?.close(); throw error })
     return opening
+  }
+  // Settlement must keep the abandoned record; only the active checkpoint is retired.
+  const settle = async () => {
+    const { checkpoint: _checkpoint, ...rest } = mappings.get(id)
+    await mappings.put(id, { ...rest, storedId: state.sessionId, fingerprint: await history(), pending: false })
   }
   const respondUI = async input => {
     const request = dialogs.get(input.id)
@@ -107,12 +113,29 @@ export function createPiRuntime(ctx, config, deps, emit) {
     start, respondUI,
     async readSettings() {
       const saved = mappings.get(id)
-      if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, checkpoint: saved?.checkpoint }
+      const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
+      if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
       if (!opening && !disposed) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+        observedAt: Date.now(), ...discarded, dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
+    },
+    /** Owner-declared abandonment; never proof that Pi did not run the turn. */
+    async discard() {
+      const saved = mappings.get(id)
+      if (!saved?.pending && !recoveryRequired) throw new Error('No unknown-outcome Pi turn to discard')
+      if (running || disposed) throw new Error('Pi is busy or disposed')
+      running = true
+      try {
+        await start(true)
+        await closeUnfinishedTurn(ctx, session, id)
+        const { checkpoint, ...rest } = mappings.get(id)
+        await mappings.put(id, { ...rest, fingerprint: await history(), pending: false,
+          abandoned: { at: Date.now(), reason: 'abandoned by user', ...(checkpoint ? { checkpoint } : {}) } })
+        recoveryRequired = false
+        return { discarded: true }
+      } finally { running = false }
     },
     async setReasoning(effort) {
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
@@ -241,7 +264,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 }
                 state = await client.request('get_state')
                 verifyState(state)
-                await mappings.put(id, { storedId: state.sessionId, fingerprint: await history(), pending: false })
+                await settle()
                 terminal = true
                 resolve()
               }
@@ -259,7 +282,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
               // Extension commands may start independent work: require idle before clearing uncertainty.
               state = await client.request('get_state')
               verifyState(state)
-              await mappings.put(id, { storedId: state.sessionId, fingerprint: await history(), pending: false })
+              await settle()
               terminal = true
               resolve()
             } else if (reply?.disposition !== 'started') reject(new Error('Pi did not start this input; reconciliation required'))

@@ -76,9 +76,51 @@ is recorded above.
   this view; the abandonment record does not claim it was undelivered.
 - The original checkpoint-retention claim was incomplete: a streamed follow-up
   overwrote the shared checkpoint slot. The safety follow-up below fixes it.
-- Pi has the same unknown-outcome gate but no discard action yet; the button is
-  rendered for Hermes views only.
+- Pi discard exists too (see the Pi section below); it shares the same closure and
+  refusal rules.
 - No automatic recovery, no transcript replay, and no central approval change.
+
+## Pi discard (2026-10-24)
+
+The same owner action now exists for Pi-owned views. `POST /api/pshermes/pi/discard`
+is registered by the shared conversation installer, the runtime exposes `discard`,
+and the client renders the button for both owned runtimes. The local closure moved
+into `src/session-close.js` so Hermes and Pi use one implementation.
+
+Pi specifics:
+
+- Start-up normally refuses a pending view before opening the child. Discard passes
+  a recovery flag so the child reopens, verifies the same native session id, idle
+  state, model and thinking level, and only then proceeds. The fingerprint check is
+  skipped deliberately, because discard re-baselines it afterwards.
+- Settlement used to write `{ storedId, fingerprint, pending }` and thereby drop the
+  abandoned record on the next completed turn. It now preserves it, retiring only
+  the active checkpoint.
+- Pi records `tool/call` and `tool/result` together at settlement, so a crash during
+  a running tool leaves no local tool evidence; discard then closes an ordinary
+  text turn and invents no tool row. An assistant message that advertises a tool
+  call with no local start is still refused, as for Hermes.
+
+Verification:
+
+- Unit regressions: prefix retention through a streamed follow-up and a second
+  runtime instance; refusal without an unknown outcome and while a turn runs; no
+  fabricated tool result after a mid-tool crash; advertised-only refusal.
+- Client regression: the Pi recovery panel offers the button and posts to
+  `/api/pshermes/pi/discard`.
+- Live, isolated profile (own `DSH_HOME`, real Pi 1.4.0 child over RPC): display
+  `session-pshermes-pi-2dbb2408-84bb-4e8e-9677-da4be735cafd`, native
+  `6e4d1faa-11d2-4fd5-ab62-3430390ddcab`. The Host was killed mid-reply with a
+  445-character checkpoint; after restart the view showed **結果未確定** with the
+  button, discard closed the turn as `aborted`, the 445-character prefix stayed
+  visible and byte-identical through a streamed follow-up and completion, and the
+  follow-up reused the same native session id. Earlier settled steps of that same
+  turn (a tool call and two assistant messages) were preserved unchanged.
+- Combined installed-SDK / authenticated-browser suite: **159/159**, zero skips.
+
+Limits: the recorded reason is still the fixed string, only the latest abandonment
+is kept, and a Pi discard still requires the orphaned native turn to be idle
+before it succeeds (retrying after the child settles is expected).
 
 ## Safety follow-up (2026-10-24)
 

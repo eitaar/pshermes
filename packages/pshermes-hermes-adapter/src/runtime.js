@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createProjection } from './projection.js'
 import { historyFingerprint } from './mapping.js'
-import { hostModule } from './host-modules.js'
+import { closeUnfinishedTurn } from './session-close.js'
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -299,37 +299,7 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         nativeSessionId = resumed.session_id
         rememberSettings(resumed.info)
-        // The crashed turn is still open in the durable log; close it as aborted so the same
-        // conversation can accept new input without an invalid turn sequence.
-        const { events } = await ctx.sessionQuery.readSession(sessionId)
-        let openTurn
-        let openStep
-        for (const event of events) {
-          if (event.type === 'turn/start') { openTurn = event.data.turn; openStep = undefined }
-          else if (event.type === 'step/start') openStep = event.data.step
-          else if (event.type === 'step/end') openStep = undefined
-          else if (event.type === 'turn/end') openTurn = undefined
-        }
-        if (events.some(event => event.type === 'tool/call'
-          || (event.type === 'assistant/message' && event.data.message.content.some(part => part.type === 'tool-call')))) {
-          const { ToolCallRecovery, TOOL_OUTCOME_UNKNOWN } = await hostModule('@deepseek-ai/dsh-session')
-          const recovery = new ToolCallRecovery()
-          for (const event of events) recovery.observe(event)
-          const results = recovery.results()
-          // A missing local start is not proof that remote Hermes never ran the tool.
-          if (results.some(event => event.data.error.code !== TOOL_OUTCOME_UNKNOWN)) {
-            throw new Error('Hermes tool start was not recorded; native outcome requires reconciliation')
-          }
-          for (const event of results) session.append('tool/result', event.data, {
-            surfaceOp: event.surfaceOp, sourceEventSeqs: event.sourceEventSeqs,
-          })
-        }
-        if (openTurn !== undefined) {
-          if (openStep !== undefined) session.append('step/end', { turn: openTurn, step: openStep })
-          session.append('turn/end', { turn: openTurn, reason: { kind: 'aborted', reason: { kind: 'abandoned' } } })
-        }
-        // A previous flush may have failed after appending the closure in memory.
-        await ctx.sessions.flush(session)
+        await closeUnfinishedTurn(ctx, session, sessionId)
         // Adopt the current native history as the baseline so this view can continue; any
         // unobserved divergence stays an acknowledged gap (ADR-0130), never a settled turn.
         const { checkpoint: prefix, ...rest } = saved

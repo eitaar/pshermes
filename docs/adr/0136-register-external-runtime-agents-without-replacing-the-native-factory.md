@@ -74,7 +74,9 @@ outcome is unknown and forbids blind retry. A call that only an assistant messag
 advertised, with no local call record, is refused instead: the SDK's
 `TOOL_NOT_STARTED` repair asserts the call never started, which a remote runtime
 cannot establish. Discard never invents a completed or failed tool outcome.
-Discard is Hermes-only for now.
+Both Hermes and Pi-owned views offer this discard; they share one local closure
+implementation, and Pi reopens its child in recovery mode only after verifying the
+same native identity, idle state, model and thinking level.
 
 New display sessions carry the reserved `pshermes-hermes-owned` preset identity
 in their header. It is not a runnable native dsh preset: without the owner plugin,

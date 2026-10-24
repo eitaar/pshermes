@@ -232,6 +232,103 @@ test('Pi effort changes stay session-scoped, while dialogs require an explicit v
   h.runtime.dispose()
 })
 
+test('Pi discard keeps an unknown prefix, closes the turn and re-allows the same native session', async () => {
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const first = host(shared)
+  const run = first.submit().catch(() => {})
+  await admitted(first)
+  first.delta('partial pi prefix')
+  await tick()
+  const crashed = structuredClone(shared)
+  first.runtime.dispose()
+  await run
+  const second = host(crashed)
+  try {
+    assert.equal((await second.runtime.readSettings()).recoveryRequired, true)
+    await assert.rejects(second.runtime.setReasoning('high'), /recovery/)
+    await second.runtime.discard()
+    const saved = crashed.mappings.get(second.id)
+    assert.equal(saved.pending, false)
+    assert.equal(saved.abandoned.reason, 'abandoned by user')
+    assert.deepEqual(saved.abandoned.checkpoint, { turn: 1, text: 'partial pi prefix' })
+    assert.equal(saved.checkpoint, undefined)
+    assert.deepEqual(crashed.events.filter(event => event.type === 'turn/end').map(event => event.data.reason.kind), ['aborted'])
+    assert.equal(crashed.events.some(event => event.type === 'assistant/message'), false)
+    const nativeId = saved.storedId
+    const after = await second.runtime.readSettings()
+    assert.equal(after.recoveryRequired, undefined)
+    assert.deepEqual(after.discarded.checkpoint, { turn: 1, text: 'partial pi prefix' })
+    const again = second.submit()
+    await admitted(second)
+    second.delta('fresh pi prefix')
+    await tick()
+    assert.deepEqual((await second.runtime.readSettings()).discarded.checkpoint, { turn: 1, text: 'partial pi prefix' })
+    second.end('fresh answer')
+    await again
+    assert.equal(crashed.mappings.get(second.id).storedId, nativeId)
+    assert.deepEqual(crashed.events.filter(event => event.type === 'turn/end').map(event => event.data.reason.kind), ['aborted', 'completed'])
+    assert.deepEqual(crashed.mappings.get(second.id).abandoned.checkpoint, { turn: 1, text: 'partial pi prefix' })
+    await assert.rejects(second.runtime.discard(), /unknown-outcome/)
+  } finally { second.runtime.dispose() }
+})
+
+test('Pi discard never fabricates tool evidence, and refuses a call that only an assistant message advertised', async () => {
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const first = host(shared)
+  const run = first.submit().catch(() => {})
+  await admitted(first)
+  first.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'using read' }] } })
+  first.emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'README.md' } })
+  await tick(); await tick()
+  const crashed = structuredClone(shared)
+  first.runtime.dispose()
+  await run
+  const second = host(crashed)
+  try {
+    // Pi records tool calls only at settlement, so a crash mid-tool leaves no local evidence.
+    await second.runtime.discard()
+    assert.equal(crashed.events.some(event => event.type === 'tool/result'), false)
+    assert.equal(crashed.mappings.get(second.id).pending, false)
+    assert.deepEqual(crashed.events.filter(event => event.type === 'turn/end').map(event => event.data.reason.kind), ['aborted'])
+  } finally { second.runtime.dispose() }
+})
+
+test('Pi discard refuses a call that only an assistant message advertised', { skip: !process.env.PSHERMES_DSH_ENTRY }, async () => {
+  const original = process.argv[1]
+  process.argv[1] = process.env.PSHERMES_DSH_ENTRY
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const first = host(shared)
+  const run = first.submit().catch(() => {})
+  await admitted(first)
+  const crashed = structuredClone(shared)
+  first.runtime.dispose()
+  await run
+  const advertised = crashed
+  advertised.events.push({ seq: 900, type: 'turn/start', data: { turn: 1 } }, { seq: 901, type: 'step/start', data: { turn: 1, step: 1 } },
+    { seq: 902, type: 'assistant/message', data: { turn: 1, step: 1,
+      message: { id: 'm', role: 'assistant', content: [{ type: 'tool-call', id: 'pi:1:never', name: 'read', arguments: '{}' }] } } })
+  advertised.mappings.set(first.id, { ...advertised.mappings.get(first.id), pending: true, abandoned: undefined })
+  const third = host(advertised)
+  try {
+    await assert.rejects(third.runtime.discard(), /never recorded as started|reconciliation/)
+    assert.equal(advertised.events.filter(event => event.type === 'tool/result').length, 0)
+    assert.equal(advertised.mappings.get(first.id).pending, true)
+  } finally { third.runtime.dispose(); process.argv[1] = original }
+})
+
+test('Pi discard refuses without an unknown outcome or while a turn is running', async () => {
+  const h = host()
+  try {
+    await assert.rejects(h.runtime.discard(), /unknown-outcome/)
+    const run = h.submit().catch(() => {})
+    await admitted(h)
+    await assert.rejects(h.runtime.discard(), /busy|running/)
+    h.end('done')
+    await run
+    assert.equal(h.mappings.get(h.id).pending, false)
+  } finally { h.runtime.dispose() }
+})
+
 test('Pi transport preserves Unicode separators and correlates out-of-order responses; exit rejects pending requests', async () => {
   const child = new EventEmitter()
   child.stdout = new PassThrough(); child.stderr = new PassThrough()

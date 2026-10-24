@@ -45,6 +45,7 @@ export async function apply(ctx, config = {}) {
     },
     readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort) : undefined,
+    discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
     respondUI: async (id, input) => {
       const handle = ctx.sessions.get(id) && piHandles.get(id)
       if (!handle) return false

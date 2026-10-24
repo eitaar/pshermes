@@ -118,7 +118,7 @@ if (mode === 'seed') {
   if (mode === 'discard') await runtime.discard()
   else if (mode === 'refuse-tool') {
     const before = session.snapshotEvents()
-    await assert.rejects(runtime.discard(), /start.*record|not.started/)
+    await assert.rejects(runtime.discard(), /never recorded as started|reconciliation/)
     assert.equal(mappings.get(id).pending, true)
     assert.deepEqual(session.snapshotEvents(), before)
   } else {
