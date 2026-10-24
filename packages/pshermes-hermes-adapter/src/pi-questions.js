@@ -1,10 +1,65 @@
 /** Present Pi's existing RPC dialogs through dsh's scoped question composer. */
+
+// Pi's RPC walker flattens a question into one dialog: numbered option lines and,
+// for multi-select, this fixed placeholder. shortcut: pinned to
+// @juicesharp/rpiv-ask-user-question's walker text; unmatched shapes stay plain text.
+const MULTI_PLACEHOLDER = '1,3; custom answer'
+const NUMBERED = /^(\d+)\. (.+)$/
+
+/** Split numbered option lines, or undefined when they are not a numbered list. */
+function numbered(list) {
+  const options = []
+  for (const line of list) {
+    const match = NUMBERED.exec(line)
+    if (!match || Number(match[1]) !== options.length + 1) return undefined
+    options.push({ line, label: match[2] })
+  }
+  return options.length ? options : undefined
+}
+
+/** Recover a flattened question: its text, its options and whether it was multi-select. */
+function walker(dialog) {
+  if (dialog.method === 'select') {
+    const options = numbered(dialog.options ?? [])
+    if (!options || options.length < 2) return undefined
+    // The walker appends a bare free-text row; dsh's composer already offers one.
+    const last = options.at(-1)
+    if (last.label.includes(' — ')) return options.length ? { options } : undefined
+    return { options: options.slice(0, -1) }
+  }
+  if (dialog.method !== 'input' || dialog.placeholder !== MULTI_PLACEHOLDER) return undefined
+  const blocks = (dialog.title ?? '').split('\n\n')
+  const options = numbered((blocks.at(-2) ?? '').split('\n'))
+  if (!options) return undefined
+  return { multiSelect: true, options, question: blocks.slice(0, -2).join('\n\n') }
+}
+
+/** Pi's walker reads 1-based option numbers, with an optional `; free text` suffix. */
+function encodeSelection(options, answer) {
+  const picked = answer.selected.map(label => options.findIndex(option => option.label === label) + 1).filter(index => index > 0)
+  const custom = typeof answer.custom === 'string' ? answer.custom.trim() : ''
+  if (!picked.length) return custom
+  return custom ? `${picked.join(',')}; ${custom}` : picked.join(',')
+}
+
 export async function askPiQuestion(service, agent, dialog, signal) {
-  const options = dialog.method === 'confirm' ? ['Yes', 'No'] : dialog.options
+  const flattened = walker(dialog)
+  const values = new Map()
   const question = { id: dialog.id, question: dialog.title || 'Pi' }
-  if (options) question.options = options.map(label => ({ label }))
-  // The standard composer has no prefill API; keep the original text visible, never submit it automatically.
-  const detail = [dialog.message, dialog.placeholder, dialog.prefill].filter(value => typeof value === 'string' && value.length).join('\n\n')
+  if (dialog.method === 'confirm') {
+    for (const [label, confirmed] of [['Yes', true], ['No', false]]) values.set(label, { confirmed })
+    question.options = [...values.keys()].map(label => ({ label }))
+  } else if (flattened) {
+    for (const option of flattened.options) values.set(option.label, flattened.multiSelect ? undefined : { value: option.line })
+    question.question = flattened.question || question.question
+    if (flattened.multiSelect) question.multiSelect = true
+    question.options = flattened.options.map(option => ({ label: option.label }))
+  } else if (dialog.options) {
+    for (const option of dialog.options) values.set(option, { value: option })
+    question.options = dialog.options.map(label => ({ label }))
+  }
+  // The stock composer has no prefill API; keep the original text visible, never submit it automatically.
+  const detail = flattened ? undefined : [dialog.message, dialog.placeholder, dialog.prefill].filter(value => typeof value === 'string' && value.length).join('\n\n')
   if (detail) question.detail = detail
   let result
   try { result = await service.ask({ agent, questions: [question], signal }) }
@@ -15,12 +70,18 @@ export async function askPiQuestion(service, agent, dialog, signal) {
   const answer = result?.answers?.[0]
   if (result?.answers?.length !== 1 || answer?.id !== dialog.id || !Array.isArray(answer.selected)) throw new Error('Invalid dsh question answer')
   if (!answer.selected.length && !answer.custom) return { cancelled: true }
-  if (dialog.method === 'select' && !answer.selected.length && typeof answer.custom === 'string') return { cancelled: false, value: answer.custom }
-  if (dialog.method === 'confirm' && !answer.selected.length) return { cancelled: true }
-  if (options) {
-    if (answer.selected.length !== 1 || !options.includes(answer.selected[0]) || answer.custom) throw new Error('Choose one of the offered Pi options')
-    return dialog.method === 'confirm' ? { cancelled: false, confirmed: answer.selected[0] === 'Yes' }
-      : { cancelled: false, value: answer.selected[0] }
+  if (flattened?.multiSelect) {
+    if (answer.selected.some(label => !values.has(label))) throw new Error('Choose one of the offered Pi options')
+    return { cancelled: false, value: encodeSelection(flattened.options, answer) }
+  }
+  if (dialog.method === 'select' && !answer.selected.length) return { cancelled: false, value: answer.custom }
+  if (dialog.method === 'confirm') {
+    const chosen = values.get(answer.selected[0])
+    return chosen && !answer.custom ? { cancelled: false, ...chosen } : { cancelled: true }
+  }
+  if (values.size) {
+    if (answer.selected.length !== 1 || !values.has(answer.selected[0]) || answer.custom) throw new Error('Choose one of the offered Pi options')
+    return { cancelled: false, ...values.get(answer.selected[0]) }
   }
   if (answer.selected.length || typeof answer.custom !== 'string') throw new Error('Pi needs a text answer')
   return { cancelled: false, value: answer.custom }

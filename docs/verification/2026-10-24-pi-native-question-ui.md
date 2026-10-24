@@ -10,10 +10,13 @@ Scope: replace the adapter's custom Pi question form, reusing the existing Pi RP
 - `src/agent.js`: a Pi-only scoped plugin declares `inject: ['userQuestions']`
   and calls `ctx.userQuestions.ask` with the exact registered live Agent.
   No global question listener or native dsh factory replacement is installed.
-- `src/pi-questions.js`: maps Pi's `select`, `confirm`, `input` and `editor`
-  requests to standard questions, then maps explicit answers back to Pi's
-  existing `value`, `confirmed` or `cancelled` response. Custom text is supported;
-  confirmation requires an offered Yes or No, never inferred assent.
+- `src/pi-questions.js`: recognises the walker's flattened dialog shape. A
+  numbered `select` shows clean labels (its bare free-text row is dropped, since
+  dsh offers one) and answers with the exact offered line; a numbered `input`
+  with the walker's fixed multi-select placeholder becomes a native
+  `multiSelect` question, answered with 1-based option numbers plus an optional
+  `; text` suffix. Anything unrecognised stays an ordinary question. Custom text
+  is supported; confirmation requires an offered Yes or No, never inferred assent.
 - `src/pi-runtime.js`: dispatches existing dialog records to that presentation
   callback. Each request has its own cancellation lifetime. Stop sends a
   cancelled response; timeout, child exit, settlement and disposal remove the
@@ -61,6 +64,7 @@ On dedicated view `session-pshermes-pi-47c63afd-ba73-47b8-894e-71a7209fa0fa`:
 | Dismiss all questions | `cancelled: true` |
 | Select No on confirmation | `false`, not approval |
 | Submit `Native free text` | Exact text |
+| Check two boxes of a multi-select, Submit | `kind: multi` with those two labels; encoding is `1,3` |
 | Let a 3-second dialog expire | `undefined` (fixture reports null), card removed |
 
 The browser regression asserts the exact selected view, the stock
@@ -74,23 +78,44 @@ answering questions created no uncertain turn and no resend was attempted. The
 verification Host was then stopped by its recorded PID after checking its
 profile, and its private browser session was closed.
 
+## Model-driven question turn in the ordinary preview
+
+Beyond the fixture, one real Pi model turn on the ordinary preview Host asked two
+questions through the installed tool (no verification extension loaded):
+
+- View `session-pshermes-pi-a97a3d3c-58c3-472f-a30d-fbd06ff10dfa`, model
+  `zai-org/GLM-5.3-Flash`, thinking level `off`.
+- The first question rendered the stock radio card with `Tea` and `Coffee` and no
+  duplicate free-text row; the second rendered three real checkbox rows for
+  `Milk`, `Sugar`, `Lemon`.
+- Answering Coffee, then Milk, made the model continue with the single line
+  `Coffee with milk.`, so both answers crossed `extension_ui_response` into the
+  model's tool result.
+- Verifying that the walker asks one question at a time: the second card appeared
+  only after the first settled, and `Next question` stayed disabled.
+
+This used one small paid turn; no other test in this document requires model
+inference.
+
 ## Tests
 
 - `test/pi-questions.test.js`: selection, exact owner/signal, native text, No,
-  skip/cancellation, typed alternative, malformed answers, missing providers and
-  editor original-text retention.
+  skip/cancellation, typed alternative, flattened single-select labels, flattened
+  multi-select checkbox encoding, unrecognised shapes, malformed answers, missing
+  providers and editor original-text retention.
 - `test/pi.test.js`: no automatic answer, existing RPC replies, duplicate
   rejection, native typed alternatives, expiry, exit, disposal, Stop and
   unavailable-answerer failure. These tests exercise the same runtime entry
   point as real Pi dialog events.
 - `test/agent.test.js`: native question service gets the exact registered owner.
-- Full installed-SDK plus ordinary preview browser run: **196 passed, 0 failed,
-  1 skipped**, out of 197. The one skip is the isolated question fixture below.
+- Full installed-SDK plus ordinary preview browser run: **199 passed, 0 failed,
+  1 skipped**, out of 200. The one skip is the isolated question fixture below.
 - Separate `test/pi-question-browser.test.js` run against the isolated real-Pi
-  fixture: **1 passed, 0 failed, 0 skipped**, covering the six interactions above.
-  It is opt-in via `PSHERMES_PI_QUESTION_VIEW` plus the normal browser entry and
-  session environment variables. All 197 distinct tests therefore passed across
-  the two environments; no claim of a single zero-skip suite is made.
+  fixture: **1 passed, 0 failed, 0 skipped**, covering the seven interactions
+  above including multi-select checkboxes. It is opt-in via
+  `PSHERMES_PI_QUESTION_VIEW` plus the normal browser entry and session
+  environment variables. All 200 distinct tests therefore passed across the two
+  environments; no claim of a single zero-skip suite is made.
 - The first combined run exposed a pre-existing browser-fixture budget of 16s
   for Pi cold startup. The child subsequently became ready; the fixture now
   allows the same 90s startup budget as the existing RPC transport. No production
@@ -100,9 +125,13 @@ profile, and its private browser session was closed.
 
 ## Limits
 
-- Pi's RPC questionnaire walker remains sequential. It still turns multi-select
-  into a text/numbers prompt; this change does not reconstruct tabbed question
-  batches or add native checkbox semantics.
+- Pi's RPC walker asks batch questions one at a time: a two-question tool call
+  shows two successive cards, never one tabbed batch. A multi-select question
+  settles only when the owner presses Submit, so checking boxes alone does not
+  send an answer.
+- Flattened-dialog recognition is pinned to the installed extension's numbered
+  text. A wording change upstream degrades to a plain text question rather than
+  misreporting an answer.
 - Standard dsh questions expose no editor default-value API. Pi editor prefill
   remains visible as supporting detail, not prefilled or automatically submitted.
 - The live fixture invokes the real installed tool without a model. A new

@@ -20,10 +20,16 @@ test('Pi questions use the real dsh composer and return native selections, text,
   const results = `Array.from(document.querySelectorAll('[data-state="ok"]')).filter(n => n.textContent.includes('QUESTION_RESULT:'))`
   const run = args => {
     owner()
+    // A leftover card from an interrupted run would cover the composer.
+    if (browser('eval', '!!document.querySelector("[role=radiogroup],[role=group]")')) {
+      browser('click', 'button[aria-label="Dismiss all questions"]')
+      browser('wait', '--fn', '!document.querySelector("[role=radiogroup],[role=group]")')
+    }
     const count = browser('eval', `${results}.length`)
     browser('focus', '[role=textbox]')
     browser('press', 'Control+a')
     browser('press', 'Backspace')
+    assert.equal(browser('eval', 'document.querySelector("[role=textbox]").innerText.trim()'), '')
     browser('type', '[role=textbox]', '/pshermes-question-test')
     browser('wait', '[role=option]')
     browser('press', 'Enter')
@@ -39,7 +45,7 @@ test('Pi questions use the real dsh composer and return native selections, text,
   }
   const submit = () => browser('find', 'role', 'button', 'click', '--name', 'Submit', '--exact')
   const native = () => {
-    browser('wait', '[role=radiogroup]')
+    browser('wait', '--fn', '!!document.querySelector("[role=radiogroup],[role=group]")')
     owner()
     assert.equal(browser('eval', `!!document.querySelector('style[data-plugin-css="@deepseek-ai/dsh-client-ui-user-questions/QuestionComposer.module.css"]')`), true)
     assert.equal(browser('eval', '!!document.querySelector("[data-pshermes-pi-dialog]")'), false)
@@ -47,7 +53,7 @@ test('Pi questions use the real dsh composer and return native selections, text,
 
   let count = run()
   native()
-  browser('find', 'role', 'radio', 'click', '--name', '2. Second — Second value', '--exact')
+  browser('find', 'role', 'radio', 'click', '--name', 'Second — Second value', '--exact')
   submit()
   assert.match(submitted(count), /"kind":"option","answer":"Second"/)
 
@@ -73,6 +79,14 @@ test('Pi questions use the real dsh composer and return native selections, text,
   browser('fill', 'textarea[placeholder="Type your answer"]', 'Native free text')
   submit()
   assert.match(submitted(count), /QUESTION_RESULT:"Native free text"/)
+
+  count = run('multi')
+  native()
+  assert.equal(browser('eval', `document.querySelectorAll('[role=checkbox]').length >= 3`), true, 'multi-select renders native checkbox rows')
+  browser('find', 'role', 'checkbox', 'click', '--name', 'Apple — fruit', '--exact')
+  browser('find', 'role', 'checkbox', 'click', '--name', 'Cod — fish', '--exact')
+  submit()
+  assert.match(submitted(count), /"kind":"multi".*"Apple".*"Cod"/)
 
   count = run('timeout')
   native()

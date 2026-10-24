@@ -39,6 +39,43 @@ test('the native composer can type a custom selection or skip without inventing 
   assert.deepEqual(await askPiQuestion(service({ custom: 'Yes please' }), {}, { ...dialog, method: 'confirm' }), { cancelled: true })
 })
 
+test('a flattened single-select shows clean native radios and answers with the exact offered line', async () => {
+  let request
+  const result = await askPiQuestion({ ask: async value => {
+    request = value
+    return { answers: [{ id: 'q', selected: ['Block — denies'] }] }
+  } }, {}, { id: 'q', method: 'select', title: '[Perm] Allow?',
+    options: ['1. Allow — permits', '2. Block — denies', '3. Type something.'] })
+  assert.deepEqual(request.questions, [{ id: 'q', question: '[Perm] Allow?',
+    options: [{ label: 'Allow — permits' }, { label: 'Block — denies' }] }])
+  assert.deepEqual(result, { cancelled: false, value: '2. Block — denies' })
+})
+
+test('a flattened multi-select becomes a native checkbox question and encodes Pi option numbers', async () => {
+  const ask = (selected, custom) => ({ ask: async value => {
+    assert.deepEqual(value.questions, [{ id: 'm', question: 'Pick some', multiSelect: true,
+      options: [{ label: 'Apple — fruit' }, { label: 'Carrot — root' }, { label: 'Cod — fish' }] }])
+    return { answers: [{ id: 'm', selected, ...(custom === undefined ? {} : { custom }) }] }
+  } })
+  const dialog = { id: 'm', method: 'input', placeholder: '1,3; custom answer',
+    title: 'Pick some\n\n1. Apple — fruit\n2. Carrot — root\n3. Cod — fish\n\nEnter the numbers' }
+  assert.deepEqual(await askPiQuestion(ask(['Apple — fruit', 'Cod — fish']), {}, dialog), { cancelled: false, value: '1,3' })
+  assert.deepEqual(await askPiQuestion(ask(['Carrot — root'], 'and salt'), {}, dialog), { cancelled: false, value: '2; and salt' })
+  assert.deepEqual(await askPiQuestion(ask([], 'only text'), {}, dialog), { cancelled: false, value: 'only text' })
+  assert.deepEqual(await askPiQuestion(ask([], ''), {}, dialog), { cancelled: true })
+  await assert.rejects(askPiQuestion(ask(['invented']), {}, dialog), /offered/)
+})
+
+test('unrecognised flattened text stays an ordinary question instead of inventing options', async () => {
+  let request
+  const result = await askPiQuestion({ ask: async value => {
+    request = value
+    return { answers: [{ id: 't', selected: [], custom: 'as typed' }] }
+  } }, {}, { id: 't', method: 'input', placeholder: 'say something', title: 'Just ask' })
+  assert.deepEqual(request.questions, [{ id: 't', question: 'Just ask', detail: 'say something' }])
+  assert.deepEqual(result, { cancelled: false, value: 'as typed' })
+})
+
 test('editor prefills remain visible as detail, never become an unchosen answer', async () => {
   let request
   const result = await askPiQuestion({ ask: async value => {

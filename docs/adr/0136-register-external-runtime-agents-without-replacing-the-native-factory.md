@@ -125,10 +125,21 @@ form is removed. Explicit selection, typed text, No and cancellation return over
 the existing `extension_ui_response` path, never through a second agent loop.
 Stop, native dialog expiry, child exit and disposal close the matching question
 lifetime; late or duplicate answers cannot settle it again. No missing answerer
-or transport failure authorizes an action. The Pi RPC walker's sequential
-questions and text-based multi-select remain unchanged. Editor prefill is shown
-as supporting detail because the stock composer has no default-value API; it is
-never silently treated as a submitted answer.
+or transport failure authorizes an action. Editor prefill is shown as supporting
+detail because the stock composer has no default-value API; it is never silently
+treated as a submitted answer.
+
+Pi's RPC walker flattens a question into one text dialog: numbered option lines
+and, for multi-select, a fixed free-text placeholder. The adapter recognises
+that documented shape and presents the recovered options as the matching native
+control, so multi-select becomes real checkbox rows and the walker's own
+free-text row is dropped in favour of dsh's. A typed alternative is encoded as
+1-based option numbers with an optional `; text` suffix, exactly what the walker
+parses. This is a pinned-text adaptation, not a second protocol: an unrecognised
+shape stays an ordinary question, and a different Pi or extension version simply
+loses the option rendering rather than misreporting an answer. Batch questions
+still arrive one at a time because the walker asks sequentially, and a
+multi-select settles only when the owner presses Submit.
 The native factory and prompt method stay untouched. A lifecycle-scoped guard
 on Host session creation prevents native blank restoration from recomposing an
 owned handle before the client guard loads: matching explicit ownership returns
