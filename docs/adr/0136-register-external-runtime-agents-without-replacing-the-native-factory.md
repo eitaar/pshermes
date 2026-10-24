@@ -57,13 +57,19 @@ general unified-event-cache retention policy or full history reconciliation.
 Recovery for an unknown outcome is exactly one owner action: **discard**. It
 requires an idle native session with the same stored identity, closes the
 still-open durable turn as aborted (never completed or failed, never a fabricated
-assistant message), records `abandoned: { at, reason: 'abandoned by user' }`,
+assistant message), records `abandoned: { at, reason: 'abandoned by user', checkpoint? }`,
 clears `pending`, and re-baselines the history fingerprint to the native history
 observed at that moment so the same conversation can continue. That record is a
 user declaration, not native proof of non-delivery; a reply produced while the
 Host was down stays undisplayed rather than being claimed as undelivered. An
-abandoned turn keeps its labelled prefix after later settlement because it has no
-durable message of its own. Discard is Hermes-only for now.
+abandoned turn keeps its labelled prefix in `abandoned.checkpoint`, separate from
+the active turn's checkpoint, after later streaming, settlement and restart.
+The closure is always flushed before committing the index, including a retry
+after a failed flush. Before the index commit, a crash leaves pending true and
+requires an explicit retry; after commit the discard remains effective even if
+the response was lost. A partial log with unresolved tool calls is refused before
+any closure is appended, rather than inventing tool outcomes or publishing an
+invalid lifecycle. Discard is Hermes-only for now.
 
 New display sessions carry the reserved `pshermes-hermes-owned` preset identity
 in their header. It is not a runnable native dsh preset: without the owner plugin,

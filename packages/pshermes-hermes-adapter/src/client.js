@@ -197,7 +197,7 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? '破棄できませんでした')
           if (!snapshot.value) return
           setSnapshot({ sessionId, value: { ...snapshot.value, recoveryRequired: false,
-            discarded: { at: Date.now(), reason: 'abandoned by user' } } })
+            discarded: { at: Date.now(), reason: 'abandoned by user', checkpoint: snapshot.value.checkpoint } } })
         } catch (cause) { setError(cause.message) } finally { setDiscarding(false) }
       }
       if (!owned) return null
@@ -234,11 +234,11 @@ window.__ModuleLoader__.load({
             error && jsx('span', { role: 'alert', children: error }),
           ] }),
           // A discarded turn keeps its observed text, labelled as abandoned; delivery stays unproven.
-          !value?.recoveryRequired && !!value?.discarded && jsxs('span', { role: 'status', 'data-pshermes-discarded': sessionId, children: [
+          !!value?.discarded && jsxs('span', { role: 'status', 'data-pshermes-discarded': sessionId, children: [
             jsx('span', { children: '破棄済み — 未確認のターンです。自動再送はしていません' }),
-            value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
+            value.discarded.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
               style: { display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '160px', overflow: 'auto' },
-              children: value.checkpoint.text }),
+              children: value.discarded.checkpoint.text }),
           ] }),
         ] })
     }

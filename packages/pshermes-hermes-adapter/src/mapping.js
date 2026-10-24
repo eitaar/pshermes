@@ -17,7 +17,9 @@ export async function openMappings(ctx, harness = 'hermes') {
   const spec = defineDomain({ name: `pshermes_${harness}`, version: 1, tables: {
     sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(),
       checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
-      abandoned: z.object({ at: z.number(), reason: z.string().max(200) }).optional(),
+      abandoned: z.object({ at: z.number(), reason: z.string().max(200),
+        checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
+      }).optional(),
     })),
     views: domainTable(z.object({ cwd: z.string().min(1),
       modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),
@@ -29,7 +31,16 @@ export async function openMappings(ctx, harness = 'hermes') {
   const table = domain.table('sessions')
   const views = domain.table('views')
   return {
-    get: id => table.get(id), put: (id, value) => table.put(id, spec.tables.sessions.valueSchema.parse(value)),
+    get: id => {
+      const saved = table.get(id)
+      // Older idle rows shared one slot for live and abandoned text; archive it before the next write.
+      if (saved?.abandoned && !saved.pending && saved.checkpoint && !saved.abandoned.checkpoint) {
+        const { checkpoint, ...rest } = saved
+        return { ...rest, abandoned: { ...saved.abandoned, checkpoint } }
+      }
+      return saved
+    },
+    put: (id, value) => table.put(id, spec.tables.sessions.valueSchema.parse(value)),
     views: () => [...views.entries()], rememberView: (id, value) => views.put(id, spec.tables.views.valueSchema.parse(value)),
     close: () => domain.close(),
   }

@@ -47,7 +47,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
   const ctx = {
     logger: () => ({ info() {}, error() {} }),
-    sessions: { get: () => session, flush: async () => {} },
+    sessions: { get: () => session, flush: overrides.flush ?? (async () => {}) },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) },
     agents: {
       get: id => registry.get(id),
@@ -239,6 +239,8 @@ test('discarding an unknown-outcome turn keeps its prefix and re-allows the same
     first.delta('observed prefix')
     await tick()
     const crashed = structuredClone(first.shared)
+    await assert.rejects(first.discard(), /busy|running/)
+    assert.deepEqual(first.shared.mapping.get(sessionId), crashed.mapping.get(sessionId))
     second = await host(crashed)
     assert.equal((await second.readSettings()).recoveryRequired, true)
     await second.discard()
@@ -247,7 +249,8 @@ test('discarding an unknown-outcome turn keeps its prefix and re-allows the same
     assert.equal(saved.storedId, 'stored-1')
     assert.equal(saved.abandoned.reason, 'abandoned by user')
     assert.equal(typeof saved.abandoned.at, 'number')
-    assert.deepEqual(saved.checkpoint, { turn: 1, text: 'observed prefix' })
+    assert.equal(saved.checkpoint, undefined)
+    assert.deepEqual(saved.abandoned.checkpoint, { turn: 1, text: 'observed prefix' })
     // The crashed turn stays visibly unsettled: it is closed as aborted, never completed or failed.
     assert.deepEqual(crashed.events.filter(e => /^turn\/|^step\//.test(e.type))
       .map(e => [e.type, e.data.turn, e.data.step ?? e.data.reason?.kind ?? '']),
@@ -257,18 +260,44 @@ test('discarding an unknown-outcome turn keeps its prefix and re-allows the same
     const after = await second.readSettings()
     assert.equal(after.recoveryRequired, undefined)
     assert.deepEqual(after.discarded, saved.abandoned)
-    assert.deepEqual(after.checkpoint, { turn: 1, text: 'observed prefix' })
+    assert.equal(after.checkpoint, undefined)
+    assert.deepEqual(after.discarded.checkpoint, { turn: 1, text: 'observed prefix' })
     second.agent.followup(message('after discard'))
     await tick()
+    second.delta('follow-up prefix')
+    await tick()
+    assert.deepEqual((await second.readSettings()).discarded.checkpoint, { turn: 1, text: 'observed prefix' })
     second.complete('fresh')
     await second.agent.whenIdle()
     assert.equal(crashed.requests.filter(r => r.method === 'prompt.submit').length, 2)
     assert.deepEqual(crashed.events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind), ['aborted', 'completed'])
     // The abandoned turn never got a durable message, so its labelled prefix is kept.
-    assert.deepEqual(crashed.mapping.get(sessionId).checkpoint, { turn: 1, text: 'observed prefix' })
+    assert.equal(crashed.mapping.get(sessionId).checkpoint, undefined)
+    assert.deepEqual(crashed.mapping.get(sessionId).abandoned.checkpoint, { turn: 1, text: 'observed prefix' })
     assert.equal(second.notifications.some(n => n.name === 'agent/error'), false)
     await assert.rejects(second.discard(), /unknown-outcome/)
+    await second.dispose()
+    second = await host(crashed)
+    assert.deepEqual((await second.readSettings()).discarded, saved.abandoned)
   } finally { await second?.dispose(); await first.dispose() }
+})
+
+test('retrying discard after a failed flush must flush the already-appended closure before unblocking', async () => {
+  const shared = state()
+  shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: 'old', pending: true,
+    checkpoint: { turn: 1, text: 'retained' } })
+  shared.events.push({ type: 'turn/start', data: { turn: 1 } }, { type: 'step/start', data: { turn: 1, step: 1 } })
+  let flushes = 0
+  const h = await host(shared, { flush: async () => { if (++flushes === 1) throw new Error('flush failed') } })
+  try {
+    await assert.rejects(h.discard(), /flush failed/)
+    assert.equal(shared.mapping.get(sessionId).pending, true)
+    await h.discard()
+    assert.equal(flushes, 2, 'an in-memory closed turn is not proof of a durable closure')
+    assert.equal(shared.events.filter(e => e.type === 'turn/end').length, 1)
+    assert.equal(shared.mapping.get(sessionId).pending, false)
+    assert.deepEqual((await h.readSettings()).discarded.checkpoint, { turn: 1, text: 'retained' })
+  } finally { await h.dispose() }
 })
 
 test('a discard that cannot prove an idle native session changes nothing', async () => {

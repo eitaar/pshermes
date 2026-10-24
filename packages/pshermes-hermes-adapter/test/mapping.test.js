@@ -58,6 +58,15 @@ test('mapping declaration is accepted by the installed Host SDK', { skip: !proce
     assert.equal(mappings.get('test').storedId, 'stored');
     await mappings.put('partial', { storedId: 'stored', fingerprint: 'hash', pending: true, checkpoint: { turn: 2, text: 'prefix' } });
     assert.deepEqual(mappings.get('partial').checkpoint, { turn: 2, text: 'prefix' });
+    await mappings.put('abandoned', { storedId: 'stored', fingerprint: 'hash', pending: false,
+      abandoned: { at: 1, reason: 'abandoned by user', checkpoint: { turn: 2, text: 'archived' } } });
+    assert.deepEqual(mappings.get('abandoned').abandoned.checkpoint, { turn: 2, text: 'archived' });
+    await mappings.put('legacy', { storedId: 'stored', fingerprint: 'hash', pending: false,
+      abandoned: { at: 1, reason: 'abandoned by user' }, checkpoint: { turn: 2, text: 'legacy prefix' } });
+    assert.equal(mappings.get('legacy').checkpoint, undefined);
+    assert.deepEqual(mappings.get('legacy').abandoned.checkpoint, { turn: 2, text: 'legacy prefix' });
+    assert.throws(() => mappings.put('oversized-archive', { storedId: 'stored', fingerprint: 'hash', pending: false,
+      abandoned: { at: 1, reason: 'abandoned by user', checkpoint: { turn: 2, text: 'x'.repeat(1_000_001) } } }));
     assert.throws(() => mappings.put('oversized', { storedId: 'stored', fingerprint: 'hash', pending: true, checkpoint: { turn: 2, text: 'x'.repeat(1_000_001) } }));
     assert.equal(mappings.get('oversized'), undefined, 'never poison a store that validates only on reopen');
     await mappings.close();

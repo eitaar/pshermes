@@ -169,10 +169,16 @@ test('an unknown-outcome view offers one explicit discard and then shows it as a
     .find(child => child?.props?.['data-pshermes-discard'])
   await refusedButton.props.onClick()
   const discarded = await load({ sessions, settings: { status: 'ready', model: 'native-model', observedAt: 0,
-    discarded: { at: 1, reason: 'abandoned by user' }, checkpoint } })
+    discarded: { at: 1, reason: 'abandoned by user', checkpoint } } })
   const banner = discarded.renderSettings().props.children.find(child => child?.props?.['data-pshermes-discarded'])
   assert.match(banner.props.children[0].props.children, /破棄済み.*自動再送はしていません/)
   assert.equal(banner.props.children[1].props.children, 'partial answer')
+  const pending = await load({ sessions, settings: { status: 'unavailable', recoveryRequired: true,
+    checkpoint: { turn: 3, text: 'new uncertain prefix' },
+    discarded: { at: 1, reason: 'abandoned by user', checkpoint } } })
+  const children = pending.renderSettings().props.children
+  assert.equal(children.find(child => child?.props?.['data-pshermes-discarded']).props.children[1].props.children, 'partial answer')
+  assert.equal(children.find(child => child?.props?.['data-pshermes-recovery']).props.children[1].props.children, 'new uncertain prefix')
 })
 
 test('switching views does not display another session settings while fetching', async () => {

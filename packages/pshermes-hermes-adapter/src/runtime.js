@@ -182,8 +182,7 @@ export function createRuntime(ctx, config, deps, emit) {
           if (snapshot) await mappings.put(sessionId, { ...saved, checkpoint: snapshot })
           else if (frames.some(frame => frame.type === 'end' && frame.outcome.kind === 'committed')) {
             await ctx.sessions.flush(session)
-            // An abandoned turn has no durable message, so its observed prefix is the only record left.
-            if (saved.checkpoint && !saved.abandoned) {
+            if (saved.checkpoint) {
               const { checkpoint: _checkpoint, ...settled } = saved
               await mappings.put(sessionId, settled)
             }
@@ -304,21 +303,27 @@ export function createRuntime(ctx, config, deps, emit) {
         const { events } = await ctx.sessionQuery.readSession(sessionId)
         let openTurn
         let openStep
+        const unresolvedTools = new Set()
         for (const event of events) {
           if (event.type === 'turn/start') { openTurn = event.data.turn; openStep = undefined }
           else if (event.type === 'step/start') openStep = event.data.step
           else if (event.type === 'step/end') openStep = undefined
           else if (event.type === 'turn/end') openTurn = undefined
+          else if (event.type === 'tool/call') unresolvedTools.add(event.data.callId)
+          else if (event.type === 'tool/result') unresolvedTools.delete(event.data.message.toolCallId)
         }
+        if (unresolvedTools.size) throw new Error('Hermes view has unresolved tool records; recovery required')
         if (openTurn !== undefined) {
           if (openStep !== undefined) session.append('step/end', { turn: openTurn, step: openStep })
           session.append('turn/end', { turn: openTurn, reason: { kind: 'aborted', reason: { kind: 'abandoned' } } })
-          await ctx.sessions.flush(session)
         }
+        // A previous flush may have failed after appending the closure in memory.
+        await ctx.sessions.flush(session)
         // Adopt the current native history as the baseline so this view can continue; any
         // unobserved divergence stays an acknowledged gap (ADR-0130), never a settled turn.
-        await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(gateway)),
-          pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user' } })
+        const { checkpoint: prefix, ...rest } = saved
+        await mappings.put(sessionId, { ...rest, fingerprint: historyFingerprint(await history(gateway)),
+          pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } })
         return { discarded: true }
       } finally { running = false }
     },
@@ -345,10 +350,11 @@ export function createRuntime(ctx, config, deps, emit) {
     },
     async readSettings() {
       const saved = mappings?.get(sessionId)
-      if (!disposed && !running && saved?.pending) return { status: 'unavailable', recoveryRequired: true,
+      const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
+      if (!disposed && !running && saved?.pending) return { status: 'unavailable', recoveryRequired: true, ...discarded,
         ...(saved.checkpoint ? { checkpoint: saved.checkpoint } : {}),
       }
-      if (disposed || (client && client.closed) || backend?.exited?.()) return { status: 'unavailable' }
+      if (disposed || (client && client.closed) || backend?.exited?.()) return { status: 'unavailable', ...discarded }
       if (!nativeSessionId && !mappings?.get(sessionId)) return { status: 'not-started',
         ...(config.modelRoute ? { selectedModel: config.modelRoute.model } : {}),
         ...(config.modelRoute?.reasoningEffort === undefined ? {} : { selectedReasoningEffort: config.modelRoute.reasoningEffort }),
@@ -359,7 +365,6 @@ export function createRuntime(ctx, config, deps, emit) {
         const actual = await gateway.request('config.get', { key: 'reasoning', session_id: nativeSessionId })
         if (typeof actual?.value === 'string' && actual.value.length <= 256) settings.reasoningEffort = actual.value
       }
-      const discarded = saved?.abandoned ? { discarded: saved.abandoned, ...(saved.checkpoint ? { checkpoint: saved.checkpoint } : {}) } : {}
       return settings ? { ...settings, ...discarded } : { status: 'unavailable', ...discarded }
     },
     dispose() {

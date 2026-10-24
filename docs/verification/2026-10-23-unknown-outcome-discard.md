@@ -16,15 +16,17 @@ accept new input.
   same `storedId` and an idle session (no running turn, streaming inflight,
   auto-continue or queue), closes the still-open durable turn as **aborted**
   (`step/end` then `turn/end`, reason `{ kind: 'aborted', reason: { kind: 'abandoned' } }`),
-  then writes `pending: false` plus `abandoned: { at, reason: 'abandoned by user' }`.
+  then writes `pending: false` plus
+  `abandoned: { at, reason: 'abandoned by user', checkpoint? }`.
 - The stored fingerprint is re-baselined to the native history observed at discard
-  time so this conversation can continue. The write is a single `put` after the
-  session flush, so a Host crash during discard leaves the turn pending.
-- `readSettings` now reports `discarded` (with the retained `checkpoint`) for an
+  time so this conversation can continue. The write is a single atomic `put`
+  after the session flush. A crash before the index commit keeps the turn pending;
+  after commit the discard is effective even if its HTTP response was lost.
+- `readSettings` now reports `discarded` (with its own retained `checkpoint`) for an
   abandoned view, and the client renders it as **破棄済み — 未確認のターンです。
   自動再送はしていません** with the same escaped, scrolled prefix.
-- A settled turn no longer deletes the checkpoint when the view was abandoned: an
-  abandoned turn has no durable message, so that text is the only record left.
+- Abandoned text lives inside `abandoned.checkpoint`, separate from the current
+  turn's `checkpoint`. Later streamed output and settlement cannot overwrite it.
 
 This never writes a completed or failed turn for the abandoned turn, never sends
 a prompt, and never creates a replacement conversation. `abandoned by user` is a
@@ -72,8 +74,87 @@ is recorded above.
 - Re-baselining adopts the native history as it exists at discard time. If the
   provider did answer while the Host was down, that reply is never displayed in
   this view; the abandonment record does not claim it was undelivered.
-- Checkpoint retention past a later settlement is unit-covered only; the real
-  browser run that kept a prefix predates that change.
+- The original checkpoint-retention claim was incomplete: a streamed follow-up
+  overwrote the shared checkpoint slot. The safety follow-up below fixes it.
 - Pi has the same unknown-outcome gate but no discard action yet; the button is
   rendered for Hermes views only.
 - No automatic recovery, no transcript replay, and no central approval change.
+
+## Safety follow-up (2026-10-24)
+
+The previous #8 status comment overstated the evidence: no crash-during-discard
+regression existed, and the retention test completed the follow-up without any
+streamed delta. Adding one delta reproduced loss of the original prefix.
+The follow-up separates archived text from the active checkpoint and adds real
+process-kill regressions against the pinned Host storage implementations.
+
+### Repairs and compatibility
+
+- `abandoned.checkpoint` is bounded and schema-validated just like active text.
+  Settings and the UI show the archived prefix even when a later turn is pending.
+  Older idle records with an abandonment and top-level checkpoint are normalized
+  on read and persisted in the new shape on their next write. Text already lost
+  or overwritten by the old implementation cannot be reconstructed.
+- Discard always flushes before clearing pending, including a retry whose closure
+  is already in memory after a failed flush. The old conditional flush incorrectly
+  treated in-memory `turn/end` as proof of persistence.
+- A partial log with an unresolved `tool/call` is refused **before any append**.
+  Closing its step would violate the SDK's lifecycle relationships. No synthetic
+  tool result is invented. This text-focused discard slice therefore does not
+  recover every possible mid-tool crash; #8 stays open for that case.
+
+### Automated crash verification
+
+`test/discard-persistence.test.js` runs the production runtime and mapping module
+in children with real installed `Session`, JSONL/zstd persistence, DomainFacility
+and atomic JSON storage, all under new temporary roots. Only the native gateway
+is a deterministic test double; these are not native-inference crash tests.
+The parent waits for an IPC barrier and kills the child without cleanup:
+
+| Kill point | State on disk | Retry / follow-up |
+| --- | --- | --- |
+| Before session flush | Pending; original open turn and prefix | Explicit discard works; no replay |
+| After session flush | Pending; aborted turn already persisted | No duplicate closure; explicit discard works |
+| Before index commit | Pending; valid aborted turn | Explicit discard works |
+| After index commit / before response | Not pending; prefix archived | No second discard needed; next prompt works |
+| Persisted `step/end` prefix | Pending; step closed, turn open | Exactly one `turn/end`, then new input |
+| Persisted unresolved tool call | Pending; valid open tool lifecycle | Refused with unchanged log and mapping |
+
+Each successful case reopens from disk and passes the installed
+`restoreReleasedV4Artifact` validator, with `aborted / completed` endings,
+unchanged native identity, one intentional new submission and no replay/create/
+interrupt. A separate regression fails the first flush and retries in the same
+Host, requiring a second flush before unblocking.
+
+### Real browser and native inference
+
+A dedicated `DSH_HOME` at `%TEMP%/pshermes-discard-ui-sShWHz/home` isolates all
+view logs and indexes from the user's existing profile. Hermes is attached through
+its normal native gateway; only this dedicated Host was killed, not Hermes.
+No user session log was moved, deleted or rewritten during this follow-up.
+
+- Display identity: `session-pshermes-hermes-fd97b694-d91f-47c2-b8ec-f7ddb08f1382`.
+- Native identity: `20261024_093701_764dc1` (unchanged).
+- Killed the dedicated Host during a real reply with 585 characters checkpointed.
+- Reopened, clicked the real discard button and submitted exactly one follow-up.
+- Follow-up produced `DISCARD-FRESH-CA71`; the original 585-character prefix
+  remained byte-for-byte equal after streamed output, settlement and another Host
+  restart. The retained banner and prefix were checked through the rendered DOM.
+- Native SQLite read-only counts: two user messages and two assistant messages;
+  display: two user messages, one assistant message. The native reply completed
+  while disconnected but is not falsely imported or described as undelivered.
+- Decoded all zstd frames; the installed V4 validator accepts the artifact and
+  endings are `aborted / completed`, with pending false and no active checkpoint.
+
+Final combined installed-SDK / authenticated-browser suite: **147/147**, zero
+skips. Source and new fixture/test syntax checks and `git diff --check` pass
+(apart from Git's LF/CRLF conversion warnings). All eight changed-JavaScript LSP
+probes timed out; this is not evidence of clean LSP diagnostics.
+
+Local evidence: `%TEMP%/pshermes-discard-live-safety.mjs`,
+`pshermes-discard-ui-launch.mjs`, `pshermes-discard-ui-sShWHz/verification.json`,
+`pshermes-discard-safety-after-restart.png`, and
+`pshermes-discard-safety-tests.log`. The scratch verification JSON contains the
+prefix and stays local. LSP probes are inconclusive when they time out; no clean
+LSP claim is made. Power-loss durability and arbitrary byte-level disk corruption
+are not established by process termination at awaited barriers.
