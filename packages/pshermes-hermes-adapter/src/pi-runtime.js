@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { stripVTControlCharacters } from 'node:util'
 import { startPi } from './pi-rpc.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
@@ -33,6 +34,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const session = ctx.sessions.get(id)
   const mappings = deps.mappings
   const dialogs = new Map()
+  const removeDialog = id => {
+    const dialog = dialogs.get(id)
+    if (!dialog) return
+    dialogs.delete(id)
+    clearTimeout(dialog.timer)
+    dialog.lifetime.abort()
+  }
+  const closeDialogs = () => { for (const id of dialogs.keys()) removeDialog(id) }
   let client
   let opening
   let status = 'not-started'
@@ -40,6 +49,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let disposed = false
   let state
   let rejectActive
+  let onOutput
   let recoveryRequired = false
   let revision = 0
   const route = () => config.modelRoute
@@ -72,13 +82,35 @@ export function createPiRuntime(ctx, config, deps, emit) {
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
         modelRoute: route(), ...config.pi,
         onUI: request => {
-          dialogs.set(request.id, request)
-          if (request.timeout) {
-            const timer = setTimeout(() => dialogs.delete(request.id), request.timeout)
-            timer.unref?.()
+          if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
+            let text
+            switch (request.method) {
+              case 'notify': text = request.message; break
+              case 'setWidget': text = request.widgetLines?.join('\n'); break
+              case 'setStatus': text = request.statusText; break
+              case 'set_editor_text': text = request.text; break
+            }
+            onOutput?.(text, request.notifyType === 'error')
+            return
           }
+          const lifetime = new AbortController()
+          const dialog = { ...request, lifetime }
+          dialogs.set(request.id, dialog)
+          if (request.timeout) {
+            dialog.timer = setTimeout(() => removeDialog(request.id), request.timeout)
+            dialog.timer.unref?.()
+          }
+          if (deps.askUI) void Promise.resolve().then(() => deps.askUI(request, lifetime.signal))
+            .then(response => lifetime.signal.aborted ? undefined : respondUI({ id: request.id, ...response }, true))
+            .catch(async error => {
+              if (lifetime.signal.aborted) return
+              deps.onError?.(error)
+              onOutput?.(`Pi question: ${error.message}`, true)
+              try { await respondUI({ id: request.id, cancelled: true }) }
+              catch (failure) { deps.onError?.(failure) }
+            })
         },
-        onExit: error => { status = 'unavailable'; rejectActive?.(error) },
+        onExit: error => { status = 'unavailable'; closeDialogs(); rejectActive?.(error) },
       })
       if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
       state = await client.request('get_state')
@@ -100,15 +132,16 @@ export function createPiRuntime(ctx, config, deps, emit) {
     const { checkpoint: _checkpoint, ...rest } = mappings.get(id)
     await mappings.put(id, { ...rest, storedId: state.sessionId, fingerprint: await history(), pending: false })
   }
-  const respondUI = async input => {
+  // Only dsh's native composer may supply a typed alternative to a select; the legacy HTTP route stays strict.
+  const respondUI = async (input, allowCustom = false) => {
     const request = dialogs.get(input.id)
     if (!request || typeof input.cancelled !== 'boolean'
       || (!input.cancelled && (request.method === 'confirm' ? typeof input.confirmed !== 'boolean'
         : typeof input.value !== 'string' || input.value.length > 100_000
-          || (request.method === 'select' && !request.options?.includes(input.value))))) throw new Error('Pi dialog is no longer available or response is invalid')
+          || (request.method === 'select' && !allowCustom && !request.options?.includes(input.value))))) throw new Error('Pi dialog is no longer available or response is invalid')
+    removeDialog(request.id)
     await client.respond({ id: request.id, ...(input.cancelled ? { cancelled: true }
       : request.method === 'confirm' ? { confirmed: input.confirmed } : { value: input.value }) })
-    dialogs.delete(request.id)
   }
   return {
     start, respondUI,
@@ -178,8 +211,19 @@ export function createPiRuntime(ctx, config, deps, emit) {
       let index = 0
       let stopRequested = false
       let terminal = false
+      const output = []
+      let outputSize = 0
+      let outputError = false
+      const collectOutput = (text, isError = false) => {
+        outputError ||= isError
+        if (typeof text !== 'string' || !text.trim() || outputSize >= 100_000) return
+        const part = stripVTControlCharacters(text).slice(0, 100_000 - outputSize)
+        output.push(part)
+        outputSize += part.length
+      }
       const abort = () => {
         stopRequested = true
+        for (const id of dialogs.keys()) void respondUI({ id, cancelled: true }).catch(error => rejectActive?.(error))
         if (client && status === 'ready') void client.request('clear_queue').then(() => client.request('abort')).catch(error => rejectActive?.(error))
       }
       request.signal?.addEventListener('abort', abort, { once: true })
@@ -225,13 +269,19 @@ export function createPiRuntime(ctx, config, deps, emit) {
         }
         let failure
         let aborted = false
+        onOutput = collectOutput
         await new Promise((resolve, reject) => {
           rejectActive = reject
           timer = setTimeout(() => reject(new Error('Pi turn timed out; outcome unknown, no resend')), 600_000)
           stopEvents = client.onEvent(record => {
             queue = queue.then(async () => {
               if (terminal) return
-              if (record.type === 'message_start' && record.message.role === 'user') startTurn()
+              if (record.type === 'extension_error') collectOutput(record.error ?? 'Pi extension command failed', true)
+              else if (record.type === 'message_end' && record.message.role === 'custom' && record.message.display !== false) {
+                collectOutput(typeof record.message.content === 'string' ? record.message.content
+                  : record.message.content?.filter(part => part.type === 'text').map(part => part.text).join('\n'))
+              }
+              else if (record.type === 'message_start' && record.message.role === 'user') startTurn()
               else if (record.type === 'message_update') {
                 const update = record.assistantMessageEvent
                 if (update.type === 'text_delta' || update.type === 'thinking_delta') await publish(() => projection.accept(
@@ -291,6 +341,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
             } else if (reply?.disposition !== 'started') reject(new Error('Pi did not start this input; reconciliation required'))
           })().catch(reject)
         })
+        if (failure) collectOutput(failure.message, true)
+        return { kind: outputError ? 'error' : 'success', text: output.join('\n\n') }
       } catch (error) {
         terminal = true
         await queue.catch(() => {})
@@ -300,8 +352,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
         throw error
       } finally {
         clearTimeout(timer)
+        closeDialogs()
         stopEvents?.()
         rejectActive = undefined
+        onOutput = undefined
         request.signal?.removeEventListener('abort', abort)
         running = false
       }
@@ -317,9 +371,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
     async runCommand(name, rawInput, signal) {
       if (disposed) throw new Error('Pi adapter disposed')
       const text = `/${name}${rawInput ?? ''}`
-      await this.submit({ requestId: randomUUID(), content: [{ type: 'text', text }], signal })
-      return `/${name} finished`
+      const result = await this.submit({ requestId: randomUUID(), content: [{ type: 'text', text }], signal })
+      if (!result) return { kind: 'error', text: 'Pi command cancelled before submission' }
+      return { ...result, text: result.text || `/${name} completed; Pi returned no text (terminal-only UI is not available over RPC).` }
     },
-    dispose() { disposed = true; status = 'unavailable'; rejectActive?.(new Error('Pi adapter disposed')); client?.close(); dialogs.clear() },
+    dispose() { disposed = true; status = 'unavailable'; rejectActive?.(new Error('Pi adapter disposed')); client?.close(); closeDialogs() },
   }
 }

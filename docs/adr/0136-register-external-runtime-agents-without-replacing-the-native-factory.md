@@ -118,6 +118,17 @@ verify native identity, idle state and conversation history before accepting a
 changed fingerprint. Pi's post-settlement `om.observations.recorded` custom
 records are excluded from that comparison, with their parent links traversed;
 this is a documented conversation comparison, not full extension-state equality.
+Pi's existing RPC dialogs use dsh's native `userQuestions.ask` service, mounted
+through a `userQuestions`-injected plugin in the exact calling Agent's scope.
+The stock question composer owns presentation; the adapter's custom `PiDialog`
+form is removed. Explicit selection, typed text, No and cancellation return over
+the existing `extension_ui_response` path, never through a second agent loop.
+Stop, native dialog expiry, child exit and disposal close the matching question
+lifetime; late or duplicate answers cannot settle it again. No missing answerer
+or transport failure authorizes an action. The Pi RPC walker's sequential
+questions and text-based multi-select remain unchanged. Editor prefill is shown
+as supporting detail because the stock composer has no default-value API; it is
+never silently treated as a submitted answer.
 The native factory and prompt method stay untouched. A lifecycle-scoped guard
 on Host session creation prevents native blank restoration from recomposing an
 owned handle before the client guard loads: matching explicit ownership returns
@@ -168,10 +179,17 @@ silently dropping the requested skill. Preset-only commands (`/compact`,
 
 The runtime's own slash commands join the same scope layer through dsh's command
 registry, which already supports per-agent shadowing, so they never appear in a
-native conversation. Names dsh provides for that Agent are left to dsh instead of
-being replaced silently. Hermes supplies its catalog through `commands.catalog`
-and executes through `slash.exec`; Pi supplies `get_commands` and expands a
-command from the prompt text it is given, which is why its catalog is read after
-the first turn rather than spawning a lazy child to fill a menu. A runtime command
-that rewrites native history leaves the stored fingerprint stale, and the next
-send requires reconciliation like any other native divergence.
+native conversation. Names that conflict with dsh Host commands or client-only
+contributions (`model`, `file`) receive an owner prefix such as `hermes-model`;
+execution resolves that alias back to the native command. Host-only collision
+checks are insufficient because a client-contribution collision rejects the
+whole command popup. All runtime commands accept argument input.
+Hermes supplies its catalog through `commands.catalog` and executes through
+`slash.exec`; Pi supplies `get_commands` and expands a command from the prompt
+text it is given. An active ready Pi view refreshes its catalog without requiring
+a model turn. Commands share the Agent's busy/cancellation boundary. Pi command
+results retain native notification/widget/status text and visible custom
+messages in `command/done`, not a fabricated assistant reply; native extension
+errors remain command errors. RPC does not provide Pi's arbitrary terminal UI.
+A runtime command that rewrites native history leaves the stored fingerprint
+stale, and the next send requires reconciliation like any other native divergence.

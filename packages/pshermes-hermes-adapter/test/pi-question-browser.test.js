@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { test } from 'node:test'
+
+const entry = process.env.PSHERMES_AGENT_BROWSER_ENTRY
+const session = process.env.PSHERMES_BROWSER_SESSION
+const view = process.env.PSHERMES_PI_QUESTION_VIEW
+
+// Opt-in: an isolated Host with a /pshermes-question-test fixture invoking the installed Pi tool.
+// Never install that verification command into the user's preview or ask a model to manufacture UI events.
+test('Pi questions use the real dsh composer and return native selections, text, cancellation and No', {
+  skip: !entry || !session || !view,
+}, () => {
+  const browser = (...args) => {
+    const result = JSON.parse(execFileSync(process.execPath, [entry, '--session', session, ...args, '--json'], { encoding: 'utf8', timeout: 35_000 }))
+    assert.equal(result.success, true, result.error)
+    return result.data?.result
+  }
+  const owner = () => assert.equal(browser('eval', 'document.querySelector("[data-conversation-session]")?.dataset.conversationSession'), view)
+  const results = `Array.from(document.querySelectorAll('[data-state="ok"]')).filter(n => n.textContent.includes('QUESTION_RESULT:'))`
+  const run = args => {
+    owner()
+    const count = browser('eval', `${results}.length`)
+    browser('focus', '[role=textbox]')
+    browser('press', 'Control+a')
+    browser('press', 'Backspace')
+    browser('type', '[role=textbox]', '/pshermes-question-test')
+    browser('wait', '[role=option]')
+    browser('press', 'Enter')
+    if (args) browser('type', '[role=textbox]', args)
+    browser('press', 'Enter')
+    return count
+  }
+  const submitted = before => {
+    browser('wait', '--fn', `${results}.length === ${before + 1}`)
+    owner()
+    assert.equal(browser('eval', '!!document.querySelector("[data-pshermes-pi-dialog]")'), false)
+    return browser('eval', `${results}.at(-1).textContent`)
+  }
+  const submit = () => browser('find', 'role', 'button', 'click', '--name', 'Submit', '--exact')
+  const native = () => {
+    browser('wait', '[role=radiogroup]')
+    owner()
+    assert.equal(browser('eval', `!!document.querySelector('style[data-plugin-css="@deepseek-ai/dsh-client-ui-user-questions/QuestionComposer.module.css"]')`), true)
+    assert.equal(browser('eval', '!!document.querySelector("[data-pshermes-pi-dialog]")'), false)
+  }
+
+  let count = run()
+  native()
+  browser('find', 'role', 'radio', 'click', '--name', '2. Second — Second value', '--exact')
+  submit()
+  assert.match(submitted(count), /"kind":"option","answer":"Second"/)
+
+  count = run()
+  native()
+  browser('fill', 'textarea[placeholder="Type your answer"]', 'My own answer')
+  submit()
+  assert.match(submitted(count), /"kind":"custom","answer":"My own answer"/)
+
+  count = run()
+  native()
+  browser('click', 'button[aria-label="Dismiss all questions"]')
+  assert.match(submitted(count), /"cancelled":true/)
+
+  count = run('confirm')
+  native()
+  browser('find', 'role', 'radio', 'click', '--name', 'No', '--exact')
+  submit()
+  assert.match(submitted(count), /QUESTION_RESULT:false/)
+
+  count = run('input')
+  native()
+  browser('fill', 'textarea[placeholder="Type your answer"]', 'Native free text')
+  submit()
+  assert.match(submitted(count), /QUESTION_RESULT:"Native free text"/)
+
+  count = run('timeout')
+  native()
+  assert.match(submitted(count), /QUESTION_RESULT:null/)
+  assert.equal(browser('eval', '!!document.querySelector("[role=radiogroup]")'), false)
+})

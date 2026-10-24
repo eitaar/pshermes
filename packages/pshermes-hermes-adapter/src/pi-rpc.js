@@ -63,7 +63,7 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
           if (record.success) request.resolve(record.data)
           else request.reject(new Error(record.error ?? 'Pi command failed'))
         } else if (record.type === 'extension_ui_request') {
-          if (['select', 'confirm', 'input', 'editor'].includes(record.method)) onUI(record)
+          onUI(record)
         } else for (const listener of [...listeners]) listener(record)
       }
     } catch (error) { fail(error); child.kill() }

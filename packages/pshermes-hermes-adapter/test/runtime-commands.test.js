@@ -44,7 +44,7 @@ test('the Pi catalog drops its skill commands and tolerates both reply shapes', 
   assert.deepEqual(piCommands(undefined), [])
 })
 
-test('runtime commands register in the Agent scope, skip dsh names and run through the runtime', async () => {
+test('runtime commands register in the Agent scope, alias dsh names and run through the runtime', async () => {
   const { agentCtx, registered } = fakeAgentCtx()
   const calls = []
   const ctx = { get: name => name === 'commands' ? { list: () => [{ name: 'export' }] } : undefined }
@@ -54,8 +54,8 @@ test('runtime commands register in the Agent scope, skip dsh names and run throu
     list: async () => [{ name: 'status', description: 'Show status' }, { name: 'export', description: 'runtime export' }],
     run: async (name, rawInput) => { calls.push([name, rawInput]); return 'ok output' },
   })
-  assert.deepEqual(await mounted.refresh(), { added: 1 })
-  assert.deepEqual(registered.map(entry => entry.name), ['status'])
+  assert.deepEqual(await mounted.refresh(), { added: 2 })
+  assert.deepEqual(registered.map(entry => entry.name), ['status', 'hermes-export'])
   assert.equal(registered[0].definitionId, undefined)
   const result = await registered[0].handler({ rawInput: ' now', signal: undefined })
   assert.deepEqual(calls, [['status', ' now']])

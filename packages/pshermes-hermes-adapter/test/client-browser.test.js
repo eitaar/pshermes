@@ -6,7 +6,7 @@ const entry = process.env.PSHERMES_AGENT_BROWSER_ENTRY
 const session = process.env.PSHERMES_BROWSER_SESSION
 
 function browser(...args) {
-  const result = JSON.parse(execFileSync(process.execPath, [entry, '--session', session, ...args, '--json'], { encoding: 'utf8', timeout: 30_000 }))
+  const result = JSON.parse(execFileSync(process.execPath, [entry, '--session', session, ...args, '--json'], { encoding: 'utf8', timeout: 120_000 }))
   assert.equal(result.success, true, result.error)
   return result.data?.result
 }
@@ -182,5 +182,64 @@ test('Hermes shows read-only native settings and a friendly owner label while ds
     assert.equal(native.permissionVisible, true)
   } finally {
     if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) select(original)
+  }
+})
+// Opt-in like the tests above: native read-only commands only, no model prompt or delegation.
+test('owned command menus execute Hermes status and retain Pi native output and errors', {
+  skip: !entry || !session,
+}, () => {
+  const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
+  const open = label => {
+    browser('press', 'Escape')
+    if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
+    browser('click', 'button[aria-label^="現在のモード:"]')
+    browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact')
+    const harness = label.toLowerCase()
+    browser('wait', `[data-conversation-session^="session-pshermes-${harness}-"]`)
+    const id = browser('eval', 'document.querySelector("[data-conversation-session]").getAttribute("data-conversation-session")')
+    const ready = browser('eval', `(async () => {
+      // Cold Pi loads installed extensions; allow its existing 90s RPC startup budget.
+      for (let i = 0; i < 225; i++) {
+        const response = await fetch('/api/pshermes/${harness}/settings?sessionId=' + ${JSON.stringify(id)});
+        const settings = await response.json();
+        if (settings.status === 'ready') return true;
+        if (settings.status === 'unavailable') return false;
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+      return false;
+    })()`)
+    assert.equal(ready, true, `${label} must be ready before commands (no first model turn required)`)
+    return id
+  }
+  const run = (name, args = '') => {
+    browser('focus', '[role=textbox]')
+    browser('press', 'Control+a')
+    browser('press', 'Backspace')
+    browser('type', '[role=textbox]', '/' + name)
+    browser('wait', '[role=option]')
+    assert.equal(browser('eval', `Array.from(document.querySelectorAll('[role=option]')).some(e => e.textContent.startsWith(${JSON.stringify(name)}))`), true)
+    browser('press', 'Enter') // Select the native leading-input claim.
+    if (args) browser('type', '[role=textbox]', args)
+    browser('press', 'Enter')
+  }
+  try {
+    const hermes = open('Hermes')
+    run('status')
+    browser('wait', '--text', 'Hermes TUI Status')
+    assert.equal(browser('eval', 'document.querySelector("[data-conversation-session]").getAttribute("data-conversation-session")'), hermes)
+    const pi = open('Pi')
+    run('ponytail', 'status')
+    browser('wait', '--text', 'Ponytail: current')
+    assert.equal(browser('eval', 'document.querySelector("[data-conversation-session]").getAttribute("data-conversation-session")'), pi)
+    run('subagents-guide', 'too many') // Invalid arguments are rejected before any subagent work.
+    browser('wait', '--fn', `Array.from(document.querySelectorAll('[data-state="error"]')).some(e => e.textContent.includes('Usage: /subagents-guide'))`)
+    run('ponytail', 'status')
+    browser('wait', '--fn', `Array.from(document.querySelectorAll('[data-state="ok"]')).filter(e => e.textContent.includes('Ponytail: current')).length === 2`)
+  } finally {
+    browser('press', 'Escape')
+    if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) {
+      browser('eval', `document.querySelector('[data-row-key=${JSON.stringify(original)}]').scrollIntoView({ block: 'center' })`)
+      browser('click', `[data-row-key=${JSON.stringify(original)}]`)
+    }
   }
 })

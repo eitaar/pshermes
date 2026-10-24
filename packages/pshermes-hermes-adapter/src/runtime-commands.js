@@ -6,8 +6,8 @@
  * per-agent shadowing, so these definitions live in the Agent's own scope and
  * never appear in a native conversation.
  *
- * Names dsh already provides for that Agent are left alone: silently replacing
- * dsh's `/export` with the runtime's would be a surprise, not a feature.
+ * Names reserved by dsh are namespaced (for example `/hermes-model`) so host
+ * commands cannot collide with the stock client-only command contributions.
  *
  * @module pshermes-hermes-adapter/runtime-commands
  */
@@ -19,7 +19,7 @@ const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
  * The catalog is fetched by the caller's `list`, so a runtime that has to start
  * something to answer can do it once, on demand. `refresh()` is idempotent:
  * repeated calls register only names that appeared since the last attempt,
- * which lets a lazily started runtime publish its catalog after its first turn.
+ * which lets a lazily started runtime publish its catalog once the view is ready.
  *
  * @param ctx - adapter context, used to detect the command registry.
  * @param agentCtx - the Agent's scoped context; registrations belong to it.
@@ -37,6 +37,9 @@ export async function mountRuntimeCommands(ctx, agentCtx, options = {}) {
   const label = options.label ?? 'the runtime'
   const taken = new Set((typeof registry.list === 'function' ? registry.list(options.agent) : []).map(entry => entry.name))
   const registered = new Map()
+  let disposed = false
+  let ready = false
+  let refreshing
   let scoped
   const fiber = agentCtx.plugin({
     name: 'pshermes-runtime-commands',
@@ -51,14 +54,19 @@ export async function mountRuntimeCommands(ctx, agentCtx, options = {}) {
   }
 
   const register = (entry, handler) => {
-    if (registered.has(entry.name) || taken.has(entry.name) || !NAME.test(entry.name)) return
-    const definition = { name: entry.name, description: describe(entry), handler }
-    if (entry.hint) definition.input = { hint: entry.hint }
+    if (registered.has(entry?.name) || typeof entry?.name !== 'string' || !NAME.test(entry.name)) return
+    // Stock /model and /file live only in the client: a host collision rejects the entire popup.
+    const name = taken.has(entry.name) || ['model', 'file'].includes(entry.name)
+      ? `${options.label?.toLowerCase() ?? 'runtime'}-${entry.name}` : entry.name
+    const definition = { name, description: describe(entry), input: { hint: entry.hint || '[arguments]' }, handler }
     registered.set(entry.name, scoped.commands.register(definition))
   }
 
-  const refresh = async () => {
-    if (scoped === undefined) return { added: 0 }
+  const refresh = () => {
+    if (disposed || scoped === undefined) return Promise.resolve({ added: 0 })
+    return refreshing ??= readCatalog().finally(() => { refreshing = undefined })
+  }
+  const readCatalog = async () => {
     let entries
     try {
       entries = await options.list()
@@ -68,10 +76,11 @@ export async function mountRuntimeCommands(ctx, agentCtx, options = {}) {
       options.log?.(`could not read ${label} commands: ${String(error?.message ?? error)}`)
       return { added: 0 }
     }
-    if (!Array.isArray(entries)) return { added: 0 }
+    if (disposed || !Array.isArray(entries)) return { added: 0 }
+    ready = true
     let added = 0
     for (const entry of entries) {
-      if (registered.has(entry?.name) || taken.has(entry?.name)) continue
+      if (registered.has(entry?.name)) continue
       register(entry, async invocation => {
         try {
           const result = await options.run(entry.name, invocation.rawInput ?? '', invocation.signal)
@@ -86,11 +95,12 @@ export async function mountRuntimeCommands(ctx, agentCtx, options = {}) {
   }
 
   const dispose = async () => {
+    disposed = true
     for (const remove of registered.values()) remove()
     registered.clear()
     await fiber.dispose()
   }
-  return { refresh, dispose }
+  return { refresh, dispose, get ready() { return ready } }
 }
 
 /** Render one Hermes `commands.catalog` reply as menu entries. */

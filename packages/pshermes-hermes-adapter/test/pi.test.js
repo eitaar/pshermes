@@ -43,6 +43,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
         emit({ type: 'agent_settled', aborted: true }); return
       }
       if (type === 'prompt') {
+        if (options.command) return options.command({ emit, onUI: callbacks.onUI })
         shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'user', content: args.message })
         emit({ type: 'message_start', message: { role: 'user', content: args.message } })
         if (options.promptFailure) throw new Error('lost prompt response')
@@ -57,7 +58,8 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, startPi: async args => { starts++; callbacks = args; return client },
+    mappings, askUI: options.askUI, onError: options.onError,
+    startPi: async args => { starts++; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
     ui: request => callbacks.onUI(request),
@@ -230,6 +232,80 @@ test('Pi effort changes stay session-scoped, while dialogs require an explicit v
   assert.equal((await h.runtime.readSettings()).dialogs.length, 0)
   await assert.rejects(h.runtime.respondUI({ id: 'd1', cancelled: true }), /available/)
   assert.equal(h.requests.filter(([type]) => type === 'ui').length, 1)
+  h.runtime.dispose()
+})
+
+test('Pi native question answers use the existing RPC response once, with no automatic approval', async () => {
+  const asked = []
+  let answer
+  const h = host(undefined, { askUI: (dialog, signal) => {
+    asked.push({ dialog, signal })
+    return new Promise(resolve => { answer = resolve })
+  } })
+  await h.runtime.start()
+  h.ui({ id: 'native', method: 'select', title: 'Choose', options: ['A', 'B'] })
+  await tick()
+  assert.equal(asked.length, 1)
+  assert.equal(h.requests.some(([type]) => type === 'ui'), false)
+  answer({ cancelled: false, value: 'B' })
+  await tick()
+  assert.deepEqual(h.requests.filter(([type]) => type === 'ui'), [['ui', { id: 'native', value: 'B' }]])
+  assert.equal(asked[0].signal.aborted, true, 'answer closes the native question lifetime')
+  await assert.rejects(h.runtime.respondUI({ id: 'native', cancelled: true }), /available/)
+  h.ui({ id: 'custom', method: 'select', title: 'Choose', options: ['A', 'B'] })
+  await tick()
+  answer({ cancelled: false, value: 'Typed alternative' })
+  await tick()
+  assert.deepEqual(h.requests.filter(([type]) => type === 'ui').at(-1), ['ui', { id: 'custom', value: 'Typed alternative' }])
+  h.runtime.dispose()
+})
+
+test('Pi questions close on timeout, child loss and disposal without a late answer', async () => {
+  for (const end of ['timeout', 'exit', 'dispose']) {
+    let signal
+    let answer
+    const h = host(undefined, { askUI: (_dialog, lifetime) => {
+      signal = lifetime
+      return new Promise(resolve => { answer = resolve })
+    } })
+    await h.runtime.start()
+    h.ui({ id: 'pending', method: 'input', title: 'Enter', ...(end === 'timeout' ? { timeout: 10 } : {}) })
+    await tick()
+    if (end === 'timeout') await new Promise(resolve => setTimeout(resolve, 25))
+    else if (end === 'exit') h.client.close()
+    else h.runtime.dispose()
+    assert.equal(signal.aborted, true, end)
+    answer({ cancelled: false, value: 'too late' })
+    await tick()
+    assert.equal(h.requests.some(([type]) => type === 'ui'), false, end)
+    h.runtime.dispose()
+  }
+})
+
+test('Stop dismisses a native Pi question and sends cancellation, never an approval', async () => {
+  let signal
+  const h = host(undefined, { askUI: (_dialog, lifetime) => { signal = lifetime; return new Promise(() => {}) } })
+  const stop = new AbortController()
+  const run = h.submit(stop.signal)
+  await admitted(h)
+  h.ui({ id: 'stop', method: 'confirm', title: 'Allow?' })
+  await tick()
+  stop.abort()
+  await run
+  assert.equal(signal.aborted, true)
+  assert.deepEqual(h.requests.find(([type]) => type === 'ui'), ['ui', { id: 'stop', cancelled: true }])
+  assert.equal(h.mappings.get(h.id).pending, false)
+  h.runtime.dispose()
+})
+
+test('unavailable native question service reports failure and cancels rather than approving', async () => {
+  const errors = []
+  const h = host(undefined, { askUI: async () => { throw new Error('NO_PROVIDER') }, onError: error => errors.push(error) })
+  await h.runtime.start()
+  h.ui({ id: 'missing', method: 'confirm', title: 'Allow?' })
+  await tick()
+  assert.match(errors[0].message, /NO_PROVIDER/)
+  assert.deepEqual(h.requests.find(([type]) => type === 'ui'), ['ui', { id: 'missing', cancelled: true }])
   h.runtime.dispose()
 })
 
@@ -426,6 +502,38 @@ test('Pi publishes its own command catalog and runs one through the prompt path'
   const [, args] = h.requests.find(([type]) => type === 'prompt')
   assert.equal(args.message, '/fix-tests only the unit tests')
   h.end('done')
-  assert.equal(await run, '/fix-tests finished')
+  assert.deepEqual(await run, { kind: 'success', text: '/fix-tests completed; Pi returned no text (terminal-only UI is not available over RPC).' })
   h.runtime.dispose()
+})
+test('Pi command results include native notifications, status, widgets and custom messages', async () => {
+  const h = host(undefined, { command({ onUI, emit }) {
+    onUI({ id: 'n', method: 'notify', message: 'Native status: enabled', notifyType: 'info' })
+    onUI({ id: 's', method: 'setStatus', statusKey: 'test', statusText: '\u001b[32mHealthy\u001b[0m' })
+    onUI({ id: 'w', method: 'setWidget', widgetKey: 'test', widgetLines: ['First line', 'Second line'] })
+    emit({ type: 'message_end', message: { role: 'custom', content: [{ type: 'text', text: 'Custom command result' }] } })
+    emit({ type: 'message_end', message: { role: 'custom', display: false, content: 'Private extension context' } })
+    return { disposition: 'handled' }
+  } })
+  try {
+    assert.deepEqual(await h.runtime.runCommand('status', ''), { kind: 'success',
+      text: 'Native status: enabled\n\nHealthy\n\nFirst line\nSecond line\n\nCustom command result' })
+    assert.equal(h.mappings.get(h.id).pending, false)
+    assert.equal((await h.runtime.readSettings()).dialogs.length, 0, 'notifications are not reply-required dialogs')
+    assert.equal(h.shared.events.some(e => e.type === 'assistant/message'), false, 'command output is not a fabricated assistant reply')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi extension failures and error notifications become visible command errors without poisoning the next input', async () => {
+  for (const type of ['extension_error', 'notify']) {
+    const h = host(undefined, { command({ onUI, emit }) {
+      if (type === 'extension_error') emit({ type, error: 'This command requires terminal UI', event: 'command' })
+      else onUI({ id: 'bad', method: 'notify', notifyType: 'error', message: 'This command requires terminal UI' })
+      return { disposition: 'handled' }
+    } })
+    try {
+      assert.deepEqual(await h.runtime.runCommand('broken', ''), { kind: 'error', text: 'This command requires terminal UI' })
+      assert.equal(h.mappings.get(h.id).pending, false)
+      assert.equal(h.client.closed, false)
+    } finally { h.runtime.dispose() }
+  }
 })

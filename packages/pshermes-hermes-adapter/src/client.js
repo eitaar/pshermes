@@ -118,47 +118,6 @@ window.__ModuleLoader__.load({
         ] })
     }
 
-    function PiDialog({ sessionId, dialog }) {
-      const [value, setValue] = React.useState(dialog.prefill ?? dialog.options?.[0] ?? '')
-      const [busy, setBusy] = React.useState(false)
-      const [error, setError] = React.useState('')
-      const [answered, setAnswered] = React.useState(false)
-      const respond = async response => {
-        if (busy) return
-        setBusy(true)
-        setError('')
-        try {
-          const result = await fetch('/api/pshermes/pi/ui-response', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sessionId, id: dialog.id, cancelled: false, ...response }), signal: AbortSignal.timeout(10_000),
-          })
-          if (!result.ok) throw new Error('確認の期限が切れたか、Piとの接続が切れました')
-          setAnswered(true)
-        } catch (failure) { setError(failure.message) }
-        finally { setBusy(false) }
-      }
-      if (answered) return null
-      return jsxs('form', { 'data-pshermes-pi-dialog': dialog.id,
-        style: { display: 'flex', flexDirection: 'column', gap: '8px', paddingBlock: '8px', fontSize: '13px' },
-        onSubmit: event => { event.preventDefault(); void respond(dialog.method === 'confirm' ? { confirmed: true } : { value }) },
-        children: [
-          jsx('label', { htmlFor: `pi-dialog-${dialog.id}`, children: dialog.title ?? 'Piからの確認' }),
-          dialog.message && jsx('span', { children: dialog.message }),
-          dialog.method === 'select' ? jsx('select', { id: `pi-dialog-${dialog.id}`, value, disabled: busy,
-            onChange: event => setValue(event.target.value),
-            children: dialog.options.map(option => jsx('option', { value: option, children: option }, option)) })
-            : dialog.method !== 'confirm' && jsx(dialog.method === 'editor' ? 'textarea' : 'input', {
-              id: `pi-dialog-${dialog.id}`, value, disabled: busy, placeholder: dialog.placeholder,
-              onChange: event => setValue(event.target.value),
-            }),
-          jsxs('span', { style: { display: 'flex', gap: '8px' }, children: [
-            jsx('button', { type: 'submit', disabled: busy, children: busy ? '応答中…' : dialog.method === 'confirm' ? '許可する' : '送信' }),
-            jsx('button', { type: 'button', disabled: busy, onClick: () => { void respond({ cancelled: true }) }, children: 'キャンセル' }),
-          ] }),
-          error && jsx('span', { role: 'alert', children: error }),
-        ] })
-    }
-
     function HermesSettings({ sessionId, useSessions }) {
       const summary = useSessions(state => state.byId[sessionId])
       const harness = runtimeFor(summary)
@@ -223,7 +182,6 @@ window.__ModuleLoader__.load({
               : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
                 : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
             : `承認: ${approval} · Hermes / 読み取り専用` }),
-          ...(harness === 'pi' ? (value?.dialogs ?? []).map(dialog => jsx(PiDialog, { sessionId, dialog, key: dialog.id })) : []),
           !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
             jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),
             value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',

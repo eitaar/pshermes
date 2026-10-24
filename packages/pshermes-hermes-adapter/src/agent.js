@@ -3,6 +3,7 @@ import { createRuntime } from './runtime.js'
 import { mountSkillCatalog } from './skill-catalog.js'
 import { mountRuntimeCommands } from './runtime-commands.js'
 import { skillInstructions } from './skill-invocation.js'
+import { askPiQuestion } from './pi-questions.js'
 
 /** A narrow native-runtime handle, not a replacement dsh inference loop. */
 export async function mountAgent(ctx, config, deps) {
@@ -19,6 +20,8 @@ export async function mountAgent(ctx, config, deps) {
   let disposed = false
   let cancellation
   let refreshCommands
+  let commandCatalog
+  let askUI
   const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
   const agent = {
     id: session.id, session, options: {},
@@ -58,13 +61,24 @@ export async function mountAgent(ctx, config, deps) {
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
   const dispatch = agentEvents(ctx, agent)
-  const runtime = (deps.createRuntime ?? createRuntime)(ctx, config, { ...deps, onError: error => dispatch.emit('agent/error', { error }) },
+  const runtime = (deps.createRuntime ?? createRuntime)(ctx, config, { ...deps,
+    askUI: (request, signal) => {
+      if (!askUI) throw new Error('dsh question service is unavailable')
+      return askUI(request, signal)
+    }, onError: error => dispatch.emit('agent/error', { error }) },
     frame => dispatch.emit('agent/assistant-stream', { frame }))
   scope.ctx.on('session/event', (owner, event) => {
     if (owner === session && event.type === 'user/message' && event.data.source.rpcId === pending?.source.rpcId) pending = undefined
   })
   const dispose = await ctx.effect(async function* () {
     yield scope.rawDispose
+    if (label === 'Pi') {
+      const questions = agent.ctx.plugin({
+        name: 'pshermes-pi-questions', inject: ['userQuestions'],
+        apply(scoped) { askUI = (request, signal) => askPiQuestion(scoped.userQuestions, agent, request, signal) },
+      })
+      yield () => questions.dispose()
+    }
     if (deps.skillCatalog !== false) {
       const catalog = await mountSkillCatalog(ctx, agent.ctx, { harness: label.toLowerCase(), cwd: session.header?.cwd,
         customSkillDirs: deps.skillDirs, load: deps.skillProvider })
@@ -76,9 +90,26 @@ export async function mountAgent(ctx, config, deps) {
         label,
         log: message => ctx.logger?.('pshermes')?.warn?.('%s', message),
         list: () => runtime.listCommands(),
-        run: (name, rawInput, signal) => runtime.runCommand(name, rawInput, signal),
+        run: async (name, rawInput, signal) => {
+          if (disposed || status !== 'idle') throw new Error(`${label} Agent is busy or disposed`)
+          status = 'running'
+          cancellation = new AbortController()
+          const abort = () => cancellation.abort(signal.reason)
+          if (signal?.aborted) abort()
+          signal?.addEventListener('abort', abort, { once: true })
+          const run = Promise.resolve().then(() => runtime.runCommand(name, rawInput, cancellation.signal))
+          idle = run.catch(() => {})
+          dispatch.emit('agent/status', { status })
+          try { return await run }
+          finally {
+            signal?.removeEventListener('abort', abort)
+            status = 'idle'
+            dispatch.emit('agent/status', { status })
+          }
+        },
       })
       if (commands) {
+        commandCatalog = commands
         refreshCommands = () => commands.refresh()
         yield commands.dispose
         if (!deps.lazyStart) await refreshCommands()
@@ -90,6 +121,11 @@ export async function mountAgent(ctx, config, deps) {
   }, `pshermes-${label.toLowerCase()}-agent.lifecycle`)
   // Backend readiness is independent of lazy native conversation reconnection.
   if (!deps.lazyStart) void runtime.start().catch(error => dispatch.emit('agent/error', { error }))
-  return { agent, dispose, readSettings: runtime.readSettings, setReasoning: runtime.setReasoning,
+  return { agent, dispose, readSettings: async () => {
+    const value = await runtime.readSettings()
+    // Opening the active view starts Pi; discovery need not wait for a paid model turn.
+    if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
+    return value
+  }, setReasoning: runtime.setReasoning,
     discard: runtime.discard?.bind(runtime), respondUI: runtime.respondUI }
 }

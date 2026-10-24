@@ -55,7 +55,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
     get: name => name === 'skills' ? shared.skills : name === 'commands' ? shared.commands : undefined,
     workingDirectory: { ensure: async () => process.cwd() },
     plugin(options) {
-      options.apply({ commands: { register(definition) { (shared.registered ??= []).push(definition)
+      options.apply({ userQuestions: shared.userQuestions, commands: { register(definition) { (shared.registered ??= []).push(definition)
         return () => { const index = shared.registered.indexOf(definition); if (index >= 0) shared.registered.splice(index, 1) } } } })
       return { dispose: async () => { if (shared.registered) shared.registered.length = 0 } }
     },
@@ -486,6 +486,59 @@ test('a skill lookup failure stops the send instead of dropping the instruction'
   assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
   assert.match(String(h.notifications.find(n => n.name === 'agent/error')?.error), /skill registry unavailable/)
   await h.dispose()
+})
+
+test('lazy runtime discovery refreshes when the active view is ready without a model turn', async () => {
+  const shared = state()
+  shared.commands = { list: () => [] }
+  let lists = 0
+  let finish
+  let commandSignal
+  const h = await host(shared, { lazyStart: true, skillCatalog: false, createRuntime: () => ({
+    readSettings: async () => ({ status: 'ready' }),
+    listCommands: async () => { lists++; return [{ name: 'status' }] },
+    runCommand: (_name, _args, signal) => { commandSignal = signal; return new Promise(resolve => { finish = resolve }) },
+    dispose() {},
+  }) })
+  try {
+    assert.equal(lists, 0)
+    await h.readSettings()
+    await h.readSettings()
+    assert.equal(lists, 1)
+    const run = shared.registered[0].handler({ rawInput: ' detailed' })
+    await tick()
+    assert.equal(h.agent.status, 'running')
+    assert.throws(() => h.agent.followup(message('must not overlap')), /busy/)
+    h.agent.cancel({ kind: 'user' })
+    assert.equal(commandSignal.aborted, true)
+    finish('Native result')
+    assert.deepEqual(await run, { kind: 'success', text: 'Native result' })
+    await h.agent.whenIdle()
+    assert.equal(h.agent.status, 'idle')
+  } finally { await h.dispose() }
+})
+
+test('Pi dialog presentation asks the standard service in the exact live Agent scope', async () => {
+  const shared = state()
+  let runtimeDeps
+  let asked
+  shared.userQuestions = { ask: async request => {
+    asked = request
+    return { answers: [{ id: 'choose', selected: ['Second'] }] }
+  } }
+  const h = await host(shared, { label: 'Pi', lazyStart: true, skillCatalog: false,
+    createRuntime: (_ctx, _config, deps) => {
+      runtimeDeps = deps
+      return { dispose() {} }
+    } })
+  try {
+    const signal = new AbortController().signal
+    const result = await runtimeDeps.askUI({ id: 'choose', method: 'select', title: 'Choose', options: ['First', 'Second'] }, signal)
+    assert.equal(asked.agent, h.agent)
+    assert.equal(h.registry.get(h.agent.id), h.agent)
+    assert.equal(asked.signal, signal)
+    assert.deepEqual(result, { cancelled: false, value: 'Second' })
+  } finally { await h.dispose() }
 })
 
 test('the Hermes command catalog reaches this conversation and runs through the gateway', async () => {

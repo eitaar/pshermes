@@ -341,15 +341,22 @@ export function createRuntime(ctx, config, deps, emit) {
     },
     /** Run one Hermes slash command on this conversation and return its text output. */
     async runCommand(name, rawInput, signal) {
-      if (disposed) throw new Error('Hermes adapter disposed')
-      const gateway = await start()
-      await prepare(gateway)
-      signal?.throwIfAborted()
-      const command = `/${name}${rawInput ?? ''}`
-      const reply = await gateway.request('slash.exec', { session_id: nativeSessionId, command })
-      if (typeof reply?.output === 'string') return reply.output
-      if (typeof reply === 'string') return reply
-      return `/${name} ran without output`
+      if (disposed || running) throw new Error('Hermes is busy or disposed')
+      running = true
+      try {
+        const gateway = await start()
+        await prepare(gateway)
+        const saved = mappings?.get(sessionId)
+        if (saved && (saved.pending || historyFingerprint(await history(gateway)) !== saved.fingerprint)) {
+          throw new Error('Hermes history or outcome is unknown; reconciliation required before commands')
+        }
+        signal?.throwIfAborted()
+        const command = `/${name}${rawInput ?? ''}`
+        const reply = await gateway.request('slash.exec', { session_id: nativeSessionId, command })
+        if (typeof reply?.output === 'string') return reply.output
+        if (typeof reply === 'string') return reply
+        throw new Error('Hermes returned no text; this command may require its native UI')
+      } finally { running = false }
     },
     async readSettings() {
       const saved = mappings?.get(sessionId)
