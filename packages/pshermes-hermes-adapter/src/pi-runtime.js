@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { startPi } from './pi-rpc.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
+import { piCommands } from './runtime-commands.js'
 
 export function piHistoryFingerprint(history) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -304,6 +305,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
         request.signal?.removeEventListener('abort', abort)
         running = false
       }
+    },
+    /** Pi's own slash commands for this conversation; its skills stay in the skill menu. */
+    async listCommands() {
+      if (disposed) return []
+      await start()
+      if (disposed || !client) return []
+      return piCommands(await client.request('get_commands'))
+    },
+    /** Run one Pi slash command. Pi expands its own commands from the prompt text. */
+    async runCommand(name, rawInput, signal) {
+      if (disposed) throw new Error('Pi adapter disposed')
+      const text = `/${name}${rawInput ?? ''}`
+      await this.submit({ requestId: randomUUID(), content: [{ type: 'text', text }], signal })
+      return `/${name} finished`
     },
     dispose() { disposed = true; status = 'unavailable'; rejectActive?.(new Error('Pi adapter disposed')); client?.close(); dialogs.clear() },
   }

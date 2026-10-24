@@ -38,6 +38,11 @@ async function host(shared = state(), overrides = {}, config = {}) {
         setImmediate(() => emit('message.complete', { status: 'interrupted' }))
         return { status: 'interrupted' }
       }
+      if (method === 'commands.catalog') {
+        if (overrides.catalogFailure) throw new Error('gateway down')
+        return { pairs: [['/status', 'Show status'], ['/caveman', 'skill entry']], skills: { '/caveman': {} } }
+      }
+      if (method === 'slash.exec') return { output: `ran ${params.command}` }
       if (method === 'prompt.submit') {
         shared.rows.push({ row_id: shared.rows.length + 1, role: 'user', text: params.text })
         return { status: 'streaming' }
@@ -47,8 +52,13 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
   const ctx = {
     logger: () => ({ info() {}, error() {} }),
-    get: name => name === 'skills' ? shared.skills : undefined,
+    get: name => name === 'skills' ? shared.skills : name === 'commands' ? shared.commands : undefined,
     workingDirectory: { ensure: async () => process.cwd() },
+    plugin(options) {
+      options.apply({ commands: { register(definition) { (shared.registered ??= []).push(definition)
+        return () => { const index = shared.registered.indexOf(definition); if (index >= 0) shared.registered.splice(index, 1) } } } })
+      return { dispose: async () => { if (shared.registered) shared.registered.length = 0 } }
+    },
     sessions: { get: () => session, flush: overrides.flush ?? (async () => {}) },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) },
     agents: {
@@ -476,4 +486,37 @@ test('a skill lookup failure stops the send instead of dropping the instruction'
   assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
   assert.match(String(h.notifications.find(n => n.name === 'agent/error')?.error), /skill registry unavailable/)
   await h.dispose()
+})
+
+test('the Hermes command catalog reaches this conversation and runs through the gateway', async () => {
+  const shared = state()
+  const taken = []
+  shared.commands = { list: () => taken }
+  const h = await host(shared, { skillCatalog: false })
+  try {
+    assert.deepEqual(shared.registered.map(definition => definition.name), ['status'])
+    const definition = shared.registered[0]
+    assert.equal(definition.description, 'Show status')
+    const result = await definition.handler({ rawInput: ' all', signal: undefined })
+    assert.deepEqual(result, { kind: 'success', text: 'ran /status all' })
+    assert.ok(shared.requests.some(entry => entry.method === 'slash.exec' && entry.params.command === '/status all'))
+  } finally {
+    await h.dispose()
+  }
+})
+
+test('an unreadable command catalog leaves the conversation usable and registers nothing', async () => {
+  const shared = state()
+  shared.commands = { list: () => [] }
+  const h = await host(shared, { skillCatalog: false, catalogFailure: true })
+  try {
+    assert.deepEqual(shared.registered ?? [], [])
+    h.agent.followup(message('still works'))
+    await tick()
+    assert.ok(shared.requests.some(entry => entry.method === 'prompt.submit'))
+    h.complete()
+    await h.agent.whenIdle()
+  } finally {
+    await h.dispose()
+  }
 })

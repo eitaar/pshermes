@@ -1,4 +1,4 @@
-# Skill catalog and `/name` invocation for externally owned conversations
+# Skill catalog, `/name` invocation and runtime commands for owned conversations
 
 Date: 2026-10-24
 Issue: #8 follow-up (owner request: use Pi/Hermes skills from the dsh WebUI)
@@ -76,6 +76,30 @@ exposed: they drive the native loop, which does not run here.
   skips, including the model-selector fixture that creates Hermes and Pi views
   through the real dsh selector.
 
+## Runtime commands
+
+The same scope layer carries the runtime's own slash commands, because the owner
+of a Pi or Hermes conversation is the runtime, not dsh's loop.
+
+- `src/runtime-commands.js` registers each catalog entry through a scoped plugin
+  that declares the `commands` dependency, so these definitions shadow nothing
+  outside that Agent's scope. Names dsh already provides for the Agent are left
+  alone: silently replacing dsh's `/export` with the runtime's would be a
+  surprise, not a feature.
+- Hermes: `commands.catalog` supplies the catalog (`hermesCommands` drops its
+  skill entries, which the skill menu already lists, and adds subcommand hints)
+  and `slash.exec` executes one. The catalog is read at mount, when a Hermes
+  view already starts its backend.
+- Pi: `get_commands` supplies the catalog (`piCommands` drops `source: 'skill'`)
+  and running one submits `/name args` as a prompt, which is how Pi expands its
+  own commands. The catalog is read after the first turn in that view, so a
+  lazily started Pi child is never spawned just to fill a menu.
+
+Measured live in the authenticated WebUI after the change: a Hermes view lists
+**98** commands (dsh's 3 plus about 95 Hermes ones such as `agents`,
+`approvals`, `branch`, `compress`, `help`, `model`, `plan`), a native
+conversation still lists 6, and a Pi view lists dsh's 3 until its first turn.
+
 ## Limits
 
 - Not live-confirmed: that a real Hermes or Pi model answered a prompt carrying
@@ -90,5 +114,10 @@ exposed: they drive the native loop, which does not run here.
 - The catalog is read at mount time, so a skill created later in the same
   conversation appears only after the view is remounted (Host restart or a new
   conversation).
-- Hermes's own slash commands (its CLI and gateway commands) are still not
-  routed; only its skills are readable here.
+- A Hermes command that rewrites native history (for example `/compact`) leaves
+  the stored fingerprint stale, so the next send asks for reconciliation exactly
+  like any other native divergence.
+- dsh commands and a runtime command of the same name cannot both be reachable;
+  dsh keeps `export`, `feedback`, `permission`, `goal` and `plan`.
+- A Pi command runs a turn, so its menu item stays pending until that turn
+  settles; an unknown `/name` still reaches Pi by typing it as a message.

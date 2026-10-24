@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { createProjection } from './projection.js'
 import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
+import { hermesCommands } from './runtime-commands.js'
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -330,6 +331,25 @@ export function createRuntime(ctx, config, deps, emit) {
         config.modelRoute = modelRoute
         return { reasoningEffort: effort }
       } finally { running = false }
+    },
+    /** The Hermes slash catalog for this conversation, minus its skill commands. */
+    async listCommands() {
+      if (disposed) return []
+      const gateway = await start()
+      await prepare(gateway)
+      return hermesCommands(await gateway.request('commands.catalog', { session_id: nativeSessionId }))
+    },
+    /** Run one Hermes slash command on this conversation and return its text output. */
+    async runCommand(name, rawInput, signal) {
+      if (disposed) throw new Error('Hermes adapter disposed')
+      const gateway = await start()
+      await prepare(gateway)
+      signal?.throwIfAborted()
+      const command = `/${name}${rawInput ?? ''}`
+      const reply = await gateway.request('slash.exec', { session_id: nativeSessionId, command })
+      if (typeof reply?.output === 'string') return reply.output
+      if (typeof reply === 'string') return reply
+      return `/${name} ran without output`
     },
     async readSettings() {
       const saved = mappings?.get(sessionId)

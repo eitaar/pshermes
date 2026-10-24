@@ -1,6 +1,7 @@
 import { hostModule } from './host-modules.js'
 import { createRuntime } from './runtime.js'
 import { mountSkillCatalog } from './skill-catalog.js'
+import { mountRuntimeCommands } from './runtime-commands.js'
 import { skillInstructions } from './skill-invocation.js'
 
 /** A narrow native-runtime handle, not a replacement dsh inference loop. */
@@ -17,6 +18,7 @@ export async function mountAgent(ctx, config, deps) {
   let idle = Promise.resolve()
   let disposed = false
   let cancellation
+  let refreshCommands
   const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
   const agent = {
     id: session.id, session, options: {},
@@ -40,7 +42,9 @@ export async function mountAgent(ctx, config, deps) {
         .then(async () => runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
           instructions: await skillInstructions(ctx, agent, message.content, signal, deps.skill ? { skill: deps.skill } : {}) }))
         .catch(error => { dispatch.emit('agent/error', { error }) })
-        .finally(() => { pending = undefined; status = 'idle'; dispatch.emit('agent/status', { status }) })
+        .finally(() => { pending = undefined; status = 'idle'; dispatch.emit('agent/status', { status })
+          // A lazily started runtime only knows its command catalog once it ran.
+          void refreshCommands?.() })
       dispatch.emit('agent/status', { status })
     },
     cancel: cause => { if (status === 'running') cancellation.abort(cause) },
@@ -65,6 +69,20 @@ export async function mountAgent(ctx, config, deps) {
       const catalog = await mountSkillCatalog(ctx, agent.ctx, { harness: label.toLowerCase(), cwd: session.header?.cwd,
         customSkillDirs: deps.skillDirs, load: deps.skillProvider })
       if (catalog) yield catalog
+    }
+    if (deps.runtimeCommands !== false && typeof runtime.listCommands === 'function') {
+      const commands = await mountRuntimeCommands(ctx, agent.ctx, {
+        agent,
+        label,
+        log: message => ctx.logger?.('pshermes')?.warn?.('%s', message),
+        list: () => runtime.listCommands(),
+        run: (name, rawInput, signal) => runtime.runCommand(name, rawInput, signal),
+      })
+      if (commands) {
+        refreshCommands = () => commands.refresh()
+        yield commands.dispose
+        if (!deps.lazyStart) await refreshCommands()
+      }
     }
     yield ctx.agents.enter(agent, undefined)
     yield async () => { disposed = true; cancellation?.abort({ kind: 'disposed' }); runtime.dispose(); await idle }

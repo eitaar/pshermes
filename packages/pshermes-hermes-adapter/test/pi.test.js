@@ -35,6 +35,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       requests.push([type, args])
       if (type === 'get_state') return state()
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
+      if (type === 'get_commands') return { commands: [{ name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' }, { name: 'skill:pdf', description: 'A skill', source: 'skill' }] }
       if (type === 'set_thinking_level') { effort = args.level; return }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
@@ -414,5 +415,17 @@ test('Pi receives skill instructions in the prompt while the display message kee
   const displayed = h.shared.events.filter(event => event.type === 'user/message')
   assert.equal(displayed.length, 1)
   assert.equal(displayed[0].data.content[0].text, '/alpha hello')
+  h.runtime.dispose()
+})
+
+test('Pi publishes its own command catalog and runs one through the prompt path', async () => {
+  const h = host()
+  assert.deepEqual(await h.runtime.listCommands(), [{ name: 'fix-tests', description: 'Fix failing tests' }])
+  const run = h.runtime.runCommand('fix-tests', ' only the unit tests')
+  await admitted(h)
+  const [, args] = h.requests.find(([type]) => type === 'prompt')
+  assert.equal(args.message, '/fix-tests only the unit tests')
+  h.end('done')
+  assert.equal(await run, '/fix-tests finished')
   h.runtime.dispose()
 })

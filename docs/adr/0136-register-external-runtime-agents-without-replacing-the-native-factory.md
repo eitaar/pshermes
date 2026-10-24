@@ -165,3 +165,13 @@ rewritten to imply the owner wrote the instructions, and an unknown name is
 skipped rather than invented. A registry failure stops the send instead of
 silently dropping the requested skill. Preset-only commands (`/compact`,
 `/goal`, `/plan`) stay unavailable because they drive the native loop.
+
+The runtime's own slash commands join the same scope layer through dsh's command
+registry, which already supports per-agent shadowing, so they never appear in a
+native conversation. Names dsh provides for that Agent are left to dsh instead of
+being replaced silently. Hermes supplies its catalog through `commands.catalog`
+and executes through `slash.exec`; Pi supplies `get_commands` and expands a
+command from the prompt text it is given, which is why its catalog is read after
+the first turn rather than spawning a lazy child to fill a menu. A runtime command
+that rewrites native history leaves the stored fingerprint stale, and the next
+send requires reconciliation like any other native divergence.
