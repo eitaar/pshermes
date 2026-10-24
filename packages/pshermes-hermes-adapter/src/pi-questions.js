@@ -19,19 +19,22 @@ function numbered(list) {
 
 /** Recover a flattened question: its text, its options and whether it was multi-select. */
 function walker(dialog) {
+  const split = text => {
+    const match = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(text ?? '')
+    return match ? { header: match[1], question: match[2] } : { question: text }
+  }
   if (dialog.method === 'select') {
     const options = numbered(dialog.options ?? [])
     if (!options || options.length < 2) return undefined
     // The walker appends a bare free-text row; dsh's composer already offers one.
-    const last = options.at(-1)
-    if (last.label.includes(' — ')) return options.length ? { options } : undefined
-    return { options: options.slice(0, -1) }
+    const kept = options.at(-1).label.includes(' — ') ? options : options.slice(0, -1)
+    return { options: kept, ...split(dialog.title) }
   }
   if (dialog.method !== 'input' || dialog.placeholder !== MULTI_PLACEHOLDER) return undefined
   const blocks = (dialog.title ?? '').split('\n\n')
   const options = numbered((blocks.at(-2) ?? '').split('\n'))
   if (!options) return undefined
-  return { multiSelect: true, options, question: blocks.slice(0, -2).join('\n\n') }
+  return { multiSelect: true, options, ...split(blocks.slice(0, -2).join('\n\n')) }
 }
 
 /** Pi's walker reads 1-based option numbers, with an optional `; free text` suffix. */
@@ -51,7 +54,8 @@ export async function askPiQuestion(service, agent, dialog, signal) {
     question.options = [...values.keys()].map(label => ({ label }))
   } else if (flattened) {
     for (const option of flattened.options) values.set(option.label, flattened.multiSelect ? undefined : { value: option.line })
-    question.question = flattened.question || question.question
+    if (flattened.question) question.question = flattened.question
+    if (flattened.header) question.header = flattened.header
     if (flattened.multiSelect) question.multiSelect = true
     question.options = flattened.options.map(option => ({ label: option.label }))
   } else if (dialog.options) {

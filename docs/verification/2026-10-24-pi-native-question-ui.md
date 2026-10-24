@@ -12,7 +12,9 @@ Scope: replace the adapter's custom Pi question form, reusing the existing Pi RP
   No global question listener or native dsh factory replacement is installed.
 - `src/pi-questions.js`: recognises the walker's flattened dialog shape. A
   numbered `select` shows clean labels (its bare free-text row is dropped, since
-  dsh offers one) and answers with the exact offered line; a numbered `input`
+  dsh offers one) and answers with the exact offered line. Pi's leading
+  `[Header] ` prefix becomes dsh's own question header instead of staying inside
+  the title, so the card reads `Drink` above `Which drink would you like?`. A numbered `input`
   with the walker's fixed multi-select placeholder becomes a native
   `multiSelect` question, answered with 1-based option numbers plus an optional
   `; text` suffix. Anything unrecognised stays an ordinary question. Custom text

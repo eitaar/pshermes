@@ -51,8 +51,22 @@ test('Pi questions use the real dsh composer and return native selections, text,
     assert.equal(browser('eval', '!!document.querySelector("[data-pshermes-pi-dialog]")'), false)
   }
 
+  // Pi loads its extension catalog during startup; commands are unlisted until ready.
+  browser('eval', `(async () => {
+    for (let i = 0; i < 225; i++) {
+      const r = await fetch('/api/pshermes/pi/settings?sessionId=' + ${JSON.stringify(view)});
+      const s = await r.json();
+      if (s.status === 'ready') return true;
+      if (s.status === 'unavailable') return false;
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    return false;
+  })()`)
+
   let count = run()
   native()
+  assert.equal(browser('eval', 'document.querySelector("h2").textContent'), 'Choose a verification option', 'Pi header stays out of the title')
+  assert.match(browser('eval', 'document.querySelector("[role=radiogroup],[role=group]").closest("section").innerText'), /^Native test/)
   browser('find', 'role', 'radio', 'click', '--name', 'Second — Second value', '--exact')
   submit()
   assert.match(submitted(count), /"kind":"option","answer":"Second"/)
