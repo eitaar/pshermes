@@ -102,6 +102,20 @@ test('Pi questions use the real dsh composer and return native selections, text,
   submit()
   assert.match(submitted(count), /"kind":"multi".*"Apple".*"Cod"/)
 
+  count = run('preview')
+  native()
+  const previewCard = browser('eval', `(() => {
+    const card = document.querySelector('[role=radiogroup],[role=group]').closest('section');
+    return { title: card.querySelector('h2').textContent, text: card.innerText };
+  })()`)
+  assert.equal(previewCard.title, 'Pick a preview', 'previews stay out of the question text')
+  assert.doesNotMatch(previewCard.text, /--- \d+\. .* preview ---/)
+  assert.match(previewCard.text, /\+---+[\s\S]*\| A \|/)
+  browser('find', 'role', 'radio', 'click', '--name', 'Split — two', '--exact')
+  submit()
+  assert.match(submitted(count), /"answer":"Split"/)
+  assert.match(submitted(count), /selected preview: \+--\+--\+/)
+
   count = run('timeout')
   native()
   assert.match(submitted(count), /QUESTION_RESULT:null/)

@@ -13,8 +13,12 @@ Scope: replace the adapter's custom Pi question form, reusing the existing Pi RP
 - `src/pi-questions.js`: recognises the walker's flattened dialog shape. A
   numbered `select` shows clean labels (its bare free-text row is dropped, since
   dsh offers one) and answers with the exact offered line. Pi's leading
-  `[Header] ` prefix becomes dsh's own question header instead of staying inside
-  the title, so the card reads `Drink` above `Which drink would you like?`. A numbered `input`
+  bracketed header becomes dsh's own question header instead of staying inside
+  the title, so the card reads `Drink` above `Which drink would you like?`.
+  Option previews, which the walker appends to the title as
+  `--- N. Label preview ---` blocks, become that option's description so the
+  question text stays a question; an unrecognised block stays in the text rather
+  than being dropped. A numbered `input`
   with the walker's fixed multi-select placeholder becomes a native
   `multiSelect` question, answered with 1-based option numbers plus an optional
   `; text` suffix. Anything unrecognised stays an ordinary question. Custom text
@@ -67,6 +71,7 @@ On dedicated view `session-pshermes-pi-47c63afd-ba73-47b8-894e-71a7209fa0fa`:
 | Select No on confirmation | `false`, not approval |
 | Submit `Native free text` | Exact text |
 | Check two boxes of a multi-select, Submit | `kind: multi` with those two labels; encoding is `1,3` |
+| Pick an option that carries a preview | Title stays `Pick a preview`; the ASCII preview appears under its option and returns as `selected preview:` |
 | Let a 3-second dialog expire | `undefined` (fixture reports null), card removed |
 
 The browser regression asserts the exact selected view, the stock
@@ -110,13 +115,13 @@ inference.
   unavailable-answerer failure. These tests exercise the same runtime entry
   point as real Pi dialog events.
 - `test/agent.test.js`: native question service gets the exact registered owner.
-- Full installed-SDK plus ordinary preview browser run: **199 passed, 0 failed,
-  1 skipped**, out of 200. The one skip is the isolated question fixture below.
+- Full installed-SDK plus ordinary preview browser run: **201 passed, 0 failed,
+  1 skipped**, out of 202. The one skip is the isolated question fixture below.
 - Separate `test/pi-question-browser.test.js` run against the isolated real-Pi
   fixture: **1 passed, 0 failed, 0 skipped**, covering the seven interactions
   above including multi-select checkboxes. It is opt-in via
   `PSHERMES_PI_QUESTION_VIEW` plus the normal browser entry and session
-  environment variables. All 200 distinct tests therefore passed across the two
+  environment variables. All 202 distinct tests therefore passed across the two
   environments; no claim of a single zero-skip suite is made.
 - The first combined run exposed a pre-existing browser-fixture budget of 16s
   for Pi cold startup. The child subsequently became ready; the fixture now
@@ -134,6 +139,9 @@ inference.
 - Flattened-dialog recognition is pinned to the installed extension's numbered
   text. A wording change upstream degrades to a plain text question rather than
   misreporting an answer.
+- dsh's composer has no side-by-side preview pane, so a preview is rendered as
+  plain text under its option label instead of a monospace pane. The selection
+  still returns Pi's `selected preview:` value unchanged.
 - Standard dsh questions expose no editor default-value API. Pi editor prefill
   remains visible as supporting detail, not prefilled or automatically submitted.
 - The live fixture invokes the real installed tool without a model. A new

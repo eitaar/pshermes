@@ -23,12 +23,26 @@ function walker(dialog) {
     const match = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(text ?? '')
     return match ? { header: match[1], question: match[2] } : { question: text }
   }
+  // Previews are appended as `--- N. Label preview ---` blocks of the title.
+  const withPreviews = text => {
+    const [head, ...blocks] = (text ?? '').split('\n\n--- ')
+    const previews = new Map()
+    const leftover = []
+    for (const block of blocks) {
+      const match = /^(\d+)\. .*? preview ---\n([\s\S]*)$/.exec(block)
+      if (match) previews.set(Number(match[1]), match[2])
+      else leftover.push(block)
+    }
+    return { text: [head, ...leftover].join('\n\n--- '), previews }
+  }
   if (dialog.method === 'select') {
     const options = numbered(dialog.options ?? [])
     if (!options || options.length < 2) return undefined
     // The walker appends a bare free-text row; dsh's composer already offers one.
     const kept = options.at(-1).label.includes(' — ') ? options : options.slice(0, -1)
-    return { options: kept, ...split(dialog.title) }
+    const { text, previews } = withPreviews(dialog.title)
+    return { options: kept.map((option, index) => ({
+      ...option, ...(previews.has(index + 1) ? { description: previews.get(index + 1) } : {}) })), ...split(text) }
   }
   if (dialog.method !== 'input' || dialog.placeholder !== MULTI_PLACEHOLDER) return undefined
   const blocks = (dialog.title ?? '').split('\n\n')
@@ -57,7 +71,7 @@ export async function askPiQuestion(service, agent, dialog, signal) {
     if (flattened.question) question.question = flattened.question
     if (flattened.header) question.header = flattened.header
     if (flattened.multiSelect) question.multiSelect = true
-    question.options = flattened.options.map(option => ({ label: option.label }))
+    question.options = flattened.options.map(({ label, description }) => ({ label, ...(description ? { description } : {}) }))
   } else if (dialog.options) {
     for (const option of dialog.options) values.set(option, { value: option })
     question.options = dialog.options.map(label => ({ label }))

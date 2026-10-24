@@ -76,6 +76,28 @@ test('unrecognised flattened text stays an ordinary question instead of inventin
   assert.deepEqual(result, { cancelled: false, value: 'as typed' })
 })
 
+test('option previews move out of the question text and under their own option', async () => {
+  let request
+  await askPiQuestion({ ask: async value => {
+    request = value
+    return { answers: [{ id: 'q', selected: [] }] }
+  } }, {}, { id: 'q', method: 'select', title: '[Test 1/3] Which layout variant does this preview show?\n\n--- 1. Simple list preview ---\n+---+\n| A |\n+---+\n\n--- 2. Split pane preview ---\n+--+--+\n| A| B|\n+--+--+',
+  options: ['1. Simple list preview — one', '2. Split pane preview — two', '3. Type something.'] })
+  assert.deepEqual(request.questions, [{ id: 'q', header: 'Test 1/3', question: 'Which layout variant does this preview show?',
+    options: [{ label: 'Simple list preview — one', description: '+---+\n| A |\n+---+' },
+      { label: 'Split pane preview — two', description: '+--+--+\n| A| B|\n+--+--+' }] }])
+})
+
+test('an unrecognised preview block stays in the question text instead of being dropped', async () => {
+  let request
+  await askPiQuestion({ ask: async value => {
+    request = value
+    return { answers: [{ id: 'q', selected: [] }] }
+  } }, {}, { id: 'q', method: 'select', title: 'Pick\n\n--- loose block\nkept',
+    options: ['1. A — a', '2. B — b', '3. Type something.'] })
+  assert.equal(request.questions[0].question, 'Pick\n\n--- loose block\nkept')
+})
+
 test('editor prefills remain visible as detail, never become an unchosen answer', async () => {
   let request
   const result = await askPiQuestion({ ask: async value => {
