@@ -139,6 +139,8 @@ export function createRuntime(ctx, config, deps, emit) {
   const submit = async request => {
     if (running) throw new Error('Hermes turn is already running')
     const text = (request.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
+    // Skill instructions ride along with the prompt, never in the durable display message.
+    const prompt = request.instructions?.length ? `${text}\n\n${request.instructions.join('\n\n')}` : text
     if (!text.trim()) throw new Error('prompt content must include non-whitespace text')
     running = true
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
@@ -232,7 +234,7 @@ export function createRuntime(ctx, config, deps, emit) {
             if (terminal || disposed) return
             if (cancelCause) { terminal = true; resolve({ interrupted: true }); return }
             submitted = true
-            await gateway.request('prompt.submit', { session_id: nativeSessionId, text })
+            await gateway.request('prompt.submit', { session_id: nativeSessionId, text: prompt })
           })().catch(fail)
         })
         if (reply.interrupted) {

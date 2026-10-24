@@ -66,4 +66,4 @@ answer. Uncertain input stays blocked without replay; the owner can explicitly
 abandon that turn, which keeps the labelled prefix, records it as abandoned by
 the user rather than delivered, and lets the same native conversation continue
 ([crash checkpoint and limits](docs/verification/2026-10-23-active-host-crash.md),
-[discard and limits](docs/verification/2026-10-23-unknown-outcome-discard.md)).
+[discard and limits](docs/verification/2026-10-23-unknown-outcome-discard.md)). Hermes and Pi conversations also see the same local skill catalog as native dsh, including each runtime's own skill library, and a `/name` gesture reaches the external model as skill instructions ([skill catalog and limits](docs/verification/2026-10-24-skill-catalog-for-external-runtimes.md)).

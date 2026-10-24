@@ -1,5 +1,7 @@
 import { hostModule } from './host-modules.js'
 import { createRuntime } from './runtime.js'
+import { mountSkillCatalog } from './skill-catalog.js'
+import { skillInstructions } from './skill-invocation.js'
 
 /** A narrow native-runtime handle, not a replacement dsh inference loop. */
 export async function mountAgent(ctx, config, deps) {
@@ -32,7 +34,11 @@ export async function mountAgent(ctx, config, deps) {
       status = 'running'
       cancellation = new AbortController()
       const signal = cancellation.signal
-      idle = Promise.resolve().then(() => runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal }))
+      // A `/name` gesture must reach the external model as skill instructions;
+      // the native pre-step hook that normally does this never runs here.
+      idle = Promise.resolve()
+        .then(async () => runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
+          instructions: await skillInstructions(ctx, agent, message.content, signal, deps.skill ? { skill: deps.skill } : {}) }))
         .catch(error => { dispatch.emit('agent/error', { error }) })
         .finally(() => { pending = undefined; status = 'idle'; dispatch.emit('agent/status', { status }) })
       dispatch.emit('agent/status', { status })
@@ -55,6 +61,11 @@ export async function mountAgent(ctx, config, deps) {
   })
   const dispose = await ctx.effect(async function* () {
     yield scope.rawDispose
+    if (deps.skillCatalog !== false) {
+      const catalog = await mountSkillCatalog(ctx, agent.ctx, { harness: label.toLowerCase(), cwd: session.header?.cwd,
+        customSkillDirs: deps.skillDirs, load: deps.skillProvider })
+      if (catalog) yield catalog
+    }
     yield ctx.agents.enter(agent, undefined)
     yield async () => { disposed = true; cancellation?.abort({ kind: 'disposed' }); runtime.dispose(); await idle }
     await ctx.agents.announce(agent, 'startup')

@@ -47,6 +47,8 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
   const ctx = {
     logger: () => ({ info() {}, error() {} }),
+    get: name => name === 'skills' ? shared.skills : undefined,
+    workingDirectory: { ensure: async () => process.cwd() },
     sessions: { get: () => session, flush: overrides.flush ?? (async () => {}) },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) },
     agents: {
@@ -435,5 +437,43 @@ test('Stop before asynchronous startup never dispatches a user turn', async () =
   await h.agent.whenIdle()
   assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
   assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+  await h.dispose()
+})
+
+test('a /name gesture reaches Hermes as skill instructions while the display message keeps the typed text', async () => {
+  const shared = state()
+  shared.skills = {
+    get: async name => name === 'alpha'
+      ? { name: 'alpha', invocation: { modelInvocable: true, userInvocable: true }, content: 'Alpha instructions.' }
+      : undefined,
+  }
+  const h = await host(shared, {
+    skillCatalog: false,
+    skill: {
+      isUserInvocable: value => value.invocation.userInvocable,
+      renderSkillContent: value => `<skill_content name="${value.name}">\n${value.content}\n</skill_content>`,
+    },
+  })
+  h.agent.followup(message('/alpha and /missing do the thing'))
+  await tick()
+  const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
+  assert.equal(submitted.params.text,
+    '/alpha and /missing do the thing\n\n<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
+  h.complete()
+  await h.agent.whenIdle()
+  const displayed = h.shared.events.filter(e => e.type === 'user/message')
+  assert.equal(displayed.length, 1)
+  assert.equal(displayed[0].data.content[0].text, '/alpha and /missing do the thing')
+  await h.dispose()
+})
+
+test('a skill lookup failure stops the send instead of dropping the instruction', async () => {
+  const shared = state()
+  shared.skills = { get: async () => { throw new Error('skill registry unavailable') } }
+  const h = await host(shared, { skillCatalog: false, skill: { isUserInvocable: () => true, renderSkillContent: () => '' } })
+  h.agent.followup(message('/alpha do the thing'))
+  await h.agent.whenIdle()
+  assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
+  assert.match(String(h.notifications.find(n => n.name === 'agent/error')?.error), /skill registry unavailable/)
   await h.dispose()
 })

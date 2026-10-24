@@ -143,3 +143,25 @@ runtime, but it does not migrate an existing conversation. Full plugin-unload re
 credential-gated remote configurations and native permission/approval coverage
 still require their own acceptance evidence. Hermes-to-Pi/dsh delegation remains
 #5/#6 and is not implemented by Agent registration.
+
+## Skill discovery and `/name` invocation for owned conversations
+
+A native Agent reads the local skill catalog through its preset's scope layer;
+`dsh-web-app` disables the host discovery row for exactly that reason. An owned
+conversation has no preset, so the adapter mounts dsh's filesystem provider into
+the Agent's own scope (a scoped plugin that declares the `skills` dependency)
+and widens the runtime's own library roots by one level, because dsh inspects
+only a root's immediate entries. The catalog therefore belongs to that
+conversation alone: it never leaks into the global layer a native conversation
+reads, and it disappears with the Agent. Registered roots are the dsh defaults
+(project and user `.dsh`/`.agents` skills) plus Hermes's `$HERMES_HOME/skills`
+and project `.hermes/skills`, or Pi's agent-directory and project `.pi/skills`.
+
+A `/name` gesture is rendered into the prompt sent to the external model with
+dsh's own skill grammar, user-invocable filter and `<skill_content>` block,
+because the model-facing skill tool's pre-step hook never runs here. The durable
+user message keeps exactly what the owner typed: the display transcript is not
+rewritten to imply the owner wrote the instructions, and an unknown name is
+skipped rather than invented. A registry failure stops the send instead of
+silently dropping the requested skill. Preset-only commands (`/compact`,
+`/goal`, `/plan`) stay unavailable because they drive the native loop.

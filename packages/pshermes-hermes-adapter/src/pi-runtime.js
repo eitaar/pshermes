@@ -165,6 +165,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (running || disposed) throw new Error('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
       const text = request.content.map(part => part.text).join('')
+      // Skill instructions ride along with the prompt, never in the durable display message.
+      const prompt = request.instructions?.length ? `${text}\n\n${request.instructions.join('\n\n')}` : text
       if (!text.trim()) throw new Error('Pi needs nonempty text')
       running = true
       let stopEvents
@@ -276,7 +278,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
             if (request.signal?.aborted || stopRequested) {
               await mappings.put(id, { ...mappings.get(id), pending: false }); resolve(); return
             }
-            const reply = await client.request('prompt', { message: text })
+            const reply = await client.request('prompt', { message: prompt })
             if (reply?.disposition === 'handled') {
               await queue
               // Extension commands may start independent work: require idle before clearing uncertainty.

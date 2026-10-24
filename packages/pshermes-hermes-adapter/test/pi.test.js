@@ -402,3 +402,17 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
   assert.match(routed.sessionId, /^session-pshermes-model-pi-/, 'model-driven Pi retains the pshermes mode label')
   assert.equal(published.at(-1).agentPreset, 'pshermes-pi-owned')
 })
+
+test('Pi receives skill instructions in the prompt while the display message keeps the typed text', async () => {
+  const h = host()
+  const run = h.runtime.submit({ requestId: 'r1', content: [{ type: 'text', text: '/alpha hello' }],
+    instructions: ['<skill_content name="alpha">\nAlpha instructions.\n</skill_content>'] })
+  await admitted(h)
+  const [, args] = h.requests.find(([type]) => type === 'prompt')
+  assert.equal(args.message, '/alpha hello\n\n<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
+  h.end('done'); await run
+  const displayed = h.shared.events.filter(event => event.type === 'user/message')
+  assert.equal(displayed.length, 1)
+  assert.equal(displayed[0].data.content[0].text, '/alpha hello')
+  h.runtime.dispose()
+})
