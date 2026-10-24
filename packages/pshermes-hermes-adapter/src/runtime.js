@@ -3,6 +3,7 @@ import { createProjection } from './projection.js'
 import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
+import { withoutSkillGestures } from './skill-invocation.js'
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -141,7 +142,9 @@ export function createRuntime(ctx, config, deps, emit) {
     if (running) throw new Error('Hermes turn is already running')
     const text = (request.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
     // Skill instructions ride along with the prompt, never in the durable display message.
-    const prompt = request.instructions?.length ? `${text}\n\n${request.instructions.join('\n\n')}` : text
+    const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
+    // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
+    const prompt = request.instructions?.length ? `${request.instructions.join('\n\n')}\n\n${kept}` : text
     if (!text.trim()) throw new Error('prompt content must include non-whitespace text')
     running = true
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined

@@ -4,6 +4,7 @@ import { startPi } from './pi-rpc.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
+import { withoutSkillGestures } from './skill-invocation.js'
 
 export function piHistoryFingerprint(history) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -200,7 +201,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
       const text = request.content.map(part => part.text).join('')
       // Skill instructions ride along with the prompt, never in the durable display message.
-      const prompt = request.instructions?.length ? `${text}\n\n${request.instructions.join('\n\n')}` : text
+      const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
+      // Instructions lead, so no leading `/name` survives for Pi to re-parse as its own command.
+      const prompt = request.instructions?.length
+        ? `${request.instructions.join('\n\n')}\n\n${kept || 'Follow the skill instructions above.'}`
+        : text
       if (!text.trim()) throw new Error('Pi needs nonempty text')
       running = true
       let stopEvents

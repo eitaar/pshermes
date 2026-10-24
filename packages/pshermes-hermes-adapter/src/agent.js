@@ -42,8 +42,14 @@ export async function mountAgent(ctx, config, deps) {
       // A `/name` gesture must reach the external model as skill instructions;
       // the native pre-step hook that normally does this never runs here.
       idle = Promise.resolve()
-        .then(async () => runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
-          instructions: await skillInstructions(ctx, agent, message.content, signal, deps.skill ? { skill: deps.skill } : {}) }))
+        .then(async () => {
+          const skillDeps = { cwd: session.header?.cwd }
+          if (deps.skill) skillDeps.skill = deps.skill
+          const asked = await skillInstructions(ctx, agent, message.content, signal, skillDeps)
+          // Pi answers `handled` to a leading `/name`, so the prompt must not keep the gesture.
+          return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
+            instructions: asked.instructions, gestures: asked.names })
+        })
         .catch(error => { dispatch.emit('agent/error', { error }) })
         .finally(() => { pending = undefined; status = 'idle'; dispatch.emit('agent/status', { status })
           // A lazily started runtime only knows its command catalog once it ran.

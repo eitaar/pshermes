@@ -47,21 +47,42 @@ export function invokedSkillNames(content) {
  * @param content - the submitted message parts.
  * @param signal - cancellation for the lookups.
  * @param deps.skill - skill helpers override for tests.
- * @returns rendered `<skill_content>` blocks in request order.
+ * @returns `instructions` (rendered `<skill_content>` blocks in request order) and
+ *   `names` (the gestures that resolved, so the prompt can drop them).
  */
 export async function skillInstructions(ctx, agent, content, signal, deps = {}) {
   const names = invokedSkillNames(content)
-  if (names.length === 0) return []
+  if (names.length === 0) return { instructions: [], names: [] }
   const registry = typeof ctx.get === 'function' ? ctx.get('skills') : undefined
-  if (registry === undefined) return []
-  const cwd = await ctx.workingDirectory.ensure(agent, signal)
+  if (registry === undefined) return { instructions: [], names: [] }
+  // The adapter context does not inject workingDirectory (Cordis refuses the read),
+  // so the caller passes the session cwd it already has.
+  const cwd = deps.cwd ?? process.cwd()
   const { renderSkillContent, isUserInvocable } = deps.skill ?? await hostModule('@deepseek-ai/dsh-skill')
-  const blocks = []
+  const instructions = []
+  const resolved = []
   for (const name of names) {
-    const skill = await registry.get(name, { cwd, signal, scope: agent })
+    const skill = await registry.get(name, { cwd, signal, scope: agent.ctx ?? agent })
     signal?.throwIfAborted()
     if (skill === undefined || !isUserInvocable(skill)) continue
-    blocks.push(renderSkillContent(skill))
+    instructions.push(renderSkillContent(skill))
+    resolved.push(name)
   }
-  return blocks
+  return { instructions, names: resolved }
+}
+
+/**
+ * Remove resolved `/name` gestures from the prompt text.
+ *
+ * Pi resolves a leading `/name` as one of its own commands and answers
+ * `handled` without running a model turn, so a prompt carrying the gesture never
+ * reaches the model. The instruction block already says which skill applies.
+ *
+ * @param text - the owner's typed text.
+ * @param names - skill names already rendered into instructions.
+ * @returns the text without those gestures.
+ */
+export function withoutSkillGestures(text, names) {
+  if (!names.length) return text
+  return text.replace(SKILL_GESTURE, (match, lead, name) => names.includes(name) ? lead : match).trim()
 }

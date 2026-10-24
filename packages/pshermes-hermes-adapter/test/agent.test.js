@@ -467,8 +467,10 @@ test('a /name gesture reaches Hermes as skill instructions while the display mes
   h.agent.followup(message('/alpha and /missing do the thing'))
   await tick()
   const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
+  // Instructions lead and the resolved gesture is dropped, so the runtime never
+  // sees a leading `/name` it would answer as its own command.
   assert.equal(submitted.params.text,
-    '/alpha and /missing do the thing\n\n<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
+    '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>\n\nand /missing do the thing')
   h.complete()
   await h.agent.whenIdle()
   const displayed = h.shared.events.filter(e => e.type === 'user/message')

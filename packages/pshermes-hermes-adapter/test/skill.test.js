@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { expandSkillRoots, mountSkillCatalog, runtimeSkillDirs } from '../src/skill-catalog.js'
-import { invokedSkillNames, skillInstructions } from '../src/skill-invocation.js'
+import { invokedSkillNames, skillInstructions, withoutSkillGestures } from '../src/skill-invocation.js'
 
 const skill = (name, extra = {}) => ({
   name,
@@ -45,15 +45,15 @@ test('the gesture grammar matches skill names and ignores paths and fractions', 
 test('requested skills become skill_content blocks in request order', async () => {
   const skills = registry([skill('alpha'), skill('beta')])
   const agent = { id: 'session-1' }
-  const ctx = {
-    get: name => name === 'skills' ? skills : undefined,
-    workingDirectory: { ensure: async () => 'C:/work' },
-  }
-  const blocks = await skillInstructions(ctx, agent, [{ type: 'text', text: '/beta then /alpha' }], undefined, { skill: render })
+  const ctx = { get: name => name === 'skills' ? skills : undefined }
+  const { instructions: blocks, names } = await skillInstructions(ctx, agent, [{ type: 'text', text: '/beta then /alpha' }], undefined,
+    { cwd: 'C:/work', skill: render })
   assert.deepEqual(blocks, [
     '<skill_content name="beta">\n# beta\nBody for beta.\n</skill_content>',
     '<skill_content name="alpha">\n# alpha\nBody for alpha.\n</skill_content>',
   ])
+  assert.deepEqual(names, ['beta', 'alpha'])
+  assert.equal(withoutSkillGestures('/beta then /alpha', names), 'then')
   assert.deepEqual(skills.lookups.map(entry => entry.name), ['beta', 'alpha'])
   assert.equal(skills.lookups[0].options.scope, agent)
   assert.equal(skills.lookups[0].options.cwd, 'C:/work')
@@ -61,17 +61,17 @@ test('requested skills become skill_content blocks in request order', async () =
 
 test('unknown and model-only skills are skipped without inventing a body', async () => {
   const skills = registry([skill('hidden', { invocation: { modelInvocable: true, userInvocable: false } })])
-  const ctx = {
-    get: () => skills,
-    workingDirectory: { ensure: async () => 'C:/work' },
-  }
-  assert.deepEqual(await skillInstructions(ctx, {}, [{ type: 'text', text: '/missing /hidden' }], undefined, { skill: render }), [])
+  const ctx = { get: () => skills }
+  assert.deepEqual(await skillInstructions(ctx, {}, [{ type: 'text', text: '/missing /hidden' }], undefined, { skill: render }),
+    { instructions: [], names: [] })
 })
 
 test('a composition without a skill registry sends the prompt unchanged', async () => {
   const ctx = { get: () => undefined }
-  assert.deepEqual(await skillInstructions(ctx, {}, [{ type: 'text', text: '/alpha' }], undefined, { skill: render }), [])
-  assert.deepEqual(await skillInstructions({}, {}, [{ type: 'text', text: '/alpha' }], undefined, { skill: render }), [])
+  assert.deepEqual(await skillInstructions(ctx, {}, [{ type: 'text', text: '/alpha' }], undefined, { skill: render }),
+    { instructions: [], names: [] })
+  assert.deepEqual(await skillInstructions({}, {}, [{ type: 'text', text: '/alpha' }], undefined, { skill: render }),
+    { instructions: [], names: [] })
 })
 
 test('a skill lookup failure surfaces instead of silently dropping the instruction', async () => {
