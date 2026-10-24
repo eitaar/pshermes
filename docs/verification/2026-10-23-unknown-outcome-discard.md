@@ -103,6 +103,46 @@ process-kill regressions against the pinned Host storage implementations.
   tool result is invented. This text-focused discard slice therefore does not
   recover every possible mid-tool crash; #8 stays open for that case.
 
+## Tool-call recovery (2026-10-24)
+
+The pinned SDK exposes `ToolCallRecovery` and `interruptedTurnClosers` from
+`@deepseek-ai/dsh-session`, which is how its own agent loop and cold reads close a
+crash tail. Discard now uses that published seam instead of refusing every tool
+prefix:
+
+- Started calls (a recorded `tool/call` with no `tool/result`) receive the SDK's
+  exact `TOOL_OUTCOME_UNKNOWN` repair: an error result, the model-visible text
+  *"Its outcome is unknown … Do not retry blindly"*, and `sourceEventSeqs` citing
+  the original call. Nothing claims the call failed or was never executed.
+- A call that was only **advertised** by an assistant message (no local
+  `tool/call`) is still refused. The SDK's `TOOL_NOT_STARTED` repair asserts the
+  call never started; for a remote runtime pshermes cannot prove that, and using
+  its text would invite a blind retry of a possibly executed action.
+- Earlier `tool/result` rows are preserved byte-for-byte; only the missing tail is
+  appended. The pinned V4 validator accepts the result.
+
+Verified with real SDK storage: started-call prefixes (alone and after an earlier
+result), the advertised refusal (alone and mixed with a completed call), and
+process kills during a tool-prefix discard at before-flush, after the appended
+tool result, after flush, before the index commit, and after it. dsh's own UI
+renders the recovered row as `Read` with the unknown-outcome sentence.
+
+A live Hermes mid-tool kill revealed the practical shape of this case: Hermes
+executes tools natively, and the adapter records `tool/call`/`tool/result` only at
+settlement, so a crash during a running tool leaves **no local tool evidence at
+all**. Discard then succeeds as a normal text case, and the tool card never
+appears. The started-call repair covers the narrow window between the settled
+assistant message and its tool records.
+
+Live evidence on the isolated profile: display
+`session-pshermes-hermes-3e5d7877-b44d-4cc1-ad9f-fe203c208f33`, native
+`20261024_105539_62351e`; the Host was killed 15 s into a 45 s tool. The first
+discard correctly refused while Hermes was still running, and the same click
+succeeded after the tool finished. Follow-up completed, endings are
+`aborted / completed`, and no tool row was fabricated (`localTools: 0`).
+
+Combined suite after this change: **155/155**, zero skips.
+
 ### Automated crash verification
 
 `test/discard-persistence.test.js` runs the production runtime and mapping module
@@ -118,7 +158,8 @@ The parent waits for an IPC barrier and kills the child without cleanup:
 | Before index commit | Pending; valid aborted turn | Explicit discard works |
 | After index commit / before response | Not pending; prefix archived | No second discard needed; next prompt works |
 | Persisted `step/end` prefix | Pending; step closed, turn open | Exactly one `turn/end`, then new input |
-| Persisted unresolved tool call | Pending; valid open tool lifecycle | Refused with unchanged log and mapping |
+| Persisted unresolved tool call | Pending; valid open tool lifecycle | Closed with the SDK `TOOL_OUTCOME_UNKNOWN` result |
+| Persisted advertised-only tool call | Pending; no local call start | Refused; log and mapping unchanged |
 
 Each successful case reopens from disk and passes the installed
 `restoreReleasedV4Artifact` validator, with `aborted / completed` endings,

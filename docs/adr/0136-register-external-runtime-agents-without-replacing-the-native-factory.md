@@ -67,9 +67,14 @@ the active turn's checkpoint, after later streaming, settlement and restart.
 The closure is always flushed before committing the index, including a retry
 after a failed flush. Before the index commit, a crash leaves pending true and
 requires an explicit retry; after commit the discard remains effective even if
-the response was lost. A partial log with unresolved tool calls is refused before
-any closure is appended, rather than inventing tool outcomes or publishing an
-invalid lifecycle. Discard is Hermes-only for now.
+the response was lost. A partial log with unresolved tool calls is closed using the pinned SDK's own
+`ToolCallRecovery` seam: a recorded `tool/call` without its result becomes the
+`TOOL_OUTCOME_UNKNOWN` error result, whose model-visible text states that the
+outcome is unknown and forbids blind retry. A call that only an assistant message
+advertised, with no local call record, is refused instead: the SDK's
+`TOOL_NOT_STARTED` repair asserts the call never started, which a remote runtime
+cannot establish. Discard never invents a completed or failed tool outcome.
+Discard is Hermes-only for now.
 
 New display sessions carry the reserved `pshermes-hermes-owned` preset identity
 in their header. It is not a runnable native dsh preset: without the owner plugin,

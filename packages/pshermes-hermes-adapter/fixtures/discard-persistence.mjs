@@ -44,12 +44,18 @@ if (mode === 'seed') {
   session.append('user/message', { id: 'original', role: 'user', source: { kind: 'user', rpcId: 'original' },
     content: [{ type: 'text', text: 'original submission' }] }, { surfaceOp: 'append' })
   let seed
-  if (cut === 'unresolved-tool') {
+  if (['unresolved-tool', 'advertised-tool', 'prior-tool-result', 'mixed-advertised'].includes(cut)) {
     const projection = createProjection({ session, turn: 1, nativeSessionId: 'live-fixed', startTurn() {}, emit() {} })
     projection.accept('tool.start', { tool_id: 'unresolved', name: 'read', args: {} })
+    const parallel = cut === 'prior-tool-result' || cut === 'mixed-advertised'
+    if (parallel) projection.accept('tool.start', { tool_id: 'other', name: 'read', args: {} })
     projection.accept('tool.complete', { tool_id: 'unresolved', name: 'read', result: 'fixture result' })
+    if (parallel) projection.accept('tool.complete', { tool_id: 'other', name: 'read', result: 'other fixture result' })
     const events = session.snapshotEvents()
-    seed = events.slice(0, events.findIndex(event => event.type === 'tool/result'))
+    let stop = events.findLastIndex(event => event.type === 'tool/result')
+    if (cut === 'advertised-tool') stop = events.findIndex(event => event.type === 'tool/call')
+    if (cut === 'mixed-advertised') stop = events.findIndex(event => event.type === 'tool/result')
+    seed = events.slice(0, stop)
   } else {
     session.append('step/start', { turn: 1, step: 1 })
     if (cut === 'closed-step') session.append('step/end', { turn: 1, step: 1 })
@@ -90,6 +96,15 @@ if (mode === 'seed') {
     sessions: { get: () => session, async flush() {
       await pause('before-flush')
       const events = session.snapshotEvents(cursor)
+      if (cut === 'after-tool-result') {
+        const resultIndex = events.findIndex(event => event.type === 'tool/result')
+        if (resultIndex >= 0) {
+          await handle.append(events.slice(0, resultIndex + 1))
+          cursor += resultIndex + 1
+          await handle.flush()
+          await pause('after-tool-result')
+        }
+      }
       if (events.length) { await handle.append(events); cursor += events.length }
       await handle.flush()
       await pause('after-flush')
@@ -103,14 +118,27 @@ if (mode === 'seed') {
   if (mode === 'discard') await runtime.discard()
   else if (mode === 'refuse-tool') {
     const before = session.snapshotEvents()
-    await assert.rejects(runtime.discard(), /unresolved tool/)
+    await assert.rejects(runtime.discard(), /start.*record|not.started/)
     assert.equal(mappings.get(id).pending, true)
     assert.deepEqual(session.snapshotEvents(), before)
   } else {
+    const previousResults = session.snapshotEvents().filter(event => event.type === 'tool/result')
+    const calls = session.snapshotEvents().filter(event => event.type === 'tool/call')
     if (mappings.get(id).pending) {
       assert.equal((await runtime.readSettings()).recoveryRequired, true)
       await assert.rejects(runtime.submit({ content: [{ type: 'text', text: 'must not send' }] }), /unknown/)
       await runtime.discard()
+    }
+    if (calls.length > previousResults.length) {
+      const results = session.snapshotEvents().filter(event => event.type === 'tool/result')
+      assert.equal(results.length, calls.length)
+      assert.deepEqual(results.slice(0, previousResults.length), previousResults, 'completed results must remain unchanged')
+      const recovered = results.at(-1)
+      assert.equal(recovered.data.error.code, 'TOOL_OUTCOME_UNKNOWN')
+      assert.equal(recovered.data.message.isError, true)
+      assert.match(recovered.data.message.content[0].text, /outcome is unknown/)
+      assert.match(recovered.data.message.content[0].text, /Do not retry blindly/)
+      assert.deepEqual(recovered.sourceEventSeqs, [calls.at(-1).seq])
     }
     const abandoned = (await runtime.readSettings()).discarded
     assert.deepEqual(abandoned.checkpoint, prefix)
