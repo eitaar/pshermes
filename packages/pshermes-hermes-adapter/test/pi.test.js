@@ -489,8 +489,14 @@ test('Pi receives skill instructions in the prompt while the display message kee
   assert.equal(args.message, '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>\n\nhello')
   h.end('done'); await run
   const displayed = h.shared.events.filter(event => event.type === 'user/message')
-  assert.equal(displayed.length, 1)
+  assert.equal(displayed.length, 2, 'the native skill link requires a separate skill-invocation context')
   assert.equal(displayed[0].data.content[0].text, '/alpha hello')
+  assert.deepEqual(displayed[1].data.source, { kind: 'skill-invocation', name: 'alpha', form: 'instructions' })
+  assert.equal(displayed[1].data.role, 'user')
+  assert.equal(displayed[1].data.content[0].text, '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
+  assert.equal(displayed[1].surfaceOp, 'append')
+  assert.ok(displayed[1].seq < h.shared.events.find(e => e.type === 'step/start').seq,
+    'context must precede the first assistant step so Chat associates it with the user bubble')
   h.runtime.dispose()
 })
 
@@ -536,4 +542,34 @@ test('Pi extension failures and error notifications become visible command error
       assert.equal(h.client.closed, false)
     } finally { h.runtime.dispose() }
   }
+})
+
+test('Pi write results become native diff metadata with native arguments', async () => {
+  const h = host()
+  const run = h.submit()
+  await admitted(h)
+  h.emit({ type: 'tool_execution_start', toolCallId: 't9', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't9', toolName: 'write', isError: false,
+    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { nativeSessionId: 'pi-id', toolCallId: 't9', path: '/work/n.txt', before: null, after: 'a\n' } } } })
+  h.end()
+  await run
+  const call = h.shared.events.find(event => event.type === 'tool/call')
+  assert.deepEqual(JSON.parse(call.data.arguments), {file_path: 'n.txt', content: 'a\n'})
+  const result = h.shared.events.find(event => event.type === 'tool/result')
+  assert.equal(result.data.meta.operation, 'create')
+  assert.deepEqual(result.data.meta.diffs, [{path: '/work/n.txt', oldText: null, newText: 'a\n'}])
+  assert.equal(result.data.message.content[0].text, 'Wrote n.txt')
+})
+
+test('a generic Pi tool keeps its arguments and records no meta', async () => {
+  const h = host()
+  const run = h.submit()
+  await admitted(h)
+  h.emit({ type: 'tool_execution_start', toolCallId: 't8', toolName: 'read', args: { path: 'README.md' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't8', toolName: 'read', isError: false, result: { content: [{ type: 'text', text: 'ok' }] } })
+  h.end()
+  await run
+  const call = h.shared.events.find(event => event.type === 'tool/call')
+  assert.deepEqual(JSON.parse(call.data.arguments), {path: 'README.md'})
+  assert.equal(h.shared.events.find(event => event.type === 'tool/result').data.meta, undefined)
 })

@@ -4,7 +4,8 @@ import { startPi } from './pi-rpc.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
-import { withoutSkillGestures } from './skill-invocation.js'
+import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 
 export function piHistoryFingerprint(history) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -200,7 +201,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (running || disposed) throw new Error('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
       const text = request.content.map(part => part.text).join('')
-      // Skill instructions ride along with the prompt, never in the durable display message.
+      // Skill instructions stay separate from the owner's unchanged human message.
       const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
       // Instructions lead, so no leading `/name` survives for Pi to re-parse as its own command.
       const prompt = request.instructions?.length
@@ -247,6 +248,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           session.append('turn/start', { turn })
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
             content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+          appendSkillInvocations(session, request)
         }
         const frames = []
         projection = createProjection({ session, turn, startTurn, nativeSessionId: state.sessionId, harness: 'pi', emit: frame => frames.push(frame) })
@@ -302,9 +304,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
                   else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join('') })
                 })
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
-                tool_id: record.toolCallId, name: record.toolName, args: record.args }))
+                tool_id: record.toolCallId, name: record.toolName, args: record.args,
+                nativeArgs: nativeToolArgs(record.toolName, record.args) }))
               else if (record.type === 'tool_execution_end') await publish(() => projection.accept('tool.complete', {
                 tool_id: record.toolCallId, name: record.toolName,
+                meta: changeMeta(record.result?.details?.pshermesChange),
                 result: { is_error: record.isError }, result_text: record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '',
               }))
               else if (record.type === 'agent_settled') {
