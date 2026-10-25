@@ -251,6 +251,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           appendSkillInvocations(session, request)
         }
         const frames = []
+        const observed = []
         projection = createProjection({ session, turn, startTurn, nativeSessionId: state.sessionId, harness: 'pi', emit: frame => frames.push(frame) })
         const publish = async action => {
           action()
@@ -320,6 +321,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 })
                 if (started) {
                   projection.closeStep()
+                  // Evidence is durably retained before its turn closes and announces changes.
+                  await deps.changes?.recordTurn?.({ session, turn, records: observed })
                   session.append('turn/end', { turn, reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
                     : failure ? { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } } : { kind: 'completed' } })
                   await ctx.sessions.flush(session)

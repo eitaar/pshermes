@@ -4,11 +4,19 @@
   disabled: true
 - id: pshermes-prompt-router
   disabled: true
+# Keep the official change observer, but in its own service realm: the adapter
+# serves the root workspaceChanges with retained Pi evidence and delegates
+# everything else through the bridge below.
+- id: workspace-changes
+  isolate:
+    workspaceChanges: pshermes-native-changes
 - id: pshermes-session
   config:
     sessionId: session-pshermes-poc
     agentPreset: pshermes-hermes-owned
 - insert:
+    - id: pshermes-changes-bridge
+      name: '@pshermes/hermes-adapter/bridge'
     - id: pshermes-hermes-adapter
       name: '@pshermes/hermes-adapter'
       config:

@@ -7,6 +7,8 @@ import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { installModelRouting } from './model-routing.js'
 import { createPiRuntime } from './pi-runtime.js'
+import { openChangeStore } from './pi-changes-store.js'
+import { createPiChanges } from './pi-changes-service.js'
 import { guardOwnedCreation } from './owned-creation.js'
 
 export { startBackend } from './backend.js'
@@ -36,10 +38,17 @@ export async function apply(ctx, config = {}) {
   })
   const piMappings = await openMappings(ctx, 'pi')
   ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
+  const changeStore = await openChangeStore(ctx)
+  ctx.effect(() => () => changeStore.close(), 'pshermes-pi.changes')
+  const changes = createPiChanges({ store: changeStore,
+    native: ctx.pshermesNativeChanges ?? { summary: () => undefined, diff: async () => undefined },
+    log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
+  // The official observer is isolated by the layer patch; root stays free for us.
+  if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
     mount: async options => {
-      const handle = await mountAgent(ctx, options, { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi' })
+      const handle = await mountAgent(ctx, options, { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
       piHandles.set(options.sessionId, handle)
       return handle
     },
