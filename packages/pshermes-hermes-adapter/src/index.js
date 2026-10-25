@@ -41,7 +41,7 @@ export async function apply(ctx, config = {}) {
   const changeStore = await openChangeStore(ctx)
   ctx.effect(() => () => changeStore.close(), 'pshermes-pi.changes')
   const changes = createPiChanges({ store: changeStore,
-    native: ctx.pshermesNativeChanges ?? { summary: () => undefined, diff: async () => undefined },
+    native: ctx.get('pshermesNativeChanges') ?? { summary: () => undefined, diff: async () => undefined },
     log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)

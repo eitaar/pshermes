@@ -17,6 +17,8 @@
 - insert:
     - id: pshermes-changes-bridge
       name: '@pshermes/hermes-adapter/bridge'
+      isolate:
+        workspaceChanges: pshermes-native-changes
     - id: pshermes-hermes-adapter
       name: '@pshermes/hermes-adapter'
       config:
