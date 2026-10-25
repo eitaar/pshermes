@@ -46,3 +46,28 @@
 The live profile configures no Pi model route (`modelRoutes` is absent), so an
 end-to-end turn needs either a temporary `--patch` overlay supplying one or a
 route selected through the UI. No owner configuration was changed.
+
+## End-to-end turn, and Host-restart replay
+
+A real Pi turn now runs through the installed profile with a temporary `--patch`
+overlay (a Pi `modelRoutes` entry for `zai-org/GLM-5.3-Flash`) and a disposable
+workspace; no owner configuration was changed.
+
+- The Pi child needs its own provider id. dsh calls it `river`, the Pi config
+  calls it `custom-river-ai`; with dsh's id the runtime stays `unavailable`.
+- The turn ran and wrote `note.txt`; the Pi transcript carried
+  `details.pshermesChange` from the production observer.
+- `/api/changes.summary` returned
+  `{"turn":1,"files":[{"path":"note.txt","added":1,"deleted":0}],...}` and
+  `/api/changes.diff` returned the applied hunk `+hello pi changes`.
+- A **separate Host process** then served the same summary and diff for that
+  session and sequence, i.e. the evidence is durable, not observer state.
+
+Two defects were found only by this run and are fixed with regressions: the
+per-turn collector never received the evidence (so nothing was announced), and a
+Session that does not expose its event list needed the evidence re-keyed to the
+real sequence.
+
+Still unverified: the browser rendering the diff card and `+N -M` row, the same
+view after a page reload, and native dsh's own changed-file card in the same
+Host (UI-level delegation check).
