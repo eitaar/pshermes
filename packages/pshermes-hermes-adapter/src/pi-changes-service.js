@@ -10,24 +10,30 @@ export function createPiChanges({ store, native, log = () => {} }) {
     async recordTurn({ session, turn, records }) {
       const changes = turnChanges(records ?? [], { turn, cwd: session.header?.cwd ?? '' })
       if (changes.summary.total === 0) return false
-      const predicted = (session.snapshotEvents?.() ?? session.events ?? []).reduce((last, event) => Math.max(last, event.seq), 0) + 1
-      try {
-        await store.putTurn(session.id, predicted, changes)
-      } catch (error) {
-        log(`could not retain Pi change evidence: ${error?.message ?? error}`)
-        return false
+      const live = session.snapshotEvents?.() ?? session.events
+      const predicted = Array.isArray(live) ? live.reduce((last, event) => Math.max(last, event.seq), 0) + 1 : undefined
+      if (predicted !== undefined) {
+        try {
+          await store.putTurn(session.id, predicted, changes)
+        } catch (error) {
+          log(`could not retain Pi change evidence: ${error?.message ?? error}`)
+          return false
+        }
       }
       let event
       try {
         event = session.append('workspace/changes', { turn })
       } catch (error) {
-        await store.forget?.(session.id).catch?.(() => {})
         log(`could not announce Pi changes: ${error?.message ?? error}`)
         return false
       }
-      // shortcut: the turn's own runtime is the only appender here; a foreign
-      // append in the same window would leave one unservable summary.
-      if (event.seq !== predicted) log('Pi change evidence sequence moved')
+      // The Session does not always expose its next sequence; move the evidence to the real one.
+      if (predicted !== event.seq) {
+        try {
+          await store.putTurn(session.id, event.seq, changes)
+          if (predicted !== undefined) await store.forgetTurn?.(session.id, predicted)
+        } catch (error) { log(`could not re-key Pi change evidence: ${error?.message ?? error}`) }
+      }
       return true
     },
     summary(sessionId, seq) {

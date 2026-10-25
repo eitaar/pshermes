@@ -14,6 +14,7 @@ const fakeStore = () => {
   return {rows, writes,
     readTurn: (id, seq) => rows.get(`${id}:${seq}`),
     putTurn: async (id, seq, changes) => { writes.push(['put', `${id}:${seq}`]); rows.set(`${id}:${seq}`, changes) },
+    forgetTurn: async (id, seq) => { writes.push(['forgetTurn', `${id}:${seq}`]); rows.delete(`${id}:${seq}`) },
     forget: async id => { for (const key of [...rows.keys()]) if (key.startsWith(`${id}:`)) rows.delete(key) }}
 }
 const fakeNative = {summary: (id, seq) => id === 'session-native' ? {turn: seq, native: true} : undefined,
@@ -67,3 +68,15 @@ test('other sessions keep delegating to the native observer', async () => {
   await assert.rejects(changes.diff('session-pi-9', 1, 0, AbortSignal.abort()), {name: 'AbortError'})
 })
 
+
+test('a session without an event list still stores under the real sequence', async () => {
+  const store = fakeStore()
+  const changes = createPiChanges({store, native: fakeNative})
+  let appended = 0
+  const session = {id: 'session-pi-4', header: {cwd: '/w'},
+    append(type, data) { appended++; return {seq: 12, type, data} }}
+  assert.equal(await changes.recordTurn({session, turn: 6, records: [write]}), true)
+  assert.equal(appended, 1)
+  assert.equal(store.readTurn('session-pi-4', 12)?.summary.turn, 6)
+  assert.equal(changes.summary('session-pi-4', 12).files[0].path, 'a.txt')
+})

@@ -35,6 +35,9 @@ export async function openChangeStore(ctx) {
       }
       await table.put(key(sessionId, seq), value)
     },
+    async forgetTurn(sessionId, seq) {
+      await table.delete(key(sessionId, seq))
+    },
     async forget(sessionId) {
       const prefix = `${sessionId}${KEY}`
       for (const [stored] of [...table.entries()]) if (stored.startsWith(prefix)) await table.delete(stored)
