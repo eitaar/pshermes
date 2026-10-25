@@ -307,11 +307,15 @@ export function createPiRuntime(ctx, config, deps, emit) {
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
                 tool_id: record.toolCallId, name: record.toolName, args: record.args,
                 nativeArgs: nativeToolArgs(record.toolName, record.args) }))
-              else if (record.type === 'tool_execution_end') await publish(() => projection.accept('tool.complete', {
-                tool_id: record.toolCallId, name: record.toolName,
-                meta: changeMeta(record.result?.details?.pshermesChange),
-                result: { is_error: record.isError }, result_text: record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '',
-              }))
+              else if (record.type === 'tool_execution_end') {
+                const observedChange = record.result?.details?.pshermesChange
+                if (observedChange) observed.push(observedChange)
+                await publish(() => projection.accept('tool.complete', {
+                  tool_id: record.toolCallId, name: record.toolName,
+                  meta: changeMeta(observedChange),
+                  result: { is_error: record.isError }, result_text: record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '',
+                }))
+              }
               else if (record.type === 'agent_settled') {
                 aborted ||= record.aborted
                 await publish(() => {

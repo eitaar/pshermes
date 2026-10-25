@@ -59,7 +59,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
-    startPi: async args => { starts++; callbacks = args; return client },
+    changes: options.changes, startPi: async args => { starts++; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
     ui: request => callbacks.onUI(request),
@@ -572,4 +572,20 @@ test('a generic Pi tool keeps its arguments and records no meta', async () => {
   const call = h.shared.events.find(event => event.type === 'tool/call')
   assert.deepEqual(JSON.parse(call.data.arguments), {path: 'README.md'})
   assert.equal(h.shared.events.find(event => event.type === 'tool/result').data.meta, undefined)
+})
+
+test('observed Pi changes reach the turn recorder before the turn closes', async () => {
+  const recorded = []
+  const h = host(undefined, {changes: {recordTurn: async input => { recorded.push(input) }}})
+  const run = h.submit()
+  await admitted(h)
+  h.emit({ type: 'tool_execution_start', toolCallId: 't7', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't7', toolName: 'write', isError: false,
+    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { path: '/work/n.txt', before: null, after: 'a\n' } } } })
+  h.end()
+  await run
+  assert.equal(recorded.length, 1)
+  assert.equal(recorded[0].turn, 1)
+  assert.deepEqual(recorded[0].records, [{ path: '/work/n.txt', before: null, after: 'a\n' }])
+  assert.equal(h.shared.events.at(-1).type, 'turn/end', 'evidence is recorded before the turn closes')
 })
