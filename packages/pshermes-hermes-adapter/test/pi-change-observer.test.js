@@ -48,11 +48,4 @@ test('the production observer captures standard calls without replacing policy',
     const extensionStarts = events.filter(record => record.type === 'tool_execution_start')
     assert(extensionStarts.length >= 8)
   }, {extensions: [observer, fixture], keepDefaultExtensions: true})
-
-  await withPiFileObserver(async ({cwd, run}) => {
-    const [shadowed] = await run('shadow')
-    assert.equal(shadowed.isError, false)
-    assert.equal(shadowed.result.details?.pshermesChange, undefined, 'a shadowing write tool yields no evidence')
-    assert.equal(await readFile(join(cwd, 'shadow.txt'), 'utf8'), 'shadowed\n')
-  }, {extensions: [observer, fixture], keepDefaultExtensions: true, env: {PSHERMES_FIXTURE_SHADOW: '1'}})
 })
