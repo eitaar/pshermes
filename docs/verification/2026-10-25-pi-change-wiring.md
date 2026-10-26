@@ -13,9 +13,10 @@
   client requires (`file_path`, `content`, `old_string`, `new_string`).
 - `src/pi-changes-store.js` — bounded per-turn retention keyed by session and
   event sequence (8 MiB encoded cap; refuses rather than truncates).
-- `src/pi-changes-service.js` — stores evidence before announcing a
-  `workspace/changes` event, serves `summary`/`diff`, delegates every other
-  session to the native observer.
+- `src/pi-changes-service.js` — retains evidence under its `workspace/changes`
+  event sequence, serves `summary`/`diff`, and delegates other sessions to the
+  native observer. When the next sequence is unavailable, it currently appends
+  before storing under the actual sequence; crash-safe publication is not proven.
 - `src/changes-bridge.js` + `dsh-layer.yml` — the official observer is isolated
   into the named realm `pshermes-native-changes`; the bridge republishes it as
   `pshermesNativeChanges`; the adapter provides root `workspaceChanges`.
@@ -33,15 +34,18 @@
   Cordis has no optional inject, so the adapter reads the bridge with
   `ctx.get('pshermesNativeChanges')`.
 
-## Not verified
+## Remaining acceptance
 
-- A real Pi turn rendering the diff card, `+N -M` summary and stock file/diff
-  links in the browser.
-- Reload and idle Host restart replay of the same historical evidence.
-- Native dsh's own changed-file card still appearing (delegation regression at
-  the UI level; the API-level delegation is unit-tested).
-- Custom-tool shadowing, permission composition and hostile-filesystem races
-  beyond the isolated fixtures.
+- Live overwrite/edit/no-op and failure/limit presentation through the deployed
+  browser path, beyond the one verified creation turn.
+- A new native dsh turn's aggregate change summary through the installed bridge;
+  historical native per-tool cards are covered below, not live Git recording.
+- Custom-tool shadowing, permission composition, whole encoded RPC bounds and
+  hostile-filesystem races beyond the isolated fixtures.
+- Crash-safe publication when the real event sequence is not known beforehand.
+- Sending again in the restored verification view: its settings currently report
+  `recoveryRequired: true`. No discard, rebaseline, pending reset or retry was
+  performed. Historical rendering is not proof of safe conversation resumption.
 
 The live profile configures no Pi model route (`modelRoutes` is absent), so an
 end-to-end turn needs either a temporary `--patch` overlay supplying one or a
@@ -68,6 +72,51 @@ per-turn collector never received the evidence (so nothing was announced), and a
 Session that does not expose its event list needed the evidence re-keyed to the
 real sequence.
 
-Still unverified: the browser rendering the diff card and `+N -M` row, the same
-view after a page reload, and native dsh's own changed-file card in the same
-Host (UI-level delegation check).
+## Authenticated browser and reload verification
+
+Reopened the same retained Pi view without another model call:
+`session-pshermes-pi-6a5d5dbe-ea87-4c1c-9bc4-ee63b44298ec`, summary seq 25.
+
+- Expanded `Completed in ...`, then `Wrote files`, then the `Write` disclosure.
+  The stock `[data-tool="write"]` card shows `note.txt`, `+1 -0` and a visible
+  `[data-diff]` containing `hello pi changes`.
+- The turn tail shows `Edited note.txt`, `+1` and `-0`.
+- Clicking `View changes to note.txt` opens stock `Review · turn 1`: the retained
+  historical hunk and `Created in this turn` are visible in the right pane.
+- The separate current-file link opens the actual `note.txt` in the normal file
+  viewer. It is not substituted for the historical diff.
+- Reloading the page preserves the exact selected session, counts, tool diff and
+  both preview actions. Summary route response is also checked against seq 25.
+- Stopped only the positively identified test Host PID, launched another Host
+  with a temporary model-route overlay, re-authenticated the same named browser
+  session, and repeated both browser regressions successfully.
+- The same Host still renders the existing native dsh conversation's per-tool
+  `Edit index.html +1 -1` and `Write CONTEXT.md +8 -2` cards. That check is
+  read-only; it is not a new native turn or proof of live aggregate delegation.
+- Fetch instrumentation observed no `/api/session/prompt` or command-execute
+  requests during the browser checks. No additional model turns were submitted.
+
+Regression: `packages/pshermes-hermes-adapter/test/pi-change-browser.test.js`.
+It uses an already-authenticated named browser and the existing verification
+views; it does not create conversations, alter workspace contents or clear
+recovery state. Enable it with `PSHERMES_AGENT_BROWSER_ENTRY`,
+`PSHERMES_BROWSER_SESSION`, `PSHERMES_CHANGE_VIEW`, `PSHERMES_CHANGE_SEQ` and,
+for the native historical-card case, `PSHERMES_NATIVE_CHANGE_VIEW`.
+
+Focused browser result after the explicit Host restart: **2 passed, 0 failed,
+0 skipped**, about 13.5 seconds. Adapter package suite with the installed dsh/Pi
+opt-ins: **205 tests, 197 passed, 0 failed, 8 skipped**, about 24.4 seconds.
+The eight skips are the five older authenticated-browser cases, these two new
+cases (run separately above), and the opt-in Pi question browser fixture.
+`node --check` and `git diff --check` pass. Active LSP checking of the new test
+is unconfirmed on a silent recheck, not proof of cleanliness.
+
+Local screenshots (no login tokens):
+
+- `C:/Users/eitab/AppData/Local/Temp/pshermes-change-browser-MyKeyK/before-reload.png`
+- `C:/Users/eitab/AppData/Local/Temp/pshermes-change-browser-MyKeyK/native-dsh.png`
+- `C:/Users/eitab/AppData/Local/Temp/pshermes-change-browser-OioqlV/after-host-restart.png`
+
+The last image also shows the existing recovery gate. Saved diffs remain
+readable while new submissions are refused. Do not interpret this browser
+replay proof as a completed resumption, interruption or full feature matrix.
