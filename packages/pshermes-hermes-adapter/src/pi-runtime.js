@@ -7,10 +7,15 @@ import { piCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 
-export function piHistoryFingerprint(history) {
+export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
-  // Observation-memory records arrive after agent_settled; they are not conversation messages.
-  const metadata = new Map(history.entries.filter(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded')
+  const planStates = history.entries.filter(entry => entry.type === 'custom' && entry.customType === 'plan-mode-state')
+  // shortcut: only untouched Plan Mode defaults are neutral; review other states before admitting them.
+  const untouchedPlan = !includeIdlePlanState && planStates.every(entry => entry.data?.enabled === false && entry.data?.awaitingAction === false
+    && Object.keys(entry.data).length === 2)
+  // Observation records arrive after settlement; Plan Mode also writes its defaults on shutdown.
+  const metadata = new Map(history.entries.filter(entry => entry.type === 'custom' && (entry.customType === 'om.observations.recorded'
+    || (untouchedPlan && entry.customType === 'plan-mode-state')))
     .map(entry => [entry.id, entry.parentId]))
   const parent = id => {
     const seen = new Set()
@@ -56,10 +61,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
-  const history = async () => {
-    const entries = await client.request('get_entries')
+  const history = async savedFingerprint => {
+    let entries = await client.request('get_entries')
     if (!Array.isArray(entries?.entries) || !('leafId' in entries)) throw new Error('Incomplete Pi history')
-    return piHistoryFingerprint(entries)
+    const fingerprint = piHistoryFingerprint(entries)
+    // Migrate only an exact legacy snapshot, allowing neutral metadata appended since it.
+    while (savedFingerprint && fingerprint !== savedFingerprint) {
+      if (piHistoryFingerprint(entries, true) === savedFingerprint) return savedFingerprint
+      const tail = entries.entries.at(-1)
+      if (!tail || entries.leafId !== tail.id) break
+      const previous = { entries: entries.entries.slice(0, -1), leafId: tail.parentId }
+      if (piHistoryFingerprint(previous) !== fingerprint) break
+      entries = previous
+    }
+    return fingerprint
   }
   const verifyState = value => {
     if (value.sessionId !== mappings.get(id).storedId || value.isStreaming || value.isCompacting || value.pendingMessageCount
@@ -117,7 +132,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
       state = await client.request('get_state')
       verifyState(state)
-      if (saved.fingerprint && !recovering && await history() !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
+      if (saved.fingerprint && !recovering && await history(saved.fingerprint) !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
       const effort = route().reasoningEffort ?? allowed()[0]
       if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
       await client.request('set_thinking_level', { level: effort })

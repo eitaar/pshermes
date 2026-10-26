@@ -108,6 +108,27 @@ test('Pi history tolerates late observation metadata but detects messages, branc
   assert.throws(() => piHistoryFingerprint({ entries: [], leafId: 'missing' }), /Incomplete/)
 })
 
+test('Plan Mode normalization preserves meaningful state, unknown fields and branch checks', () => {
+  const entry = { id: 'a', type: 'message', parentId: null, message: { role: 'user', content: 'original' } }
+  const original = { entries: [entry], leafId: 'a' }
+  const idle = { id: 'b', parentId: 'a', type: 'custom', customType: 'plan-mode-state',
+    data: { enabled: false, awaitingAction: false } }
+  assert.equal(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, idle], leafId: 'b' }))
+  for (const data of [
+    { enabled: true, awaitingAction: false }, { enabled: false, awaitingAction: true },
+    { enabled: false, awaitingAction: false, selectedToolNames: [] },
+    { enabled: false, awaitingAction: false, savedPlan: { plan: 'Keep this plan' } },
+    { enabled: false, awaitingAction: false, futureField: null }, {}, null,
+  ]) assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, { ...idle, data }], leafId: 'b' }))
+  const active = { ...idle, data: { enabled: true, awaitingAction: false } }
+  const activeHistory = { entries: [entry, active], leafId: 'b' }
+  assert.notEqual(piHistoryFingerprint(activeHistory), piHistoryFingerprint({ entries: [entry, active,
+    { ...idle, id: 'c', parentId: 'b' }], leafId: 'c' }), 'disabled must not hide an actual mode transition')
+  assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, idle], leafId: null }))
+  assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, { ...idle, type: 'custom_message' }], leafId: 'b' }))
+  assert.throws(() => piHistoryFingerprint({ entries: [entry, { ...idle, parentId: 'b' }], leafId: 'b' }), /cyclic/)
+})
+
 test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {
   const h = host()
   const run = h.submit(); await admitted(h)
@@ -130,6 +151,87 @@ test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the 
   assert.equal(resumed.mappings.get(h.id).storedId, savedId)
   assert.equal(resumed.requests.some(([type]) => type === 'prompt'), false)
   h.runtime.dispose(); resumed.runtime.dispose()
+})
+
+test('idle Pi restoration tolerates the untouched Plan Mode shutdown snapshot without resending', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  const saved = structuredClone(h.mappings.get(h.id))
+  h.runtime.dispose()
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2',
+    data: { enabled: false, awaitingAction: false } })
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '4', parentId: '3',
+    data: { enabled: false, awaitingAction: false } })
+  const restored = host(h.shared)
+  try {
+    await restored.runtime.start()
+    assert.equal((await restored.runtime.readSettings()).status, 'ready')
+    assert.equal(restored.mappings.get(h.id).storedId, saved.storedId)
+    assert.equal(restored.mappings.get(h.id).pending, false)
+    assert.equal(restored.requests.some(([type]) => type === 'prompt'), false)
+    assert.equal(h.shared.native.filter(entry => entry.role === 'user').length, 1)
+  } finally { restored.runtime.dispose() }
+})
+
+test('idle Pi restoration accepts an unchanged pre-normalization fingerprint', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  h.runtime.dispose()
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2',
+    data: { enabled: false, awaitingAction: false } })
+  // Persisted by the old raw-entry comparison, before idle Plan Mode normalization.
+  const fingerprint = 'aa164fd3baf024810a7551b38e5d019f4bc26a8a7e727f9aa6e75f814ff85450'
+  await h.mappings.put(h.id, { ...h.mappings.get(h.id), fingerprint })
+  const restored = host(h.shared)
+  try {
+    await restored.runtime.start()
+    assert.equal((await restored.runtime.readSettings()).status, 'ready')
+    assert.equal(restored.requests.some(([type]) => type === 'prompt'), false)
+    assert.notEqual(restored.mappings.get(h.id).fingerprint, fingerprint)
+    assert.equal(restored.mappings.get(h.id).pending, false)
+  } finally { restored.runtime.dispose() }
+})
+
+test('legacy Pi snapshots also restore after another untouched Plan Mode shutdown', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  h.runtime.dispose()
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2',
+    data: { enabled: false, awaitingAction: false } })
+  await h.mappings.put(h.id, { ...h.mappings.get(h.id),
+    fingerprint: 'aa164fd3baf024810a7551b38e5d019f4bc26a8a7e727f9aa6e75f814ff85450' })
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '4', parentId: '3',
+    data: { enabled: false, awaitingAction: false } })
+  const restored = host(h.shared)
+  try {
+    await restored.runtime.start()
+    assert.equal((await restored.runtime.readSettings()).status, 'ready')
+    assert.equal(restored.requests.some(([type]) => type === 'prompt'), false)
+    assert.equal(restored.mappings.get(h.id).pending, false)
+  } finally { restored.runtime.dispose() }
+})
+
+test('idle Plan Mode compatibility never admits actual custom state changes or clears their guard', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  h.runtime.dispose()
+  const saved = structuredClone(h.mappings.get(h.id))
+  for (const data of [{ enabled: true, awaitingAction: false },
+    { enabled: false, awaitingAction: false, pendingImplementationRuntime: { version: 1, thinkingLevel: 'high' } }]) {
+    const shared = structuredClone(h.shared)
+    shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2', data })
+    const restored = host(shared)
+    try {
+      await assert.rejects(restored.runtime.start(), /canonical history changed/)
+      assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+      assert.deepEqual(restored.mappings.get(h.id), saved)
+      assert.equal(restored.requests.some(([type]) => type === 'prompt' || type === 'set_thinking_level'), false)
+    } finally { restored.runtime.dispose() }
+  }
 })
 
 test('live terminal chunks never follow their durable assistant settlement', async () => {

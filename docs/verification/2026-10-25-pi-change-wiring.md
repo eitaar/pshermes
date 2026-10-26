@@ -43,9 +43,9 @@
 - Custom-tool shadowing, permission composition, whole encoded RPC bounds and
   hostile-filesystem races beyond the isolated fixtures.
 - Crash-safe publication when the real event sequence is not known beforehand.
-- Sending again in the restored verification view: its settings currently report
-  `recoveryRequired: true`. No discard, rebaseline, pending reset or retry was
-  performed. Historical rendering is not proof of safe conversation resumption.
+- Sending a new turn in the restored verification view is not tested. Its false
+  idle-recovery gate was subsequently fixed and readiness verified without a
+  resend; see [idle restoration](2026-10-26-pi-idle-restore.md).
 
 The live profile configures no Pi model route (`modelRoutes` is absent), so an
 end-to-end turn needs either a temporary `--patch` overlay supplying one or a
@@ -117,6 +117,9 @@ Local screenshots (no login tokens):
 - `C:/Users/eitab/AppData/Local/Temp/pshermes-change-browser-MyKeyK/native-dsh.png`
 - `C:/Users/eitab/AppData/Local/Temp/pshermes-change-browser-OioqlV/after-host-restart.png`
 
-The last image also shows the existing recovery gate. Saved diffs remain
-readable while new submissions are refused. Do not interpret this browser
-replay proof as a completed resumption, interruption or full feature matrix.
+The last image shows the recovery gate observed at that checkpoint. A later
+[idle-restoration fix](2026-10-26-pi-idle-restore.md) traced it to untouched Plan
+Mode shutdown metadata: the original view then reported ready with the same
+native identity and unchanged messages. No new prompt or screenshot was taken.
+Do not interpret the historical browser proof as a completed sending,
+interruption or full feature matrix.
