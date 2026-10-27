@@ -43,6 +43,16 @@ test('oversized and malformed evidence is refused instead of truncated', {skip},
   assert.equal(store.readTurn('s', 2), undefined, 'a refused turn is never half-stored')
 })
 
+test('partial applied-change evidence keeps its outcome across reopen', {skip}, async () => {
+  const ctx = {storageDomain: fake()}
+  const store = await openChangeStore(ctx)
+  const partial = {...changes, diffs: [{...changes.diffs[0], partial: true}], coverage: [{path: 'big.txt', reason: 'size-limit'}]}
+  await store.putTurn('partial', 4, partial)
+  const reopened = await openChangeStore(ctx)
+  assert.equal(reopened.readTurn('partial', 4).diffs[0].partial, true)
+  assert.deepEqual(reopened.readTurn('partial', 4).coverage, [{path: 'big.txt', reason: 'size-limit'}])
+})
+
 test('one session turn does not collide with another', {skip}, async () => {
   const store = await openChangeStore({storageDomain: fake()})
   await store.putTurn('a', 1, changes)

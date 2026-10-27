@@ -148,6 +148,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
         if (!tool || tool.done || tool.result) return
         tool.result = payload
+        if (payload.nativeArgs != null) tool.args = JSON.stringify(payload.nativeArgs)
         if (payload.meta) tool.meta = payload.meta
         if (active?.tools.every(call => call.result)) settle({ kind: 'tool-calls' })
       }

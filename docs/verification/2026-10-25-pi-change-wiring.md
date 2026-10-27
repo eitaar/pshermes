@@ -40,8 +40,11 @@
   browser path, beyond the one verified creation turn.
 - A new native dsh turn's aggregate change summary through the installed bridge;
   historical native per-tool cards are covered below, not live Git recording.
-- Custom-tool shadowing, permission composition, whole encoded RPC bounds and
-  hostile-filesystem races beyond the isolated fixtures.
+- Custom-tool shadowing, permission composition and hostile-filesystem races
+  beyond the isolated fixtures.
+- Aggregate encoded RPC overflow with multiple bounded calls is now a confirmed
+  blocker; the [production failure matrix](2026-10-26-pi-change-failure-matrix.md)
+  records the passing cases and the explicitly unfinished whole-record boundary.
 - Crash-safe publication when the real event sequence is not known beforehand.
 - Sending a new turn in the restored verification view is not tested. Its false
   idle-recovery gate was subsequently fixed and readiness verified without a

@@ -36,6 +36,18 @@ test('turnChanges compares first before with last after, so a revert is zero', (
   assert.equal(changes.diffs[0].hunks.length, 1)
 })
 
+test('an excluded call invalidates the whole path net change, not only that link', () => {
+  const verified = {path: '/w/a.txt', before: 'a\n', after: 'b\n'}
+  for (const reason of ['turn-limit', 'size-limit', 'binary', 'capture-unavailable']) {
+    const excluded = {path: '/w/a.txt', reason}
+    for (const records of [[verified, excluded], [excluded, verified]]) {
+      const changes = turnChanges([...records, {path: '/w/ok.txt', before: null, after: 'known\n'}], {turn: 1, cwd: '/w'})
+      assert.deepEqual(changes.summary.files, [{path: 'ok.txt', display: 'ok.txt', added: 1, deleted: 0}])
+      assert.deepEqual(changes.coverage, [{path: 'a.txt', reason}])
+    }
+  }
+})
+
 test('a discontinuous or failed chain is reported, not merged', () => {
   const chain = [{path: '/w/a.txt', before: 'a\n', after: 'b\n'}, {path: '/w/a.txt', before: 'other\n', after: 'c\n'}]
   assert.deepEqual(failures(chain), [{path: 'a.txt', reason: 'intervening-change'}])

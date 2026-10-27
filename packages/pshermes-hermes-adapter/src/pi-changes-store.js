@@ -13,13 +13,15 @@ export async function openChangeStore(ctx) {
     newStart: z.number().int().nonnegative(), newLines: z.number().int().nonnegative(),
     lines: z.array(z.string().max(RECORD_CAP)) })
   const diff = z.object({ kind: z.literal('text'), path: z.string().min(1), display: z.string().min(1),
-    before: z.boolean(), after: z.boolean(), hunks: z.array(hunk), coarse: z.boolean() })
+    before: z.boolean(), after: z.boolean(), hunks: z.array(hunk), coarse: z.boolean(), partial: z.boolean().optional() })
   const file = z.object({ path: z.string().min(1), display: z.string().min(1),
     added: z.number().int().nonnegative(), deleted: z.number().int().nonnegative() })
   const summary = z.object({ turn: z.number().int().positive(), cwd: z.string().min(1), files: z.array(file),
     total: z.number().int().nonnegative(), added: z.number().int().nonnegative(), deleted: z.number().int().nonnegative() })
   const spec = defineDomain({ name: 'pshermes_pi_changes', version: 1, tables: {
-    turns: domainTable(z.object({ summary, diffs: z.array(diff) })),
+    turns: domainTable(z.object({ summary, diffs: z.array(diff),
+      coverage: z.array(z.object({path: z.string().min(1), reason: z.string().min(1)})).optional() })),
+
   } })
   const domain = await ctx.storageDomain.open(spec)
   const table = domain.table('turns')

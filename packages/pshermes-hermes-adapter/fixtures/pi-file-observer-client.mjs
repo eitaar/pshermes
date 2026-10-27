@@ -16,7 +16,7 @@ export async function withPiFileObserver(check, { extensions, keepDefaultExtensi
  catch(cause){throw new Error('Cannot read the isolated fixture Pi version',{cause})}
  assert.equal(piVersion,'1.4.0')
  const root=await mkdtemp(join(tmpdir(),'pshermes-pi-file-observer-'))
- let child,rpc
+ let child,rpc,rejectTurn
  let stderr=''
  const bounded=(promise,label)=>{
   let timer
@@ -35,12 +35,13 @@ export async function withPiFileObserver(check, { extensions, keepDefaultExtensi
   })
   child.stderr.on('data',chunk=>{stderr+=String(chunk).slice(0,3000-stderr.length)})
   const notifications=[],events=[]
-  rpc=connectPi(child,{onUI:record=>notifications.push(record),timeoutMs:30000})
+  rpc=connectPi(child,{onUI:record=>notifications.push(record),onExit:error=>rejectTurn?.(error),timeoutMs:30000})
   rpc.onEvent(record=>events.push(record))
   async function run(message){
    const first=events.length
    let stop
    const settled=new Promise((resolve,reject)=>{
+    rejectTurn=reject
     stop=rpc.onEvent(record=>{
      if(record.type==='agent_settled')resolve()
      if(record.type==='extension_error')reject(new Error(record.error))
@@ -53,7 +54,7 @@ export async function withPiFileObserver(check, { extensions, keepDefaultExtensi
     assert.equal(reply.disposition,'started',stderr)
     await bounded(settled,'native Pi turn')
     return events.slice(first).filter(record=>record.type==='tool_execution_end')
-   }finally{stop()}
+   }finally{stop();rejectTurn=undefined}
   }
   return await check({root,cwd,sessions,events,notifications,rpc,run,piVersion})
  }finally{

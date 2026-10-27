@@ -320,15 +320,23 @@ export function createPiRuntime(ctx, config, deps, emit) {
                   else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join('') })
                 })
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
-                tool_id: record.toolCallId, name: record.toolName, args: record.args,
-                nativeArgs: nativeToolArgs(record.toolName, record.args) }))
+                tool_id: record.toolCallId, name: record.toolName, args: record.args }))
               else if (record.type === 'tool_execution_end') {
                 const observedChange = record.result?.details?.pshermesChange
                 if (observedChange) observed.push(observedChange)
+                const meta = changeMeta(observedChange)
+                let resultText = record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+                if (observedChange?.reason) resultText += `\nPi change evidence unavailable (${observedChange.reason}).`
+                else if (meta?.partial) resultText += '\nPartial file change observed; the native operation did not complete successfully.'
+                else if (observedChange && observedChange.before === observedChange.after) resultText += '\nNo file-content change observed.'
+                else if (!meta && ['write', 'edit'].includes(record.toolName)) resultText += '\nPi change evidence unavailable.'
                 await publish(() => projection.accept('tool.complete', {
                   tool_id: record.toolCallId, name: record.toolName,
-                  meta: changeMeta(observedChange),
-                  result: { is_error: record.isError }, result_text: record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '',
+                  // Only verified hunks may enable the stock argument-derived diff fallback.
+                  nativeArgs: meta?.diffs.length ? nativeToolArgs(record.toolName, {path: meta.path, content: observedChange.after,
+                    edits: [{oldText: meta.diffs[0].oldText ?? '', newText: meta.diffs[0].newText}]}) : undefined,
+                  meta,
+                  result: { is_error: record.isError }, result_text: resultText,
                 }))
               }
               else if (record.type === 'agent_settled') {

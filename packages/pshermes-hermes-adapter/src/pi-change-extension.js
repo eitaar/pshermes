@@ -1,7 +1,7 @@
 // Runs inside a pshermes-owned Pi child. It observes the standard write/edit
 // operations and never decides whether a tool may run: Pi's own gates, mutation
-// queue and policies stay authoritative. A user extension that replaces write or
-// edit removes this capture entirely, which degrades to generic presentation.
+// queue and policies stay authoritative. A conflicting extension can prevent
+// loading; unsupported tools receive no evidence.
 import { createWriteToolDefinition, createEditToolDefinition } from '@earendil-works/pi-coding-agent'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, writeFile, lstat, realpath, open } from 'node:fs/promises'
@@ -9,6 +9,8 @@ import { dirname, relative, isAbsolute, sep } from 'node:path'
 
 const SIDE_CAP = 1024 * 1024
 const TURN_CAP = 8 * 1024 * 1024
+// pi-rpc.js admits 16,000,000 characters; byte budgeting includes input and leaves envelope headroom.
+const RPC_CAP = 16_000_000 - 1024
 
 export default function (pi) {
   const evidence = new Map()
@@ -80,9 +82,16 @@ export default function (pi) {
   }
 
   pi.on('tool_result', event => {
-    const record = evidence.get(event.toolCallId)
+    let record = evidence.get(event.toolCallId)
     if (!record) return
     evidence.delete(event.toolCallId)
+    if (event.isError && typeof record.after === 'string' && record.before !== record.after) record.partial = true
+    if (typeof record.after === 'string' && Buffer.byteLength(JSON.stringify({...event,
+      details: {...(event.details ?? {}), pshermesChange: record}}), 'utf8') > RPC_CAP) {
+      const {before, after, ...rest} = record
+      retainedBytes -= Buffer.byteLength(before ?? '', 'utf8') + Buffer.byteLength(after, 'utf8')
+      record = {...rest, reason: 'rpc-limit'}
+    }
     return { details: { ...(event.details ?? {}), pshermesChange: record } }
   })
   pi.on('before_agent_start', () => { retainedBytes = 0 })

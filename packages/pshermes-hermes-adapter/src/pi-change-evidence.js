@@ -46,7 +46,7 @@ export function changeMeta(record) {
   if (before !== null && typeof before !== 'string') return undefined
   if (typeof after !== 'string' || before === after) return undefined
   const operation = before === null ? 'create' : 'update'
-  if (before === null && after === '') return { diffs: [{ path, oldText: null, newText: '' }], operation, path }
+  if (before === null && after === '') return { diffs: [{ path, oldText: null, newText: '' }], operation, path, ...(record.partial === true ? {partial: true} : {}) }
   const diffs = patchHunks(before, after).hunks.map(hunk => {
     const kept = hunkSide(hunk.lines, '+')
     const keptAdded = hunkSide(hunk.lines, '-')
@@ -54,7 +54,7 @@ export function changeMeta(record) {
       oldText: kept.length ? `${kept.join('\n')}\n` : null,
       newText: keptAdded.length ? `${keptAdded.join('\n')}\n` : '' }
   })
-  return { diffs, operation, path }
+  return { diffs, operation, path, ...(record.partial === true ? {partial: true} : {}) }
 }
 
 const displayOf = (cwd, path) => {
@@ -81,11 +81,15 @@ export function turnChanges(records, { turn, cwd }) {
   const chains = new Map()
   for (const record of records ?? []) {
     if (!record || typeof record.path !== 'string') continue
-    if (record.reason || record.before === undefined || typeof record.after !== 'string') continue
     const display = displayOf(cwd, record.path)
     if (display === undefined) continue
+    if (record.reason || (record.before !== null && typeof record.before !== 'string') || typeof record.after !== 'string') {
+      chains.set(display, {broken: true})
+      continue
+    }
     const chain = chains.get(display)
-    if (!chain) chains.set(display, { before: record.before, after: record.after })
+    if (chain && record.partial === true) chain.partial = true
+    if (!chain) chains.set(display, { before: record.before, after: record.after, partial: record.partial === true })
     else if (record.before !== chain.after) chain.broken = true
     else chain.after = record.after
   }
@@ -99,9 +103,12 @@ export function turnChanges(records, { turn, cwd }) {
     if (!(chain.before === null && chain.after === '')) ({ hunks, coarse } = patchHunks(chain.before, chain.after))
     const { added, deleted } = countLines(hunks)
     files.push({ path: display, display, added, deleted })
-    diffs.push({ kind: 'text', path: display, display, before: chain.before !== null, after: true, hunks, coarse })
+    diffs.push({ kind: 'text', path: display, display, before: chain.before !== null, after: true, hunks, coarse,
+      ...(chain.partial ? {partial: true} : {}) })
   }
+  const coverage = failures(records, {cwd})
   return {
+    ...(coverage.length ? {coverage} : {}),
     summary: { turn, cwd, files, total: files.length,
       added: files.reduce((sum, file) => sum + file.added, 0),
       deleted: files.reduce((sum, file) => sum + file.deleted, 0) },
