@@ -4,6 +4,10 @@ A **model-driven** local agent workspace: choose a model, and pshermes selects i
 
 **First milestone:** use the existing **dsh WebUI** to talk to **Hermes**, then have Hermes delegate tasks to **Pi** or **dsh** through a thin pshermes Control Plane.
 
+See [current implementation status](docs/STATUS.md) for delivered features,
+preview-only changes and remaining UI gaps. Historical verification reports
+below retain the evidence from their individual slices.
+
 See [MVP implementation scope](docs/MVP.md), [ADR-0132](docs/adr/0132-prioritize-hermes-first-dsh-and-pi-vertical-slice.md), and the [domain glossary](CONTEXT.md).
 
 The WebUI dropdown offers **pshermes** (model-first routing), **Hermes**, **Pi**, and **DeepSeek Harness** (explicit runtime choices). Configured dsh/Hermes/Pi models can start new conversations; an unmapped model never falls back to a guessed harness. The bounded local PoC also creates Hermes conversations, streams replies with thinking/tool history, resumes the same native conversation after a Host restart, supports Stop, and keeps ordinary dsh sessions working. See [verification and limits](docs/verification/2026-10-22-new-hermes-conversations.md). Hermes conversations show read-only native approval metadata rather than misleading dsh permission controls; this uses a pinned-UI CSS workaround, not permission enforcement ([verification](docs/verification/2026-10-23-hermes-settings.md)). Pi-owned chat is now available as a local preview over native Pi 1.4.0 RPC, with the stock model/effort selector, Stop, reasoning and tool history ([verification and limits](docs/verification/2026-10-23-pi-webui.md)). Cross-runtime history migration, permission editing, and Hermes delegation to Pi/dsh are **not yet complete**; this is not production-ready.
@@ -41,7 +45,7 @@ those values). The stock Effort menu applies these per session and verifies
 Hermes's reported value, without rewriting its global configuration. Pi routes require an explicit nonempty effort list, use `off` rather than Hermes's `none`, and apply it only to that Pi session. Pi CLI sessions stay in Pi's native store; no cached transcript is replayed. See
 [effort-selector verification and configuration](docs/verification/2026-10-23-effort-selector.md).
 The selected mode keeps the pshermes wordmark while the native owner remains
-dsh or Hermes. **New Session** and its keyboard shortcut default to pshermes in
+dsh, Hermes or Pi. **New Session** and its keyboard shortcut default to pshermes in
 the current workspace. The dropdown's pshermes item is plain text; the top-left
 wordmark is unchanged. Explicit Hermes/dsh choices remain available, and requests
 that explicitly name a native preset or initialize a native draft retain their

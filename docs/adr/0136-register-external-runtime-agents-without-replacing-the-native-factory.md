@@ -185,7 +185,16 @@ because the model-facing skill tool's pre-step hook never runs here. The durable
 user message keeps exactly what the owner typed: the display transcript is not
 rewritten to imply the owner wrote the instructions, and an unknown name is
 skipped rather than invented. A registry failure stops the send instead of
-silently dropping the requested skill. Preset-only commands (`/compact`,
+silently dropping the requested skill. The display log records each injected
+block as a separate native `user/message` with source
+`{kind: 'skill-invocation', name, form: 'instructions'}`, after the original
+human message and before the first assistant step. This is the context actually
+sent to the owning runtime, not a second human turn. Native Chat uses that
+source to make the original `/name` token clickable; the existing skill catalog
+path opens `SKILL.md` in dsh's read-only file sidebar with its normal filesystem
+access checks. No custom viewer or model call is needed to inspect it. Old
+transcripts without that evidence are not backfilled from today's catalog.
+Preset-only commands (`/compact`,
 `/goal`, `/plan`) stay unavailable because they drive the native loop.
 
 The runtime's own slash commands join the same scope layer through dsh's command
