@@ -358,6 +358,25 @@ test('visible deltas wait for durable checkpoints and retain order through settl
   } finally { release(); await h.dispose() }
 })
 
+test('Hermes bounds only its cached preview and commits the complete large answer', async () => {
+  const h = await host()
+  const text = 'x'.repeat(1_000_001)
+  try {
+    h.agent.followup(message('large output'))
+    await tick()
+    h.delta(text)
+    await tick()
+    const preview = h.shared.mapping.get(sessionId).checkpoint.text
+    assert(preview.length <= 1_000_000)
+    assert.match(preview, /Cached preview truncated/)
+    assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+    h.complete(text)
+    await h.agent.whenIdle()
+    assert.equal(h.shared.events.find(event => event.type === 'assistant/message').data.message.content[0].text, text)
+    assert.equal(h.shared.mapping.get(sessionId).pending, false)
+  } finally { await h.dispose() }
+})
+
 test('checkpoint write failure closes the turn as an error and never clears the uncertain outcome', async () => {
   const shared = state()
   const h = await host(shared, { mappings: {
@@ -474,8 +493,14 @@ test('a /name gesture reaches Hermes as skill instructions while the display mes
   h.complete()
   await h.agent.whenIdle()
   const displayed = h.shared.events.filter(e => e.type === 'user/message')
-  assert.equal(displayed.length, 1)
+  assert.equal(displayed.length, 2, 'the native skill link requires a separate skill-invocation context')
   assert.equal(displayed[0].data.content[0].text, '/alpha and /missing do the thing')
+  assert.deepEqual(displayed[1].data.source, { kind: 'skill-invocation', name: 'alpha', form: 'instructions' })
+  assert.equal(displayed[1].data.role, 'user')
+  assert.equal(displayed[1].data.content[0].text, '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
+  assert.equal(displayed[1].surfaceOp, 'append')
+  assert.ok(displayed[1].seq < h.shared.events.find(e => e.type === 'step/start').seq,
+    'context must precede the first assistant step so Chat associates it with the user bubble')
   await h.dispose()
 })
 

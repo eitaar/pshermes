@@ -1,7 +1,8 @@
 # Skill catalog, `/name` invocation and runtime commands for owned conversations
 
 Date: 2026-10-24
-Issue: #8 follow-up (owner request: use Pi/Hermes skills from the dsh WebUI)
+Tracking: #7 (Pi-owned chat) and #4 (Hermes-owned chat); this surface work is
+separate from #8's unknown-outcome recovery.
 
 ## Symptom
 
@@ -47,8 +48,9 @@ was missing.
   native Agent gets this from dsh's model-facing skill tool pre-step hook, which
   never runs for an external runtime. The gesture grammar, the user-invocable
   filter and the `<skill_content>` block are dsh's own, so a skill behaves the
-  same in both worlds. Only the prompt carries the instructions; the durable
-  user message keeps exactly what the owner typed.
+  same in both worlds. The durable human message keeps exactly what the owner
+  typed; the actual injected blocks are recorded separately as native
+  `skill-invocation` context messages (see the preview correction below).
 
 dsh's own preset commands (`/compact`, `/goal`, `/plan`) were deliberately not
 exposed: they drive the native loop, which does not run here.
@@ -68,9 +70,9 @@ exposed: they drive the native loop, which does not run here.
   widening, scoped-plugin registration and disposal.
 - `test/agent.test.js`: a Hermes submit of `/alpha and /missing do the thing`
   sends
-  `/alpha and /missing do the thing\n\n<skill_content name="alpha">…` to the
-  gateway while the durable `user/message` holds only the typed text, and a
-  skill lookup failure sends nothing.
+  `<skill_content name="alpha">…\n\nand /missing do the thing` to the gateway
+  while the durable human message holds only the typed text, and a skill lookup
+  failure sends nothing.
 - `test/pi.test.js`: the same assertion at the Pi runtime seam.
 - Combined installed-SDK plus authenticated-browser suite: **171/171**, zero
   skips, including the model-selector fixture that creates Hermes and Pi views
@@ -143,13 +145,73 @@ collision and discarded notifications. The combined installed-SDK plus
 real-browser suite now passes **187/187**, zero skips. LSP probing returned no
 usable result, so no LSP-clean claim is made.
 
+## Invocation corrections after the original catalog delivery
+
+The original catalog counts and unit-level prompt assertions did not establish
+that a real `/name` turn worked. Owner reports exposed two adapter defects:
+
+- `64f1e84`: reading the undeclared `workingDirectory` service threw before
+  submit. The caller now supplies the existing Session cwd. Resolved gestures
+  are removed from the runtime text, with instruction blocks first, so Pi does
+  not consume the leading slash as one of its own commands.
+- `deef2c4`: looking up skills under `agent.ctx` missed the Agent's skill layer.
+  Lookups now use the actual owning Agent, as dsh's registry expects. A bare
+  `/grill-me` was then verified in a real Pi native transcript with the injected
+  `<skill_content name="grill-me">` block.
+
+The separate bare-chip send/caret observations in the dsh composer are not proof
+that these adapter defects were absent. Automatic `superpowers` skill content
+was confirmed by the owner to come from jev-skill-router; it is not an injection
+failure or an unresolved wrong-skill diagnosis.
+
+## Clickable skill preview correction
+
+Delivery state: implemented and verified in the local preview; the preview
+context-recording changes are still uncommitted at this documentation checkpoint.
+`origin/main` includes the invocation corrections through `deef2c4`, not this
+new sent-chat decoration yet.
+
+Composer skill chips already opened `SKILL.md` through dsh's native sidebar in
+both runtimes. Sent messages stayed plain text: native Chat decorates only names
+confirmed by a following `skill-invocation` context, not arbitrary slash tokens
+or today's catalog. The adapter had sent the instructions to the runtime without
+recording that context in its cached display log.
+
+Both runtimes now append the actual injected block as a separate `user/message`
+with source `{kind: 'skill-invocation', name, form: 'instructions'}`, after the
+unchanged human message and before the first assistant step. The native skill
+chip then uses the catalog's path and the standard read-only file preview;
+filesystem access checks are unchanged. Inspection sends no model prompt.
+
+Verification on the local preview:
+
+- The Hermes and Pi runtime regressions first failed (one human message but no
+  skill context), then passed with the native source, exact injected content,
+  append surface operation and ordering assertions.
+- New browser regression picks a filesystem skill in each fresh owned composer,
+  clicks the chip, switches the stock viewer to Plain text and compares its
+  first 500 characters with the actual local file. Neither view acquires a
+  human message or model turn.
+- Real `/caveman Reply with exactly SKILLPREVIEWOK. Do not run tools.` turns:
+  Pi `session-pshermes-pi-39f6f869-779b-4819-95b4-802ff7221f1b` and Hermes
+  `session-pshermes-hermes-70e0d314-18b0-4cb2-ab60-542f5e1b302c` both rendered
+  a clickable skill in the sent bubble. Each opened the native preview at the
+  session-scoped address of `~/.agents/skills/caveman/SKILL.md`, also after
+  reloading the page.
+- Prior transcript rows without invocation evidence remain unchanged; this is
+  not a migration or proof of earlier injection.
+- Combined installed-SDK and authenticated-browser suite: **202/203 pass**,
+  zero failures, one skipped opt-in isolated Pi-question fixture. Browser
+  helpers now wait for a genuinely new ID even when creating the same runtime
+  twice, and poll cold Pi readiness through short RPCs rather than one eval
+  longer than the browser CLI socket timeout. Syntax and diff checks pass;
+  active LSP probes timed out on all six changed JavaScript files, so LSP
+  cleanliness is unconfirmed.
+
 ## Limits
 
-- Not live-confirmed: that a real Hermes or Pi model answered a prompt carrying
-  an expanded skill. The unit and agent-level tests assert the exact submitted
-  prompt. The expanded-skill inference round trip was not established by the
-  earlier probes; this correction verifies native commands, not model skill
-  adherence.
+- The live expanded-skill turns above establish injection and clickable display,
+  not general model adherence to arbitrary skill instructions.
 - Skill resources (relative files, scripts) are not shipped to the external
   runtime; only the instruction body and resource hint are sent. On this local
   machine a runtime may read the hinted absolute directory through its own

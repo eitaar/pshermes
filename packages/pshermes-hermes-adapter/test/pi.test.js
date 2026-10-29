@@ -28,10 +28,11 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
     thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
   const client = {
     get closed() { return closed },
-    close() { closed = true; callbacks.onExit(new Error('child lost')) },
+    close() { if (!closed) { closed = true; callbacks.onExit(new Error('child lost')) } },
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     respond: async response => requests.push(['ui', response]),
     async request(type, args) {
+      if (closed) throw new Error('Pi RPC is closed')
       requests.push([type, args])
       if (type === 'get_state') return state()
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
@@ -59,7 +60,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
-    changes: options.changes, startPi: async args => { starts++; callbacks = args; return client },
+    changes: options.changes, startPi: async args => { starts++; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
     ui: request => callbacks.onUI(request),
@@ -269,6 +270,26 @@ test('Pi checkpoints are durable before visible deltas and an exit preserves unc
   h.runtime.dispose(); restored.runtime.dispose()
 })
 
+test('Pi bounds only its cached preview while preserving large live and completed output', async () => {
+  const h = host()
+  const text = 'x'.repeat(1_000_001)
+  const run = h.submit().catch(error => error)
+  await admitted(h)
+  try {
+    h.delta(text)
+    await tick()
+    const checkpoint = h.mappings.get(h.id).checkpoint
+    assert(checkpoint.text.length <= 1_000_000)
+    assert.match(checkpoint.text, /Cached preview truncated/)
+    assert.equal(h.client.closed, false)
+    assert.equal(h.frames.find(frame => frame.chunk?.type === 'text-delta').chunk.text, text)
+    h.end(text)
+    await run
+    assert.equal(h.shared.events.find(event => event.type === 'assistant/message').data.message.content[0].text, text)
+    assert.equal(h.mappings.get(h.id).pending, false)
+  } finally { h.runtime.dispose(); await run }
+})
+
 test('Pi Stop clears queues before abort, preserves final prefix and records aborted, not failed', async () => {
   const h = host()
   const controller = new AbortController()
@@ -411,6 +432,100 @@ test('unavailable native question service reports failure and cancels rather tha
   h.runtime.dispose()
 })
 
+test('Pi keeps long and silent turns alive until native completion', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const h = host()
+  const run = h.submit().catch(error => error)
+  await admitted(h)
+  try {
+    t.mock.timers.tick(120_000)
+    h.ui({ id: 'first', method: 'confirm', title: 'Approve?' })
+    t.mock.timers.tick(900_000)
+    await tick()
+    assert.equal(h.client.closed, false, 'waiting for a human must not exhaust the turn budget')
+    await h.runtime.respondUI({ id: 'first', confirmed: true, cancelled: false })
+    t.mock.timers.tick(200_000)
+    h.ui({ id: 'second', method: 'input', title: 'Details?' })
+    t.mock.timers.tick(900_000)
+    await tick()
+    assert.equal(h.client.closed, false)
+    await h.runtime.respondUI({ id: 'second', cancelled: true })
+    t.mock.timers.tick(279_999)
+    await tick()
+    assert.equal(h.client.closed, false)
+    t.mock.timers.tick(86_400_000)
+    await tick()
+    assert.equal(h.client.closed, false, 'elapsed time is not evidence of failed execution')
+    h.end('long task completed')
+    await run
+    assert.equal(h.starts(), 1)
+    assert.equal(h.mappings.get(h.id).pending, false)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+  } finally { h.runtime.dispose(); await run }
+})
+
+test('Pi question expiry remains effective without terminating the surrounding turn', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const h = host()
+  const run = h.submit().catch(error => error)
+  await admitted(h)
+  try {
+    t.mock.timers.tick(60_000)
+    h.ui({ id: 'first', method: 'confirm', title: 'Approve?' })
+    h.ui({ id: 'last', method: 'input', title: 'Details?', timeout: 1_800_000 })
+    await assert.rejects(h.runtime.respondUI({ id: 'first', cancelled: false }), /invalid/)
+    t.mock.timers.tick(900_000)
+    await tick()
+    assert.equal(h.client.closed, false)
+    await h.runtime.respondUI({ id: 'first', confirmed: true, cancelled: false })
+    t.mock.timers.tick(899_999)
+    await tick()
+    assert.equal(h.client.closed, false, 'answering one question must not resume while another is open')
+    t.mock.timers.tick(1)
+    await tick()
+    assert.deepEqual((await h.runtime.readSettings()).dialogs, [])
+    await assert.rejects(h.runtime.respondUI({ id: 'last', value: 'late', cancelled: false }), /no longer available/)
+    t.mock.timers.tick(86_400_000)
+    await tick()
+    assert.equal(h.client.closed, false)
+    h.end('completed after question expiry')
+    await run
+    assert.equal(h.mappings.get(h.id).pending, false)
+  } finally { h.runtime.dispose(); await run }
+})
+
+test('Pi completes native question waits and later long turns without a deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let answer
+  const h = host(undefined, { askUI: () => new Promise(resolve => { answer = resolve }) })
+  const run = h.submit().catch(error => error)
+  await admitted(h)
+  try {
+    t.mock.timers.tick(500_000)
+    h.ui({ id: 'approval', method: 'confirm', title: 'Proceed?' })
+    await tick()
+    t.mock.timers.tick(1_800_000)
+    await tick()
+    assert.equal(h.client.closed, false)
+    answer({ confirmed: true, cancelled: false })
+    await tick()
+    assert.deepEqual(h.requests.find(([type]) => type === 'ui'), ['ui', { id: 'approval', confirmed: true }])
+    t.mock.timers.tick(99_999)
+    h.end('completed after approval')
+    await run
+    assert.equal(h.mappings.get(h.id).pending, false)
+    const next = h.submit().catch(error => error)
+    for (let i = 0; i < 30 && h.requests.filter(([type]) => type === 'prompt').length < 2; i++) await tick()
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 2)
+    t.mock.timers.tick(86_400_000)
+    await tick()
+    assert.equal(h.client.closed, false)
+    h.end('second long task completed')
+    await next
+    assert.equal(h.mappings.get(h.id).pending, false)
+  } finally { h.runtime.dispose(); await run }
+})
+
 test('Pi discard keeps an unknown prefix, closes the turn and re-allows the same native session', async () => {
   const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
   const first = host(shared)
@@ -449,6 +564,68 @@ test('Pi discard keeps an unknown prefix, closes the turn and re-allows the same
     assert.deepEqual(crashed.mappings.get(second.id).abandoned.checkpoint, { turn: 1, text: 'partial pi prefix' })
     await assert.rejects(second.runtime.discard(), /unknown-outcome/)
   } finally { second.runtime.dispose() }
+})
+
+test('Pi discard reconnects after a live child loss without replay and preserves its checkpoint', async () => {
+  const h = host()
+  const run = h.submit().catch(error => error)
+  await admitted(h)
+  h.delta('saved before child loss')
+  await tick()
+  const nativeId = h.mappings.get(h.id).storedId
+  const native = structuredClone(h.shared.native)
+  h.client.close()
+  await run
+  try {
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+    await h.runtime.discard()
+    assert.equal(h.starts(), 2)
+    assert.equal(h.mappings.get(h.id).storedId, nativeId)
+    assert.equal(h.mappings.get(h.id).pending, false)
+    assert.deepEqual(h.mappings.get(h.id).abandoned.checkpoint, { turn: 1, text: 'saved before child loss' })
+    assert.deepEqual(h.shared.native, native)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+    assert.equal(h.shared.events.filter(event => event.type === 'turn/end').length, 1)
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi discard recovers after a rejected normal startup without sending a prompt', async () => {
+  const h = host()
+  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
+  try {
+    await assert.rejects(h.runtime.listCommands(), /Previous Pi outcome is unknown/)
+    assert.equal(h.starts(), 0)
+    await h.runtime.discard()
+    assert.equal(h.starts(), 1)
+    assert.equal(h.mappings.get(h.id).storedId, 'native-id')
+    assert.equal(h.mappings.get(h.id).pending, false)
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi discard verifies the reconnected model before closing or clearing the unknown turn', async () => {
+  const options = {}
+  const h = host(undefined, options)
+  const run = h.submit().catch(error => error)
+  await admitted(h)
+  h.delta('keep this prefix')
+  await tick()
+  h.client.close()
+  await run
+  const saved = structuredClone(h.mappings.get(h.id))
+  const events = structuredClone(h.shared.events)
+  options.wrongModel = true
+  try {
+    await assert.rejects(h.runtime.discard(), /identity, selected model or idle state/)
+    assert.equal(h.starts(), 2)
+    assert.deepEqual(h.mappings.get(h.id), saved)
+    assert.deepEqual(h.shared.events, events)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+    options.wrongModel = false
+    await h.runtime.discard()
+    assert.equal(h.starts(), 3)
+    assert.equal(h.mappings.get(h.id).pending, false)
+  } finally { h.runtime.dispose() }
 })
 
 test('Pi discard never fabricates tool evidence, and refuses a call that only an assistant message advertised', async () => {
@@ -508,6 +685,42 @@ test('Pi discard refuses without an unknown outcome or while a turn is running',
   } finally { h.runtime.dispose() }
 })
 
+test('Pi deletion never starts a cold child and waits for a warm child to actually exit', async () => {
+  const cold = host()
+  await cold.runtime.prepareDeletion()
+  assert.equal(cold.starts(), 0)
+  await assert.rejects(cold.submit(), /disposed|delet/)
+  const warm = host()
+  await warm.runtime.start()
+  let release
+  warm.client.closeAndWait = () => new Promise(resolve => { release = () => { warm.client.close(); resolve() } })
+  let finished = false
+  const stopping = warm.runtime.prepareDeletion().then(() => { finished = true })
+  await tick()
+  assert.equal(finished, false)
+  await assert.rejects(warm.submit(), /disposed|delet/)
+  release()
+  await stopping
+  assert.equal(finished, true)
+  assert.equal(warm.starts(), 1)
+})
+
+test('Pi RPC closeAndWait does not equate a closed transport with process exit', async () => {
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
+  child.kill = () => {}
+  const client = connectPi(child)
+  let exited = false
+  const stopping = client.closeAndWait().then(() => { exited = true })
+  await tick()
+  assert.equal(client.closed, true)
+  assert.equal(exited, false)
+  child.emit('exit', 0)
+  await stopping
+  await client.closeAndWait()
+  assert.equal(exited, true)
+})
+
 test('Pi transport preserves Unicode separators and correlates out-of-order responses; exit rejects pending requests', async () => {
   const child = new EventEmitter()
   child.stdout = new PassThrough(); child.stderr = new PassThrough()
@@ -526,6 +739,57 @@ test('Pi transport preserves Unicode separators and correlates out-of-order resp
   assert.equal(events[0].text, 'a\u2028b\u2029c')
   const pending = client.request('get_state'); child.emit('exit', 1)
   await assert.rejects(pending, /exited/)
+})
+
+test('Pi accepts large valid RPC records without treating a display budget as native failure', async () => {
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  child.stdin = new Writable({ write(_data, _encoding, callback) { callback() } })
+  let kills = 0
+  child.kill = () => { kills++; child.emit('exit', 1) }
+  const events = []
+  const client = connectPi(child)
+  client.onEvent(record => events.push(record))
+  const text = 'x'.repeat(16_000_001)
+  const line = JSON.stringify({type: 'message_update', text})
+  for (let offset = 0; offset < line.length; offset += 64 * 1024) child.stdout.write(line.slice(offset, offset + 64 * 1024))
+  child.stdout.write('\n' + JSON.stringify({type: 'agent_settled'}) + '\n')
+  try {
+    assert.equal(client.closed, false)
+    assert.equal(kills, 0)
+    assert.equal(events[0].text.length, text.length)
+    assert.equal(events[1].type, 'agent_settled')
+    child.stdout.write('not valid JSON\n')
+    assert.equal(client.closed, true, 'malformed protocol must still fail closed')
+    assert.equal(kills, 1)
+  } finally { child.emit('exit', 1) }
+})
+
+test('Pi prompt acknowledgement can wait for a long native command while control requests stay bounded', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  const sent = []
+  child.stdin = new Writable({ write(data, _encoding, callback) { sent.push(JSON.parse(data.toString())); callback() } })
+  child.kill = () => child.emit('exit', 1)
+  const questions = []
+  const client = connectPi(child, { onUI: question => questions.push(question) })
+  const prompt = client.request('prompt', { message: '/long-command' }).catch(error => error)
+  const control = client.request('get_state').catch(error => error)
+  try {
+    await tick()
+    child.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'question', method: 'confirm' }) + '\n')
+    t.mock.timers.tick(86_400_000)
+    await tick()
+    assert.match((await control).message, /get_state timed out/)
+    assert.equal(client.closed, false)
+    assert.equal(questions.length, 1)
+    child.stdout.write(JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: { disposition: 'handled' } }) + '\n')
+    assert.deepEqual(await prompt, { disposition: 'handled' })
+    const interrupted = client.request('prompt', { message: '/other-command' })
+    child.emit('exit', 1)
+    await assert.rejects(interrupted, /exited/)
+  } finally { child.emit('exit', 1); await prompt }
 })
 
 test('native blank restoration keeps external ownership and native creation never reuses its identity', async () => {
@@ -629,6 +893,38 @@ test('Pi command results include native notifications, status, widgets and custo
     assert.equal((await h.runtime.readSettings()).dialogs.length, 0, 'notifications are not reply-required dialogs')
     assert.equal(h.shared.events.some(e => e.type === 'assistant/message'), false, 'command output is not a fabricated assistant reply')
   } finally { h.runtime.dispose() }
+})
+
+test('Pi labels truncated command output and still reports errors arriving after the cap', async () => {
+  for (const isError of [false, true]) {
+    const h = host(undefined, { command: ({ onUI }) => {
+      onUI({method: 'notify', message: 'x'.repeat(100_000)})
+      onUI({method: 'notify', message: 'IMPORTANT-TAIL', notifyType: isError ? 'error' : 'info'})
+      return {disposition: 'handled'}
+    } })
+    try {
+      const result = await h.runtime.runCommand('large-output', '')
+      assert.equal(result.kind, isError ? 'error' : 'success')
+      assert.match(result.text, /Command output truncated/)
+      assert.equal(result.text.startsWith('x'.repeat(100_000)), true)
+      assert.equal(result.text.includes('IMPORTANT-TAIL'), false)
+      assert.equal(h.mappings.get(h.id).pending, false)
+    } finally { h.runtime.dispose() }
+  }
+})
+
+test('Pi only labels command output truncated when visible text exceeds the cap', async () => {
+  for (const size of [100_000, 100_001]) {
+    const h = host(undefined, { command: ({ onUI }) => {
+      onUI({ method: 'notify', message: `\u001b[32m${'x'.repeat(size)}\u001b[0m` })
+      return { disposition: 'handled' }
+    } })
+    try {
+      assert.deepEqual(await h.runtime.runCommand('large-output', ''), { kind: 'success',
+        text: 'x'.repeat(100_000) + (size > 100_000 ? '\n\n[Command output truncated after 100,000 characters.]' : '') })
+      assert.equal(h.mappings.get(h.id).pending, false)
+    } finally { h.runtime.dispose() }
+  }
 })
 
 test('Pi extension failures and error notifications become visible command errors without poisoning the next input', async () => {

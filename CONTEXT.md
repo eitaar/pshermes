@@ -44,6 +44,18 @@ The manual runtime override in the conversation-mode dropdown, alongside the pri
 
 A potentially stale, non-authoritative representation of a runtime-owned session that may remain readable when the owning runtime is unavailable.
 
+### Observed File Change
+
+A file-content difference supported by evidence from the owning runtime's operation. A requested edit or a file's current contents alone does not establish that a particular call changed it.
+
+### File Change Evidence
+
+The before/after content or native applied-change record supporting an Observed File Change. Evidence determines which paths, differences and line counts can be stated; missing evidence remains unknown.
+
+### Presented File
+
+A file explicitly offered to the user as an output to inspect or use. A Presented File need not have changed, and an Observed File Change does not by itself make a file a presented deliverable.
+
 ### Delegation
 
 A request initiated by one runtime for another runtime to perform work without transferring ownership of the originating session.

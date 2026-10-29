@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 const entry = process.env.PSHERMES_AGENT_BROWSER_ENTRY
@@ -12,6 +13,52 @@ function browser(...args) {
 }
 
 // Opt-in: uses an already-authenticated verification tab, without sending prompts.
+test('pshermes and New session create distinct conversations with the configured default model', {
+  skip: !entry || !session,
+}, () => {
+  const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
+  browser('press', 'Escape')
+  if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
+  browser('eval', `(() => {
+    const check = window.__pshermesCreationCheck = { fetch: window.fetch, calls: [], prompts: 0 };
+    window.fetch = async function(input, options) {
+      const url = typeof input === 'string' ? input : input.url;
+      if (/\\/api\\/session\\/(prompt|command)(?:\\?|$)/.test(url)) check.prompts++;
+      const response = await check.fetch.call(this, input, options);
+      if (url === '/api/pshermes/sessions') check.calls.push({
+        input: JSON.parse(options.body), status: response.status, result: await response.clone().json()
+      });
+      return response;
+    };
+  })()`)
+  try {
+    for (const action of ['pshermes', 'New session']) {
+      const previous = browser('eval', 'document.querySelector("[data-conversation-session]")?.dataset.conversationSession')
+      const count = browser('eval', 'window.__pshermesCreationCheck.calls.length')
+      if (action === 'pshermes') {
+        browser('click', 'button[aria-label^="現在のモード:"]')
+        browser('find', 'role', 'menuitem', 'click', '--name', 'pshermes', '--exact')
+      } else browser('find', 'last', 'button[aria-label="New session"]', 'click')
+      browser('wait', '--fn', `window.__pshermesCreationCheck.calls.length > ${count}`)
+      const call = browser('eval', 'window.__pshermesCreationCheck.calls.at(-1)')
+      assert.equal(call.status, 201, `${action}: ${JSON.stringify(call.result)}`)
+      assert.match(call.result.sessionId, /^session-pshermes-/)
+      assert.notEqual(call.result.sessionId, previous)
+      browser('wait', `[data-conversation-session=${JSON.stringify(call.result.sessionId)}]`)
+      assert.equal(browser('eval', 'window.__pshermesCreationCheck.calls.length'), count + 1, 'one click creates only one session')
+    }
+    const check = browser('eval', '({ calls: window.__pshermesCreationCheck.calls, prompts: window.__pshermesCreationCheck.prompts })')
+    assert.equal(check.prompts, 0)
+    assert.equal(check.calls[0].input.model, check.calls[1].input.model)
+    assert.equal(check.calls[0].input.workspaceId, check.calls[1].input.workspaceId)
+    assert.notEqual(check.calls[0].result.sessionId, check.calls[1].result.sessionId)
+  } finally {
+    browser('eval', 'window.fetch = window.__pshermesCreationCheck.fetch; delete window.__pshermesCreationCheck')
+    browser('press', 'Escape')
+    if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) browser('click', `[data-row-key=${JSON.stringify(original)}]`)
+  }
+})
+
 test('the harness menu is visible and hit-testable outside the sidebar in both layouts', {
   skip: !entry || !session,
 }, () => {
@@ -184,31 +231,88 @@ test('Hermes shows read-only native settings and a friendly owner label while ds
     if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) select(original)
   }
 })
+test('Pi and Hermes skill chips open the actual SKILL.md in the native file preview without sending', {
+  skip: !entry || !session,
+}, () => {
+  const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
+  const tabs = browser('eval', 'Array.from(document.querySelectorAll("[data-dockkit-tab-close]"), n => n.dataset.dockkitTabClose)')
+  try {
+    for (const label of ['Pi', 'Hermes']) {
+      const previous = browser('eval', 'document.querySelector("[data-conversation-session]")?.dataset.conversationSession')
+      browser('press', 'Escape')
+      if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
+      browser('click', 'button[aria-label^="現在のモード:"]')
+      browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact')
+      browser('wait', '--fn', `(() => {
+        const id = document.querySelector('[data-conversation-session]')?.dataset.conversationSession;
+        return id?.startsWith('session-pshermes-${label.toLowerCase()}-') && id !== ${JSON.stringify(previous)};
+      })()`)
+      const id = browser('eval', 'document.querySelector("[data-conversation-session]").dataset.conversationSession')
+      const skill = browser('eval', `(async () => {
+        const response = await fetch('/api/skills/list', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method: 'skills/list',
+            payload: { args: { request: { sessionId: ${JSON.stringify(id)} } } } }) });
+        const reply = await response.json();
+        return reply.result.value.skills.find(s => s.path && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.name));
+      })()`)
+      assert.ok(skill, `${label} needs a filesystem skill fixture`)
+      const expected = readFileSync(skill.path, 'utf8').replace(/\r\n/g, '\n').slice(0, 500)
+      browser('focus', '[role=textbox]')
+      browser('keyboard', 'inserttext', '/' + skill.name)
+      browser('wait', '[role=option]')
+      assert.equal(browser('eval', `document.querySelector('[role=option]').textContent.startsWith(${JSON.stringify(skill.name)})`), true)
+      browser('press', 'Enter')
+      browser('press', 'Escape')
+      browser('click', '[role=textbox] [data-composer-text-ref]')
+      browser('wait', '--fn', `Array.from(document.querySelectorAll('[data-textpreview-state="text"]')).some(n => n.dataset.textpreviewUrl.includes(${JSON.stringify(id)}))`)
+      browser('click', 'button[aria-label="Open with"]')
+      browser('find', 'role', 'menuitem', 'click', '--name', 'Plain text', '--exact')
+      browser('wait', '[data-textpreview-plain]')
+      const actual = browser('eval', 'Array.from(document.querySelectorAll("[data-textpreview-plain] [data-textpreview-line]"), n => n.textContent).join("")')
+      assert.equal(actual.replace(/\r\n/g, '\n').slice(0, 500), expected)
+      assert.equal(browser('eval', 'document.querySelectorAll("[data-chat-flow-kind=user]").length'), 0, 'preview must not submit a model turn')
+    }
+  } finally {
+    browser('press', 'Escape')
+    const added = browser('eval', 'Array.from(document.querySelectorAll("[data-dockkit-tab-close]"), n => n.dataset.dockkitTabClose)').filter(id => !tabs.includes(id))
+    for (const id of added) browser('click', `[data-dockkit-tab-close=${JSON.stringify(id)}]`)
+    if (original && browser('eval', `!!document.querySelector('[data-row-key=${JSON.stringify(original)}]')`)) {
+      browser('eval', `document.querySelector('[data-row-key=${JSON.stringify(original)}]').scrollIntoView({ block: 'center' })`)
+      browser('click', `[data-row-key=${JSON.stringify(original)}]`)
+    }
+  }
+})
+
 // Opt-in like the tests above: native read-only commands only, no model prompt or delegation.
 test('owned command menus execute Hermes status and retain Pi native output and errors', {
   skip: !entry || !session,
 }, () => {
   const original = browser('eval', 'document.querySelector("[data-row-key][aria-selected=true]")?.dataset.rowKey')
   const open = label => {
+    const previous = browser('eval', 'document.querySelector("[data-conversation-session]")?.dataset.conversationSession')
     browser('press', 'Escape')
     if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
     browser('click', 'button[aria-label^="現在のモード:"]')
     browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact')
     const harness = label.toLowerCase()
-    browser('wait', `[data-conversation-session^="session-pshermes-${harness}-"]`)
+    browser('wait', '--fn', `(() => {
+      const id = document.querySelector('[data-conversation-session]')?.dataset.conversationSession;
+      return id?.startsWith('session-pshermes-${harness}-') && id !== ${JSON.stringify(previous)};
+    })()`)
     const id = browser('eval', 'document.querySelector("[data-conversation-session]").getAttribute("data-conversation-session")')
-    const ready = browser('eval', `(async () => {
-      // Cold Pi loads installed extensions; allow its existing 90s RPC startup budget.
-      for (let i = 0; i < 225; i++) {
+    // Keep each browser RPC short; a single 90s eval exceeds the CLI socket timeout.
+    const deadline = Date.now() + 90_000
+    let status
+    while (Date.now() < deadline) {
+      status = browser('eval', `(async () => {
         const response = await fetch('/api/pshermes/${harness}/settings?sessionId=' + ${JSON.stringify(id)});
         const settings = await response.json();
-        if (settings.status === 'ready') return true;
-        if (settings.status === 'unavailable') return false;
-        await new Promise(resolve => setTimeout(resolve, 400));
-      }
-      return false;
-    })()`)
-    assert.equal(ready, true, `${label} must be ready before commands (no first model turn required)`)
+        if (settings.status !== 'ready') await new Promise(resolve => setTimeout(resolve, 400));
+        return settings.status;
+      })()`)
+      if (status === 'ready' || status === 'unavailable') break
+    }
+    assert.equal(status, 'ready', `${label} must be ready before commands (no first model turn required)`)
     return id
   }
   const run = (name, args = '') => {

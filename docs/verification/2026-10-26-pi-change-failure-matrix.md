@@ -110,3 +110,29 @@ LSP result and were not used to justify unrelated refactoring.
 Other open gates: real browser regression after these mapper changes, live native
 dsh aggregate delegation, hostile filesystem races/custom-tool compatibility,
 crash-safe store-before-announcement publication and final independent review.
+
+## Standard RPC controls check (read-only follow-up)
+
+The pinned Pi 1.4.0 CLI/RPC has **no standard event-selection or suppression
+option**. Checked the offline built-in `--help`, complete CLI/RPC-command docs,
+command types, and the actual RPC implementation. No product code was changed.
+
+Sources under the installed `@earendil-works/pi-coding-agent` package:
+
+- `dist/modes/rpc/rpc-mode.js:265-266`: every subscribed session event is sent
+  through `output(toJsonEvent(event))`, without an event-selection condition.
+- `dist/modes/json-event.js:16-30`: only `message_update` is compacted; other
+  events, including `agent_end`, are returned unchanged.
+- `dist/modes/rpc/rpc-types.d.ts:14-140` and `docs/cli.md`: no command/option
+  selects or suppresses outgoing event types. Built-in `--help` agrees.
+- `docs/rpc-commands.md:689-717` and
+  `dist/modes/rpc/rpc-mode.js:503-513`: `get_entries` supports a `since` cursor,
+  but no page/byte limit. It returns all entries after the cursor in one response.
+  The cursor does not solve a large newly appended batch or full cold-start
+  history verification by itself.
+
+A receiver-side event listener filter is not producer-side suppression: the
+large JSON record is still serialized and transmitted. Settings alone therefore
+do not solve this blocker. No new transport/storage mechanism, limit increase,
+fixture prompt, owner-session action or deployment was performed for this check;
+the earlier runtime test results were not rerun.

@@ -17,9 +17,19 @@ User
                                 ↳ status/result reference → Hermes parent + dsh WebUI
 ```
 
-The exact extension point for **dsh WebUI** is not yet fixed. Prefer the least invasive supported route; do not build a replacement frontend or run an extra dsh inference/agent loop just to get to Hermes.
+The dsh WebUI integration now uses registered external-runtime Agent handles
+beside the unchanged native factory (ADR-0136). The existing composer and Chat
+remain in place; Hermes/Pi turns do not run an extra dsh inference loop. See
+[current implementation status](STATUS.md) for delivery and remaining checks.
 
-## Build now (narrow, sequential)
+## Original MVP delivery sequence
+
+This sequence defines the delegation milestone, not today's work order. The
+owner has prioritized usable direct runtime chats and their display integration
+before delegation (#5/#6). Direct Pi chat is already available as a preview;
+that does not imply Hermes-to-Pi delegation is implemented.
+
+### Required paths
 
 1. **WebUI to Hermes** — make one existing dsh WebUI conversation send/receive one Hermes turn through a local Control Plane route. Test Hermes session identity and incremental output if the native backend supports it.
 2. **Minimal native adapters** — wire the Hermes `serve` JSON-RPC backend, Pi RPC and the dsh child integration behind the smallest existing embedded adapter contract. No ACP and no cross-runtime abstraction that duplicates the native agent loops.
@@ -54,4 +64,4 @@ Before opening another ADR, ask: **Does the team need this irreversible product/
 
 ## Settled implementation decision
 
-**How the dsh WebUI selects and routes a runtime-owned conversation.** The WebUI uses its standard composer and Chat view with an external-runtime Agent handle registered beside the unchanged native dsh factory (ADR-0136, superseding ADR-0133). Hermes still runs its own loop; the handle maps native input, cancellation and presentation events. Durable native identity and a fail-closed history check protect reconnection; the display transcript is never replayed as canonical history. The Control Plane runs as a service inside the DSH host process, so the browser reaches it through the existing API Gateway and no separate port or origin policy is introduced. Unrestricted execution is scoped per session through the native per-session knobs, and a dsh child shares the user's Host process for now (ADR-0134). Hermes is one installation with one state area that pshermes drives through its `serve` backend (ADR-0135). Q104 (global YOLO vs. MCP restart quarantine) stays unresolved, and a directly Pi-owned conversation from the Harness selector is post-MVP.
+**How the dsh WebUI selects and routes a runtime-owned conversation.** The WebUI uses its standard composer and Chat view with an external-runtime Agent handle registered beside the unchanged native dsh factory (ADR-0136, superseding ADR-0133). Hermes still runs its own loop; the handle maps native input, cancellation and presentation events. Durable native identity and a fail-closed history check protect reconnection; the display transcript is never replayed as canonical history. The Control Plane runs as a service inside the DSH host process, so the browser reaches it through the existing API Gateway and no separate port or origin policy is introduced. Unrestricted execution is scoped per session through the native per-session knobs, and a dsh child shares the user's Host process for now (ADR-0134). Hermes is one installation with one state area that pshermes drives through its `serve` backend (ADR-0135). Q104 (global YOLO vs. MCP restart quarantine) stays unresolved. Direct Pi-owned chat, originally classified post-MVP in #7, is now a local preview; it is not a completed delegation path or a claim of full dsh UI parity.

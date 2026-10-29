@@ -26,7 +26,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
 export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs = 90_000 } = {}) {
   const pending = new Map()
   const listeners = new Set()
-  let buffer = ''
+  let fragments = []
   let closed = false
   let closing = false
   let didExit = false
@@ -37,6 +37,7 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
   const fail = error => {
     if (closed) return
     closed = true
+    fragments = []
     for (const request of pending.values()) { clearTimeout(request.timer); request.reject(error) }
     pending.clear()
     onExit(error)
@@ -57,13 +58,16 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
   child.stderr.resume()
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', data => {
-    buffer += data
+    if (closed) return
     try {
-      if (buffer.length > 16_000_000) throw new Error('Pi RPC record exceeds display limit')
+      let start = 0
       let newline
-      while ((newline = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, newline).replace(/\r$/, '')
-        buffer = buffer.slice(newline + 1)
+      // Native history may be large; join each LF record once, not once per chunk.
+      while ((newline = data.indexOf('\n', start)) !== -1) {
+        fragments.push(data.slice(start, newline))
+        const line = fragments.join('').replace(/\r$/, '')
+        fragments = []
+        start = newline + 1
         if (!line) continue
         const record = JSON.parse(line)
         if (record.type === 'response') {
@@ -77,6 +81,7 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
           onUI(record)
         } else for (const listener of [...listeners]) listener(record)
       }
+      if (start < data.length) fragments.push(data.slice(start))
     } catch (error) { fail(error); child.kill() }
   })
   return {
@@ -87,7 +92,8 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
       if (closed) return Promise.reject(new Error('Pi RPC is closed'))
       const id = randomUUID()
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
+        // Extension commands acknowledge prompt only after their work/questions finish.
+        const timer = type === 'prompt' ? undefined : setTimeout(() => {
           pending.delete(id)
           reject(new Error(`Pi ${type} timed out; no automatic retry`))
         }, timeoutMs)
