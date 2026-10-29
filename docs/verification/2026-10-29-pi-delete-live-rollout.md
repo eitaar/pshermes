@@ -8,7 +8,7 @@ Date: 2026-10-29. Profile: `pshermes-poc`. Scope: deletion menu + command-output
 - Adapter: deletion ownership/coordinator, exit acknowledgement, output-truncation notice.
   Installed RPC record cap, prompt timeouts and file-change presentation remain at the
   previous baseline (byte-identical where unchanged).
-- Plugin: private derivative `better-dsh-session-deletetool@0.5.3-pshermes.1`, one bundle entry.
+- Plugin: private derivative `@pshermes/session-deletion@0.5.3-pshermes.1`, one bundle entry.
 - Profile dependencies now point at the frozen release for adapter, session and router,
   so a package refresh cannot reimport the dirty repository.
 
@@ -20,7 +20,7 @@ Date: 2026-10-29. Profile: `pshermes-poc`. Scope: deletion menu + command-output
 - No session reported `running` immediately before stopping the previous Host.
 - Installed adapter bytes match the release; no repository hardlink; overrides untouched.
 - Updated Host (PID 7224, http://127.0.0.1:63679): bootstrap 303, HTML 200,
-  wordmark 200, `/api/better-dsh-session-deletetool/catalog` 200 authenticated and
+  wordmark 200, `/api/@pshermes/session-deletion/catalog` 200 authenticated and
   **401 unauthenticated**; zero activation failures.
 - Existing sidebar session menu now lists **Delete conversation**; its confirmation
   states that Pi-owned deletion also removes the mapped Pi transcript, retained change

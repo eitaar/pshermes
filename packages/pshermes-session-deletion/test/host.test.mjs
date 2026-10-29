@@ -158,10 +158,10 @@ test('Pi deletion invokes the coordinator before any artifact removal and suppre
   assert.deepEqual(state.emitted, [])
 })
 
-const DELETE = '/api/better-dsh-session-deletetool/delete'
-const INSPECT = '/api/better-dsh-session-deletetool/inspect'
-const CATALOG = '/api/better-dsh-session-deletetool/catalog'
-const BATCH = '/api/better-dsh-session-deletetool/delete-batch'
+const DELETE = '/api/pshermes/session-deletion/delete'
+const INSPECT = '/api/pshermes/session-deletion/inspect'
+const CATALOG = '/api/pshermes/session-deletion/catalog'
+const BATCH = '/api/pshermes/session-deletion/delete-batch'
 
 /** Build a temporary Session artifact directory that looks like the real one. */
 async function fakeArtifact(sessionId) {

@@ -5,7 +5,7 @@ import { hostModule } from '../src/host-modules.js'
 import { openMappings } from '../src/mapping.js'
 import { openChangeStore } from '../src/pi-changes-store.js'
 import { createPiDeletion } from '../src/pi-deletion.js'
-import { apply as installDelete } from '../../better-dsh-session-deletetool/host.js'
+import { apply as installDelete } from '../../pshermes-session-deletion/host.js'
 
 const [rootArg, mode] = process.argv.slice(2)
 const root = resolve(rootArg)
@@ -65,8 +65,8 @@ services.pshermesSessionDeletion = createPiDeletion(ctx, { mappings, handles: ne
   changes: { async forget(id) { if (failEvidence) { failEvidence = false; throw new Error('injected evidence failure') } await changes.forget(id) } },
 })
 installDelete(ctx)
-const route = routes.get('/api/better-dsh-session-deletetool/delete')
-const response = await route.fetch(new Request('http://127.0.0.1/api/better-dsh-session-deletetool/delete', {
+const route = routes.get('/api/pshermes/session-deletion/delete')
+const response = await route.fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/delete', {
   method: 'POST', headers: { 'content-type': 'application/json', host: '127.0.0.1' },
   body: JSON.stringify({ sessionId: id, descendants: [] }),
 }))
@@ -78,7 +78,7 @@ if (mode === 'seed') {
   assert.equal(await host.sessionPersistence.stat(id), undefined)
   await assert.rejects(access(nativeFile), { code: 'ENOENT' })
   assert.ok(changes.readTurn(id, 1))
-  const catalog = await routes.get('/api/better-dsh-session-deletetool/catalog').fetch(new Request('http://127.0.0.1/api/better-dsh-session-deletetool/catalog', { headers: { host: '127.0.0.1' } }))
+  const catalog = await routes.get('/api/pshermes/session-deletion/catalog').fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/catalog', { headers: { host: '127.0.0.1' } }))
   assert.equal(catalog.status, 200)
   assert.ok((await catalog.json()).workspaces.some(workspace => workspace.sessions.some(row => row.id === id)), 'pending deletion stays visible for retry in the bulk catalog')
 } else {
