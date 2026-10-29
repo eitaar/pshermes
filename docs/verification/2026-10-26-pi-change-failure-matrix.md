@@ -1,7 +1,17 @@
 # Pi production change observation: failure and limit matrix
 
-Status: verified incremental fixes; **Task 6 is not complete**. Aggregate RPC
-size is a confirmed blocker, not an accepted reduction of the approved scope.
+Historical status (2026-10-26): verified incremental fixes; **Task 6 was not
+complete**. Aggregate RPC size was a confirmed blocker at that checkpoint.
+
+Current follow-up (PR #12, merged as `78fc1d5`): the adapter no longer caps
+native RPC records at 16,000,000 characters. Optional evidence is budgeted
+against the full encoded history, not just an individual call. The real-Pi
+`multiple encoded writes keep native execution and full history usable with or
+without observation` regression covers the old aggregate failure and
+`get_entries` with and without observation. The blocker/TODO and test counts
+below describe the historical checkpoint, not the merged runtime or a claim
+that all other Task 6 acceptance gates are complete.
+
 No existing conversation, owner workspace, profile configuration or credentials
 were changed by these tests. The fixes in this report are repository changes,
 not a deployment to the owner's profile.
@@ -75,7 +85,7 @@ limit`, with no retry. With the guard, the same fixture succeeds, records the
 exclusion and keeps the native transport healthy. An earlier 512 KiB attempt
 also overflowed the native baseline, so it was not used as proof of this fix.
 
-## Confirmed blocker: multiple calls in one aggregate RPC
+## Historical blocker: multiple calls in one aggregate RPC
 
 Private A/B probe: `%TEMP%/pshermes-rpc-batch-check.mjs`, using fixture scenario
 `encoded-batch` in two independent disposable children:
@@ -93,7 +103,7 @@ claim that all encoded boundaries pass. A supported bounded evidence/transport
 mechanism is needed. Full-history `get_entries` accumulation is also not covered.
 The known requirement is recorded as a visible test TODO; Task 6 remains open.
 
-## Latest verification
+## Historical checkpoint verification
 
 Installed dsh/Pi opt-ins, full adapter suite: **222 tests, 213 passed, 0 failed,
 8 opt-in skips, 1 explicit TODO**, about 29.3 seconds. The TODO is the aggregate
