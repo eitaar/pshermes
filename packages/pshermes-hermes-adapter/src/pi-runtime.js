@@ -249,6 +249,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       let attemptId
       let index = 0
       let stopRequested = false
+      let awaitingPrompt = false
       let terminal = false
       const output = []
       let outputSize = 0
@@ -266,7 +267,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const abort = () => {
         stopRequested = true
         for (const id of dialogs.keys()) void respondUI({ id, cancelled: true }).catch(error => rejectActive?.(error))
-        if (client && status === 'ready') void client.request('clear_queue').then(() => client.request('abort')).catch(error => rejectActive?.(error))
+        if (client && status === 'ready') void client.request('clear_queue').then(() => client.request('abort')).then(() => {
+          // Native abort does not cancel an extension command's awaited handler.
+          if (awaitingPrompt && !terminal) rejectActive?.(new Error('Pi input stopped before acknowledgement; outcome is unknown, recovery required, no resend'))
+        }).catch(error => rejectActive?.(error))
       }
       request.signal?.addEventListener('abort', abort, { once: true })
       try {
@@ -388,7 +392,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
             if (request.signal?.aborted || stopRequested) {
               await mappings.put(id, { ...mappings.get(id), pending: false }); resolve(); return
             }
+            awaitingPrompt = true
             const reply = await client.request('prompt', { message: prompt })
+            awaitingPrompt = false
+            if (terminal) return
             if (reply?.disposition === 'handled') {
               await queue
               // Extension commands may start independent work: require idle before clearing uncertainty.

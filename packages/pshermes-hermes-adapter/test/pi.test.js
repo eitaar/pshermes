@@ -40,6 +40,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (type === 'set_thinking_level') { effort = args.level; return }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
+        if (options.command) return
         emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'authoritative prefix' }] } })
         emit({ type: 'agent_settled', aborted: true }); return
       }
@@ -877,6 +878,34 @@ test('Pi publishes its own command catalog and runs one through the prompt path'
   assert.deepEqual(await run, { kind: 'success', text: '/fix-tests completed; Pi returned no text (terminal-only UI is not available over RPC).' })
   h.runtime.dispose()
 })
+test('Pi Stop ends an unacknowledged command without claiming completion or replaying it', async () => {
+  let finishCommand
+  const h = host(undefined, { command: () => new Promise(resolve => { finishCommand = resolve }) })
+  const controller = new AbortController()
+  let outcome
+  const run = h.runtime.runCommand('waiting', '', controller.signal).then(
+    result => { outcome = { result } }, error => { outcome = { error } })
+  try {
+    await admitted(h)
+    controller.abort()
+    await tick()
+    assert.ok(outcome?.error, 'Stop must end the command wait even when native abort emits no settlement')
+    assert.match(outcome.error.message, /unknown.*recovery/i)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+    assert.equal(h.mappings.get(h.id).pending, true)
+    assert.equal(h.shared.events.length, 0, 'a cancelled extension command is not a completed model turn')
+    await assert.rejects(h.submit(), /unknown.*recovery/i)
+    finishCommand({ disposition: 'handled' })
+    await tick()
+    assert.equal(h.mappings.get(h.id).pending, true, 'a late command response cannot clear uncertainty')
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+    await h.runtime.discard()
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, undefined)
+    assert.equal(h.mappings.get(h.id).pending, false)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1, 'discard must not replay the command')
+  } finally { h.runtime.dispose(); await run }
+})
+
 test('Pi command results include native notifications, status, widgets and custom messages', async () => {
   const h = host(undefined, { command({ onUI, emit }) {
     onUI({ id: 'n', method: 'notify', message: 'Native status: enabled', notifyType: 'info' })
