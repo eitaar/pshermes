@@ -59,7 +59,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
-    startPi: async args => { starts++; callbacks = args; return client },
+    changes: options.changes, startPi: async args => { starts++; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
     ui: request => callbacks.onUI(request),
@@ -108,6 +108,27 @@ test('Pi history tolerates late observation metadata but detects messages, branc
   assert.throws(() => piHistoryFingerprint({ entries: [], leafId: 'missing' }), /Incomplete/)
 })
 
+test('Plan Mode normalization preserves meaningful state, unknown fields and branch checks', () => {
+  const entry = { id: 'a', type: 'message', parentId: null, message: { role: 'user', content: 'original' } }
+  const original = { entries: [entry], leafId: 'a' }
+  const idle = { id: 'b', parentId: 'a', type: 'custom', customType: 'plan-mode-state',
+    data: { enabled: false, awaitingAction: false } }
+  assert.equal(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, idle], leafId: 'b' }))
+  for (const data of [
+    { enabled: true, awaitingAction: false }, { enabled: false, awaitingAction: true },
+    { enabled: false, awaitingAction: false, selectedToolNames: [] },
+    { enabled: false, awaitingAction: false, savedPlan: { plan: 'Keep this plan' } },
+    { enabled: false, awaitingAction: false, futureField: null }, {}, null,
+  ]) assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, { ...idle, data }], leafId: 'b' }))
+  const active = { ...idle, data: { enabled: true, awaitingAction: false } }
+  const activeHistory = { entries: [entry, active], leafId: 'b' }
+  assert.notEqual(piHistoryFingerprint(activeHistory), piHistoryFingerprint({ entries: [entry, active,
+    { ...idle, id: 'c', parentId: 'b' }], leafId: 'c' }), 'disabled must not hide an actual mode transition')
+  assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, idle], leafId: null }))
+  assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, { ...idle, type: 'custom_message' }], leafId: 'b' }))
+  assert.throws(() => piHistoryFingerprint({ entries: [entry, { ...idle, parentId: 'b' }], leafId: 'b' }), /cyclic/)
+})
+
 test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {
   const h = host()
   const run = h.submit(); await admitted(h)
@@ -130,6 +151,87 @@ test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the 
   assert.equal(resumed.mappings.get(h.id).storedId, savedId)
   assert.equal(resumed.requests.some(([type]) => type === 'prompt'), false)
   h.runtime.dispose(); resumed.runtime.dispose()
+})
+
+test('idle Pi restoration tolerates the untouched Plan Mode shutdown snapshot without resending', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  const saved = structuredClone(h.mappings.get(h.id))
+  h.runtime.dispose()
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2',
+    data: { enabled: false, awaitingAction: false } })
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '4', parentId: '3',
+    data: { enabled: false, awaitingAction: false } })
+  const restored = host(h.shared)
+  try {
+    await restored.runtime.start()
+    assert.equal((await restored.runtime.readSettings()).status, 'ready')
+    assert.equal(restored.mappings.get(h.id).storedId, saved.storedId)
+    assert.equal(restored.mappings.get(h.id).pending, false)
+    assert.equal(restored.requests.some(([type]) => type === 'prompt'), false)
+    assert.equal(h.shared.native.filter(entry => entry.role === 'user').length, 1)
+  } finally { restored.runtime.dispose() }
+})
+
+test('idle Pi restoration accepts an unchanged pre-normalization fingerprint', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  h.runtime.dispose()
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2',
+    data: { enabled: false, awaitingAction: false } })
+  // Persisted by the old raw-entry comparison, before idle Plan Mode normalization.
+  const fingerprint = 'aa164fd3baf024810a7551b38e5d019f4bc26a8a7e727f9aa6e75f814ff85450'
+  await h.mappings.put(h.id, { ...h.mappings.get(h.id), fingerprint })
+  const restored = host(h.shared)
+  try {
+    await restored.runtime.start()
+    assert.equal((await restored.runtime.readSettings()).status, 'ready')
+    assert.equal(restored.requests.some(([type]) => type === 'prompt'), false)
+    assert.notEqual(restored.mappings.get(h.id).fingerprint, fingerprint)
+    assert.equal(restored.mappings.get(h.id).pending, false)
+  } finally { restored.runtime.dispose() }
+})
+
+test('legacy Pi snapshots also restore after another untouched Plan Mode shutdown', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  h.runtime.dispose()
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2',
+    data: { enabled: false, awaitingAction: false } })
+  await h.mappings.put(h.id, { ...h.mappings.get(h.id),
+    fingerprint: 'aa164fd3baf024810a7551b38e5d019f4bc26a8a7e727f9aa6e75f814ff85450' })
+  h.shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '4', parentId: '3',
+    data: { enabled: false, awaitingAction: false } })
+  const restored = host(h.shared)
+  try {
+    await restored.runtime.start()
+    assert.equal((await restored.runtime.readSettings()).status, 'ready')
+    assert.equal(restored.requests.some(([type]) => type === 'prompt'), false)
+    assert.equal(restored.mappings.get(h.id).pending, false)
+  } finally { restored.runtime.dispose() }
+})
+
+test('idle Plan Mode compatibility never admits actual custom state changes or clears their guard', async () => {
+  const h = host()
+  const run = h.submit(); await admitted(h)
+  h.end(); await run
+  h.runtime.dispose()
+  const saved = structuredClone(h.mappings.get(h.id))
+  for (const data of [{ enabled: true, awaitingAction: false },
+    { enabled: false, awaitingAction: false, pendingImplementationRuntime: { version: 1, thinkingLevel: 'high' } }]) {
+    const shared = structuredClone(h.shared)
+    shared.native.push({ type: 'custom', customType: 'plan-mode-state', id: '3', parentId: '2', data })
+    const restored = host(shared)
+    try {
+      await assert.rejects(restored.runtime.start(), /canonical history changed/)
+      assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+      assert.deepEqual(restored.mappings.get(h.id), saved)
+      assert.equal(restored.requests.some(([type]) => type === 'prompt' || type === 'set_thinking_level'), false)
+    } finally { restored.runtime.dispose() }
+  }
 })
 
 test('live terminal chunks never follow their durable assistant settlement', async () => {
@@ -489,8 +591,14 @@ test('Pi receives skill instructions in the prompt while the display message kee
   assert.equal(args.message, '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>\n\nhello')
   h.end('done'); await run
   const displayed = h.shared.events.filter(event => event.type === 'user/message')
-  assert.equal(displayed.length, 1)
+  assert.equal(displayed.length, 2, 'the native skill link requires a separate skill-invocation context')
   assert.equal(displayed[0].data.content[0].text, '/alpha hello')
+  assert.deepEqual(displayed[1].data.source, { kind: 'skill-invocation', name: 'alpha', form: 'instructions' })
+  assert.equal(displayed[1].data.role, 'user')
+  assert.equal(displayed[1].data.content[0].text, '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
+  assert.equal(displayed[1].surfaceOp, 'append')
+  assert.ok(displayed[1].seq < h.shared.events.find(e => e.type === 'step/start').seq,
+    'context must precede the first assistant step so Chat associates it with the user bubble')
   h.runtime.dispose()
 })
 
@@ -536,4 +644,102 @@ test('Pi extension failures and error notifications become visible command error
       assert.equal(h.client.closed, false)
     } finally { h.runtime.dispose() }
   }
+})
+
+test('Pi write results become native diff metadata with native arguments', async () => {
+  const h = host()
+  const run = h.submit()
+  await admitted(h)
+  h.emit({ type: 'tool_execution_start', toolCallId: 't9', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't9', toolName: 'write', isError: false,
+    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { nativeSessionId: 'pi-id', toolCallId: 't9', path: '/work/n.txt', before: null, after: 'a\n' } } } })
+  h.end()
+  await run
+  const call = h.shared.events.find(event => event.type === 'tool/call')
+  assert.deepEqual(JSON.parse(call.data.arguments), {file_path: '/work/n.txt', content: 'a\n'})
+  const result = h.shared.events.find(event => event.type === 'tool/result')
+  assert.equal(result.data.meta.operation, 'create')
+  assert.deepEqual(result.data.meta.diffs, [{path: '/work/n.txt', oldText: null, newText: 'a\n'}])
+  assert.equal(result.data.message.content[0].text, 'Wrote n.txt')
+})
+
+test('unverified and no-op Pi writes cannot trigger argument-derived addition counts', async () => {
+  for (const record of [undefined, {path: '/work/n.txt', before: 'a\n', after: 'a\n'},
+    {path: '/work/n.txt', reason: 'size-limit'}, {path: '/work/n.txt', reason: 'binary'}]) {
+    const h = host()
+    try {
+      const run = h.submit(); await admitted(h)
+      const args = {path: 'n.txt', content: 'a\n'}
+      h.emit({type: 'tool_execution_start', toolCallId: 't1', toolName: 'write', args})
+      h.emit({type: 'tool_execution_end', toolCallId: 't1', toolName: 'write', isError: false,
+        result: {content: [{type: 'text', text: 'Native write completed'}], details: record ? {pshermesChange: record} : undefined}})
+      h.end(); await run
+      assert.deepEqual(JSON.parse(h.shared.events.find(event => event.type === 'tool/call').data.arguments), args,
+        'without verified hunks, do not enable the stock write argument fallback')
+      const result = h.shared.events.find(event => event.type === 'tool/result').data
+      assert.equal(result.meta, undefined)
+      assert.equal(result.message.isError, undefined, 'capture exclusions are not native tool failures')
+      assert.match(result.message.content[0].text, /Native write completed/)
+      assert.match(result.message.content[0].text, record && !record.reason ? /No file-content change/ : /evidence unavailable/)
+    } finally {h.runtime.dispose()}
+  }
+})
+
+test('a Pi newline-only write stays verified without enabling a guessed addition card', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.emit({type: 'tool_execution_start', toolCallId: 'eof', toolName: 'write', args: {path: 'n.txt', content: 'a\n'}})
+    h.emit({type: 'tool_execution_end', toolCallId: 'eof', toolName: 'write', isError: false,
+      result: {content: [{type: 'text', text: 'Native write completed'}], details: {pshermesChange: {path: '/work/n.txt', before: 'a', after: 'a\n'}}}})
+    h.end(); await run
+    assert.deepEqual(JSON.parse(h.shared.events.find(event => event.type === 'tool/call').data.arguments), {path: 'n.txt', content: 'a\n'})
+    assert.equal(h.mappings.get(h.id).pending, false)
+  } finally {h.runtime.dispose()}
+})
+
+test('failed Pi tools keep their error status while proven applied evidence is labelled partial', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.emit({type: 'tool_execution_start', toolCallId: 'partial', toolName: 'write', args: {path: 'n.txt', content: 'applied\n'}})
+    h.emit({type: 'tool_execution_end', toolCallId: 'partial', toolName: 'write', isError: true,
+      result: {content: [{type: 'text', text: 'Native operation aborted'}], details: {pshermesChange: {path: '/work/n.txt', before: null, after: 'applied\n', partial: true}}}})
+    h.end('Stopped', 'aborted'); await run
+    const result = h.shared.events.find(event => event.type === 'tool/result').data
+    assert.equal(result.message.isError, true)
+    assert.equal(result.meta.partial, true)
+    assert.match(result.message.content[0].text, /Native operation aborted/)
+    assert.match(result.message.content[0].text, /Partial file change/)
+    assert.equal(h.shared.events.at(-1).data.reason.kind, 'aborted')
+  } finally {h.runtime.dispose()}
+})
+
+test('a generic Pi tool keeps its arguments and records no meta', async () => {
+  const h = host()
+  const run = h.submit()
+  await admitted(h)
+  h.emit({ type: 'tool_execution_start', toolCallId: 't8', toolName: 'read', args: { path: 'README.md' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't8', toolName: 'read', isError: false, result: { content: [{ type: 'text', text: 'ok' }] } })
+  h.end()
+  await run
+  const call = h.shared.events.find(event => event.type === 'tool/call')
+  assert.deepEqual(JSON.parse(call.data.arguments), {path: 'README.md'})
+  assert.equal(h.shared.events.find(event => event.type === 'tool/result').data.meta, undefined)
+})
+
+test('observed Pi changes reach the turn recorder before the turn closes', async () => {
+  const recorded = []
+  const h = host(undefined, {changes: {recordTurn: async input => { recorded.push(input) }}})
+  const run = h.submit()
+  await admitted(h)
+  h.emit({ type: 'tool_execution_start', toolCallId: 't7', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
+  h.emit({ type: 'tool_execution_end', toolCallId: 't7', toolName: 'write', isError: false,
+    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { path: '/work/n.txt', before: null, after: 'a\n' } } } })
+  h.end()
+  await run
+  assert.equal(recorded.length, 1)
+  assert.equal(recorded[0].turn, 1)
+  assert.deepEqual(recorded[0].records, [{ path: '/work/n.txt', before: null, after: 'a\n' }])
+  assert.equal(h.shared.events.at(-1).type, 'turn/end', 'evidence is recorded before the turn closes')
 })

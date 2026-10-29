@@ -15,11 +15,16 @@ export async function openMappings(ctx, harness = 'hermes') {
   const { defineDomain, domainTable } = await hostModule('@deepseek-ai/dsh-storage-domain')
   const { z } = await hostModule('zod')
   const spec = defineDomain({ name: `pshermes_${harness}`, version: 1, tables: {
-    sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(),
+    sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(), sessionFile: z.string().min(1).optional(),
       checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
       abandoned: z.object({ at: z.number(), reason: z.string().max(200),
         checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
       }).optional(),
+    })),
+    deletions: domainTable(z.object({
+      header: z.object({ id: z.string().min(1), cwd: z.string().min(1), agentPreset: z.literal('pshermes-pi-owned') }).passthrough(),
+      storedId: z.string().min(1).nullable(),
+      nativeFile: z.object({ path: z.string().min(1), dev: z.string(), ino: z.string() }).nullable(),
     })),
     views: domainTable(z.object({ cwd: z.string().min(1),
       modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),
@@ -30,6 +35,8 @@ export async function openMappings(ctx, harness = 'hermes') {
   const domain = await ctx.storageDomain.open(spec)
   const table = domain.table('sessions')
   const views = domain.table('views')
+  const deletions = domain.table('deletions')
+  const writable = id => { if (deletions.get(id)) throw new Error('Session deletion is pending') }
   return {
     get: id => {
       const saved = table.get(id)
@@ -40,8 +47,14 @@ export async function openMappings(ctx, harness = 'hermes') {
       }
       return saved
     },
-    put: (id, value) => table.put(id, spec.tables.sessions.valueSchema.parse(value)),
-    views: () => [...views.entries()], rememberView: (id, value) => views.put(id, spec.tables.views.valueSchema.parse(value)),
+    put: (id, value) => { writable(id); return table.put(id, spec.tables.sessions.valueSchema.parse(value)) },
+    entries: () => [...table.entries()],
+    views: () => [...views.entries()],
+    rememberView: (id, value) => { writable(id); return views.put(id, spec.tables.views.valueSchema.parse(value)) },
+    deletion: id => deletions.get(id), deletions: () => [...deletions.entries()],
+    beginDeletion: (id, value) => deletions.put(id, spec.tables.deletions.valueSchema.parse(value)),
+    async forget(id) { await table.delete(id); await views.delete(id) },
+    finishDeletion: id => deletions.delete(id),
     close: () => domain.close(),
   }
 }

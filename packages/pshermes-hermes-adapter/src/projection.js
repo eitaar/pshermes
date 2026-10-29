@@ -60,6 +60,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}),
       },
       ...(unknown ? { error: { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' } } : {}),
+      ...(tool.meta ? { meta: tool.meta } : {}),
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
   }
@@ -113,6 +114,8 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     let args = '{}'
     if (payload.args != null) args = JSON.stringify(payload.args)
     else if (typeof payload.args_text === 'string') args = payload.args_text
+    // A tool the stock UI understands is recorded with its native argument names.
+    if (payload.nativeArgs != null) args = JSON.stringify(payload.nativeArgs)
     const tool = { callId: `${harness}:${turn}:${payload.tool_id}`, name: payload.name, args, done: false }
     tools.set(payload.tool_id, tool)
     const state = open()
@@ -145,6 +148,8 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
         if (!tool || tool.done || tool.result) return
         tool.result = payload
+        if (payload.nativeArgs != null) tool.args = JSON.stringify(payload.nativeArgs)
+        if (payload.meta) tool.meta = payload.meta
         if (active?.tools.every(call => call.result)) settle({ kind: 'tool-calls' })
       }
       // thinking.delta includes spinners/diagnostics, not provider reasoning.

@@ -3,6 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+
+// Pshermes-owned Pi children load this observer beside the owner's extensions;
+// it only records standard write/edit results and never runs or gates a tool.
+const CHANGE_EXTENSION = fileURLToPath(new URL('./pi-change-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
 export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot }) {
@@ -11,6 +16,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   if (version !== '1.4.0') throw new Error('Pi adapter requires the verified Pi 1.4.0 RPC protocol')
   const cli = cliPath ?? join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
   const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
+    '--extension', CHANGE_EXTENSION,
     '--provider', modelRoute.provider, '--model', modelRoute.model]
   const child = spawn(process.execPath, args, { cwd, windowsHide: true,
     env: { ...process.env, PI_MANAGED_INSTALL_ROOT: root }, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -22,6 +28,11 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
   const listeners = new Set()
   let buffer = ''
   let closed = false
+  let closing = false
+  let didExit = false
+  let resolveExit
+  const exited = new Promise(resolve => { resolveExit = resolve })
+  child.once('exit', () => { didExit = true; resolveExit() })
   let writes = Promise.resolve()
   const fail = error => {
     if (closed) return
@@ -87,11 +98,22 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
       })
     },
     close() {
+      if (closing || didExit) return
+      closing = true
       fail(new Error('Pi adapter closed'))
       child.stdin.end()
       const timer = setTimeout(() => child.kill(), 2000)
       timer.unref?.()
       child.once('exit', () => clearTimeout(timer))
+    },
+    async closeAndWait(timeoutMs = 5000) {
+      this.close()
+      let timer
+      try {
+        await Promise.race([exited, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Pi child exit could not be confirmed; history retained')), timeoutMs)
+        })])
+      } finally { clearTimeout(timer) }
     },
   }
 }

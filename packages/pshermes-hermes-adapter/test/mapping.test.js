@@ -42,6 +42,42 @@ test('an existing v1 store still opens, so adding a table needs no version bump'
   assert.equal(result.status, 0, result.stderr)
 })
 
+test('deletion intents survive index removal and prevent late mapping writes', { skip: !process.env.PSHERMES_DSH_ENTRY }, () => {
+  const source = `
+    import assert from 'node:assert/strict';
+    import { openMappings } from ${JSON.stringify(new URL('../src/mapping.js', import.meta.url).href)};
+    process.argv[1] = process.env.PSHERMES_DSH_ENTRY;
+    const tables = new Map();
+    const ctx = { storageDomain: { async open(spec) {
+      for (const name of Object.keys(spec.tables)) if (!tables.has(name)) tables.set(name, new Map());
+      return { table: name => ({ get: key => tables.get(name).get(key), entries: () => tables.get(name).entries(),
+        put: async (key, value) => tables.get(name).set(key, structuredClone(value)),
+        delete: async key => tables.get(name).delete(key) }), close() {} };
+    } } };
+    let mappings = await openMappings(ctx, 'pi');
+    await mappings.put('owned', { storedId: 'native', fingerprint: 'hash', pending: false, sessionFile: '/pi/native.jsonl' });
+    await mappings.rememberView('owned', { cwd: '/work' });
+    const intent = { header: { id: 'owned', cwd: '/work', agentPreset: 'pshermes-pi-owned' }, storedId: 'native',
+      nativeFile: { path: '/pi/native.jsonl', dev: '1', ino: '2' } };
+    await mappings.beginDeletion('owned', intent);
+    assert.throws(() => mappings.put('owned', { storedId: 'other', fingerprint: '', pending: false }), /delet/);
+    assert.equal(mappings.get('owned').sessionFile, '/pi/native.jsonl');
+    assert.equal(mappings.entries().length, 1);
+    await mappings.forget('owned');
+    await mappings.close();
+    mappings = await openMappings(ctx, 'pi');
+    assert.deepEqual(mappings.deletion('owned'), intent);
+    assert.equal(mappings.get('owned'), undefined);
+    assert.deepEqual(mappings.views(), []);
+    assert.equal(mappings.deletions().length, 1);
+    await mappings.finishDeletion('owned');
+    assert.equal(mappings.deletions().length, 0);
+    await mappings.close();
+  `
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+})
+
 test('mapping declaration is accepted by the installed Host SDK', { skip: !process.env.PSHERMES_DSH_ENTRY }, () => {
   const source = `
     import assert from 'node:assert/strict';

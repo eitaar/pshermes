@@ -4,12 +4,18 @@ import { startPi } from './pi-rpc.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
-import { withoutSkillGestures } from './skill-invocation.js'
+import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 
-export function piHistoryFingerprint(history) {
+export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
-  // Observation-memory records arrive after agent_settled; they are not conversation messages.
-  const metadata = new Map(history.entries.filter(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded')
+  const planStates = history.entries.filter(entry => entry.type === 'custom' && entry.customType === 'plan-mode-state')
+  // shortcut: only untouched Plan Mode defaults are neutral; review other states before admitting them.
+  const untouchedPlan = !includeIdlePlanState && planStates.every(entry => entry.data?.enabled === false && entry.data?.awaitingAction === false
+    && Object.keys(entry.data).length === 2)
+  // Observation records arrive after settlement; Plan Mode also writes its defaults on shutdown.
+  const metadata = new Map(history.entries.filter(entry => entry.type === 'custom' && (entry.customType === 'om.observations.recorded'
+    || (untouchedPlan && entry.customType === 'plan-mode-state')))
     .map(entry => [entry.id, entry.parentId]))
   const parent = id => {
     const seen = new Set()
@@ -55,10 +61,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
-  const history = async () => {
-    const entries = await client.request('get_entries')
+  const history = async savedFingerprint => {
+    let entries = await client.request('get_entries')
     if (!Array.isArray(entries?.entries) || !('leafId' in entries)) throw new Error('Incomplete Pi history')
-    return piHistoryFingerprint(entries)
+    const fingerprint = piHistoryFingerprint(entries)
+    // Migrate only an exact legacy snapshot, allowing neutral metadata appended since it.
+    while (savedFingerprint && fingerprint !== savedFingerprint) {
+      if (piHistoryFingerprint(entries, true) === savedFingerprint) return savedFingerprint
+      const tail = entries.entries.at(-1)
+      if (!tail || entries.leafId !== tail.id) break
+      const previous = { entries: entries.entries.slice(0, -1), leafId: tail.parentId }
+      if (piHistoryFingerprint(previous) !== fingerprint) break
+      entries = previous
+    }
+    return fingerprint
   }
   const verifyState = value => {
     if (value.sessionId !== mappings.get(id).storedId || value.isStreaming || value.isCompacting || value.pendingMessageCount
@@ -67,7 +83,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     }
   }
   const start = (recovering = false) => {
-    if (disposed) return Promise.reject(new Error('Pi adapter disposed'))
+    if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
     if (opening) return opening
     status = 'starting'
     opening = (async () => {
@@ -116,13 +132,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
       state = await client.request('get_state')
       verifyState(state)
-      if (saved.fingerprint && !recovering && await history() !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
+      if (saved.fingerprint && !recovering && await history(saved.fingerprint) !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
       const effort = route().reasoningEffort ?? allowed()[0]
       if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
       await client.request('set_thinking_level', { level: effort })
       state = await client.request('get_state')
       if (state.thinkingLevel !== effort) throw new Error('Pi did not preserve the thinking level')
-      await mappings.put(id, { ...saved, fingerprint: await history() })
+      await mappings.put(id, { ...saved, fingerprint: await history(),
+        ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
       status = 'ready'
       return client
     })().catch(error => { status = 'unavailable'; client?.close(); throw error })
@@ -146,7 +163,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   return {
     start, respondUI,
+    async prepareDeletion() {
+      if (running) throw new Error('Pi work must be inactive before deletion')
+      disposed = true
+      status = 'unavailable'
+      closeDialogs()
+      await opening?.catch(() => {})
+      if (client) {
+        if (!client.closed) verifyState(await client.request('get_state'))
+        if (typeof client.closeAndWait !== 'function') throw new Error('Pi child exit cannot be verified')
+        await client.closeAndWait()
+      }
+    },
     async readSettings() {
+      if (mappings.deletion?.(id)) return { status: 'unavailable', deletionPending: true }
       const saved = mappings.get(id)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
       if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
@@ -200,7 +230,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (running || disposed) throw new Error('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
       const text = request.content.map(part => part.text).join('')
-      // Skill instructions ride along with the prompt, never in the durable display message.
+      // Skill instructions stay separate from the owner's unchanged human message.
       const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
       // Instructions lead, so no leading `/name` survives for Pi to re-parse as its own command.
       const prompt = request.instructions?.length
@@ -219,11 +249,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const output = []
       let outputSize = 0
       let outputError = false
+      let outputTruncated = false
       const collectOutput = (text, isError = false) => {
         outputError ||= isError
-        if (typeof text !== 'string' || !text.trim() || outputSize >= 100_000) return
-        const part = stripVTControlCharacters(text).slice(0, 100_000 - outputSize)
-        output.push(part)
+        if (typeof text !== 'string' || !text.trim()) return
+        const clean = stripVTControlCharacters(text)
+        const part = clean.slice(0, 100_000 - outputSize)
+        outputTruncated ||= part.length < clean.length
+        if (part) output.push(part)
         outputSize += part.length
       }
       const abort = () => {
@@ -247,8 +280,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
           session.append('turn/start', { turn })
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
             content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+          appendSkillInvocations(session, request)
         }
         const frames = []
+        const observed = []
         projection = createProjection({ session, turn, startTurn, nativeSessionId: state.sessionId, harness: 'pi', emit: frame => frames.push(frame) })
         const publish = async action => {
           action()
@@ -303,10 +338,24 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 })
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
                 tool_id: record.toolCallId, name: record.toolName, args: record.args }))
-              else if (record.type === 'tool_execution_end') await publish(() => projection.accept('tool.complete', {
-                tool_id: record.toolCallId, name: record.toolName,
-                result: { is_error: record.isError }, result_text: record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? '',
-              }))
+              else if (record.type === 'tool_execution_end') {
+                const observedChange = record.result?.details?.pshermesChange
+                if (observedChange) observed.push(observedChange)
+                const meta = changeMeta(observedChange)
+                let resultText = record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+                if (observedChange?.reason) resultText += `\nPi change evidence unavailable (${observedChange.reason}).`
+                else if (meta?.partial) resultText += '\nPartial file change observed; the native operation did not complete successfully.'
+                else if (observedChange && observedChange.before === observedChange.after) resultText += '\nNo file-content change observed.'
+                else if (!meta && ['write', 'edit'].includes(record.toolName)) resultText += '\nPi change evidence unavailable.'
+                await publish(() => projection.accept('tool.complete', {
+                  tool_id: record.toolCallId, name: record.toolName,
+                  // Only verified hunks may enable the stock argument-derived diff fallback.
+                  nativeArgs: meta?.diffs.length ? nativeToolArgs(record.toolName, {path: meta.path, content: observedChange.after,
+                    edits: [{oldText: meta.diffs[0].oldText ?? '', newText: meta.diffs[0].newText}]}) : undefined,
+                  meta,
+                  result: { is_error: record.isError }, result_text: resultText,
+                }))
+              }
               else if (record.type === 'agent_settled') {
                 aborted ||= record.aborted
                 await publish(() => {
@@ -316,6 +365,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 })
                 if (started) {
                   projection.closeStep()
+                  // Evidence is durably retained before its turn closes and announces changes.
+                  await deps.changes?.recordTurn?.({ session, turn, records: observed })
                   session.append('turn/end', { turn, reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
                     : failure ? { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } } : { kind: 'completed' } })
                   await ctx.sessions.flush(session)
@@ -347,7 +398,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
           })().catch(reject)
         })
         if (failure) collectOutput(failure.message, true)
-        return { kind: outputError ? 'error' : 'success', text: output.join('\n\n') }
+        return { kind: outputError ? 'error' : 'success',
+          text: output.join('\n\n') + (outputTruncated ? '\n\n[Command output truncated after 100,000 characters.]' : '') }
       } catch (error) {
         terminal = true
         await queue.catch(() => {})

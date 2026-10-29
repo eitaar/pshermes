@@ -6,11 +6,12 @@
  * runtime never reaches that hook, so the adapter renders the same block into
  * the prompt it sends, which keeps the gesture honest for Hermes and Pi.
  *
- * The durable user message keeps the typed text; only the prompt the runtime
- * receives carries the instructions.
+ * The durable human message keeps the typed text; a separate native context
+ * record describes the instructions actually sent to the runtime.
  *
  * @module pshermes-hermes-adapter/skill-invocation
  */
+import { randomUUID } from 'node:crypto'
 import { hostModule } from './host-modules.js'
 
 // Same gesture grammar as dsh's model-facing skill tool: a slash-prefixed
@@ -42,7 +43,7 @@ export function invokedSkillNames(content) {
  * A registry failure propagates: dropping a requested skill silently would
  * send the runtime a prompt that looks like a plain message.
  *
- * @param ctx - adapter context providing `skills` and `workingDirectory`.
+ * @param ctx - adapter context providing `skills`.
  * @param agent - the owning Agent, used as the skill scope.
  * @param content - the submitted message parts.
  * @param signal - cancellation for the lookups.
@@ -71,6 +72,16 @@ export async function skillInstructions(ctx, agent, content, signal, deps = {}) 
     resolved.push(name)
   }
   return { instructions, names: resolved }
+}
+
+/** Record the actual injected blocks so native Chat can link the owner's skill tokens. */
+export function appendSkillInvocations(session, request) {
+  for (const [index, name] of (request.gestures ?? []).entries()) {
+    session.append('user/message', {
+      id: randomUUID(), role: 'user', source: { kind: 'skill-invocation', name, form: 'instructions' },
+      content: [{ type: 'text', text: request.instructions[index] }],
+    }, { surfaceOp: 'append' })
+  }
 }
 
 /**

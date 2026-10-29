@@ -2,37 +2,48 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, modelRoutes } = {}) {
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, modelRoutes,
+  harness = 'hermes', beforePublish, deleting = [] } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
   const mounted = []
   const mountedOptions = []
   const released = []
+  const warnings = []
   const disposers = []
   const ctx = {
     pshermesSessions: { async publish(_owner, options) {
       published.push(options)
+      await beforePublish?.(options)
       return { dispose: async () => released.push(options.sessionId) }
     } },
     sessionPersistence: { stat: async id => !missing.includes(id) },
     workspaceRegistry: { get: id => id === 'workspace-a' ? { path: '/workspace-a' } : undefined },
     connection: { fetch: { register(route) { routes.set(route.path, route); return async () => { routes.delete(route.path) } } } },
     effect: setup => { disposers.push(setup()) },
-    logger: () => ({ error() {} }),
+    logger: () => ({ error() {}, warn: (...args) => warnings.push(args) }),
   }
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default', modelRoutes }, {
-    mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value) },
+    mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, discard,
+    readSettings, setReasoning, discard, harness,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
-  return { ctx, routes, service, views, published, mounted, mountedOptions, released, disposeAll,
+  return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
     brand: () => routes.get(BRAND_PATH).fetch(new Request('http://localhost' + BRAND_PATH)),
     post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(CREATE_PATH).fetch(
       new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
   }
 }
+
+test('pending Pi deletion is not restored and its publication can be released exactly once', async () => {
+  const h = await host({ harness: 'pi', saved: [['deleting', { cwd: '/work' }], ['retained', { cwd: '/work' }]], deleting: ['deleting'] })
+  assert.deepEqual(h.mounted, ['retained'])
+  await h.service.release('retained')
+  await h.service.release('retained')
+  assert.deepEqual(h.released, ['retained'])
+})
 
 test('owner create endpoint publishes two independent Hermes views without touching dsh', async () => {
   const h = await host()
@@ -162,6 +173,45 @@ test('restore reopens indexed Hermes views, not deleted logs or ordinary session
   const h = await host({ saved: [['hermes-a', { cwd: '/a' }], ['deleted', { cwd: '/gone' }]], missing: ['deleted'] })
   assert.deepEqual(h.mounted, ['hermes-a'])
   assert.deepEqual(h.published, [{ sessionId: 'hermes-a', cwd: '/a', agentPreset: OWNER_PRESET }])
+})
+
+test('a missing restored workspace keeps other views, branding and JSON settings available', async () => {
+  for (const harness of ['hermes', 'pi']) {
+    const saved = [['healthy-before', { cwd: '/before' }], ['unavailable', { cwd: '/gone' }], ['healthy-after', { cwd: '/after' }]]
+    const h = await host({ saved, harness,
+      beforePublish: ({ sessionId }) => {
+        if (sessionId === 'unavailable') throw Object.assign(new Error('workspace directory is missing'), { code: 'ENOENT', syscall: 'realpath' })
+      },
+      readSettings: id => id.startsWith('healthy-') ? { status: 'not-started' } : undefined,
+    })
+    try {
+      assert.deepEqual(h.mounted, ['healthy-before', 'healthy-after'])
+      assert.deepEqual([...h.views], saved, 'unavailable history must stay indexed without rebinding')
+      assert.equal(h.warnings.length, 1)
+      assert.ok(h.warnings[0].includes('unavailable'))
+      const path = `/api/pshermes/${harness}/settings`
+      const route = h.routes.get(path)
+      const healthy = await route.fetch(new Request(`http://localhost${path}?sessionId=healthy-after`))
+      assert.equal(healthy.status, 200)
+      assert.deepEqual(await healthy.json(), { status: 'not-started' })
+      const unavailable = await route.fetch(new Request(`http://localhost${path}?sessionId=unavailable`))
+      assert.equal(unavailable.status, 404)
+      assert.deepEqual(await unavailable.json(), { error: `${harness} view is not available` })
+      if (harness === 'hermes') {
+        const brand = await h.routes.get('/api/pshermes/wordmark.svg').fetch()
+        assert.equal(brand.status, 200)
+        assert.match(await brand.text(), /<title>pshermes<\/title>/)
+      }
+    } finally { await h.disposeAll() }
+  }
+})
+
+test('unexpected restoration failures are not treated as a missing workspace', async () => {
+  for (const failure of [new Error('mount refused'), Object.assign(new Error('access denied'), { code: 'EACCES', syscall: 'realpath' }),
+    Object.assign(new Error('log missing'), { code: 'ENOENT', syscall: 'open' })]) {
+    await assert.rejects(host({ saved: [['owned', { cwd: '/work' }]], beforePublish: () => { throw failure } }),
+      error => error === failure)
+  }
 })
 
 test('model-driven Hermes views persist the selected model route across restore', async () => {

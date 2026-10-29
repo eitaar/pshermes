@@ -7,6 +7,7 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
+    "./bridge": "./src/changes-bridge.js",
     "./client": "./src/client.js",
     "./package.json": "./package.json"
   },

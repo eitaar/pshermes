@@ -127,7 +127,14 @@ export async function mountAgent(ctx, config, deps) {
   }, `pshermes-${label.toLowerCase()}-agent.lifecycle`)
   // Backend readiness is independent of lazy native conversation reconnection.
   if (!deps.lazyStart) void runtime.start().catch(error => dispatch.emit('agent/error', { error }))
-  return { agent, dispose, readSettings: async () => {
+  return { agent, dispose,
+    prepareDeletion: async () => {
+      if (status !== 'idle') throw new Error(`${label} Agent is busy`)
+      disposed = true
+      if (typeof runtime.prepareDeletion !== 'function') throw new Error(`${label} deletion is unsupported`)
+      await runtime.prepareDeletion()
+    },
+    readSettings: async () => {
     const value = await runtime.readSettings()
     // Opening the active view starts Pi; discovery need not wait for a paid model turn.
     if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
