@@ -99,7 +99,7 @@ test('production capture failures and unsupported targets preserve native outcom
   }, {extensions: [observer, fixture]})
 })
 
-test('production evidence accepts the exact side/turn bounds and resets its budget on the next turn', {
+test('production evidence resets its turn budget while also respecting retained-history overhead', {
   skip: !process.env.PSHERMES_PI_CLI, timeout: 90_000,
 }, async () => {
   await withPiFileObserver(async ({cwd, rpc, run}) => {
@@ -117,8 +117,13 @@ test('production evidence accepts the exact side/turn bounds and resets its budg
     assert.equal(changeMeta(records[4]), undefined)
     assert.equal(turnChanges(records, {turn: 1, cwd}).summary.total, 0, 'the excluded final write invalidates this path net change')
     const [reset] = await run('budget-reset')
-    assert.equal(reset.result.details.pshermesChange.reason, undefined)
-    assert.equal(Buffer.byteLength(reset.result.details.pshermesChange.after), 1024 * 1024)
+    assert.equal(reset.isError, false)
+    assert.equal(reset.result.details.pshermesChange.reason, 'rpc-limit', 'turn budget resets, but retained prior evidence still occupies encoded history')
+    assert.equal((await rpc.request('get_state')).isStreaming, false)
+    await rpc.request('new_session')
+    const [fresh] = await run('budget-reset')
+    assert.equal(fresh.result.details.pshermesChange.reason, undefined)
+    assert.equal(Buffer.byteLength(fresh.result.details.pshermesChange.after), 1024 * 1024)
   }, {extensions: [observer, fixture]})
 })
 
@@ -192,4 +197,25 @@ test('JSON escaping cannot make observation overflow the existing RPC record lim
   }, {extensions: [observer, fixture]})
 })
 
-test.todo('multiple bounded calls must also fit aggregate agent_end and full-history RPC records')
+test('multiple encoded writes keep native execution and full history usable with or without observation', {
+  skip: !process.env.PSHERMES_PI_CLI, timeout: 90_000,
+}, async () => {
+  for (const observed of [false, true]) {
+    await withPiFileObserver(async ({cwd, rpc, events, run}) => {
+      await rpc.request('set_auto_compaction', {enabled: false})
+      const results = await run('encoded-batch')
+      assert.equal(results.length, 2)
+      assert(results.every(result => !result.isError))
+      assert.equal(await readFile(join(cwd, 'encoded-batch.txt'), 'utf8'), '\u0002'.repeat(1024 * 1024))
+      const history = await rpc.request('get_entries')
+      assert(history.entries.length > 0)
+      assert.equal(rpc.closed, false)
+      if (observed) {
+        assert(results.some(result => result.result.details.pshermesChange.reason === 'rpc-limit'))
+        assert(Buffer.byteLength(JSON.stringify(history)) < 16_000_000, 'optional evidence must budget aggregate history, not just individual results')
+        assert(Buffer.byteLength(JSON.stringify(events.findLast(event => event.type === 'agent_end'))) < 16_000_000)
+      }
+      assert.equal((await rpc.request('prompt', {message: '/pshermes-fixture-stats'})).disposition, 'handled')
+    }, {extensions: observed ? [observer, fixture] : [fixture]})
+  }
+})

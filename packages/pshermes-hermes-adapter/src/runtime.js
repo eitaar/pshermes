@@ -3,7 +3,7 @@ import { createProjection } from './projection.js'
 import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
-import { withoutSkillGestures } from './skill-invocation.js'
+import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -141,7 +141,7 @@ export function createRuntime(ctx, config, deps, emit) {
   const submit = async request => {
     if (running) throw new Error('Hermes turn is already running')
     const text = (request.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
-    // Skill instructions ride along with the prompt, never in the durable display message.
+    // Skill instructions stay separate from the owner's unchanged human message.
     const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
     // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
     const prompt = request.instructions?.length ? `${request.instructions.join('\n\n')}\n\n${kept}` : text
@@ -176,6 +176,7 @@ export function createRuntime(ctx, config, deps, emit) {
         session.append('user/message', { id: randomUUID(), role: 'user',
           source: { kind: 'user', rpcId: request.requestId }, content: [{ type: 'text', text }],
         }, { surfaceOp: 'append' })
+        appendSkillInvocations(session, request)
       }
       const publish = frame => emit({ ...frame, revision: ++revision })
       const frames = []
@@ -208,7 +209,6 @@ export function createRuntime(ctx, config, deps, emit) {
         closed = true
         await ctx.sessions.flush(session)
       }
-      let timer
       let stopEvents
       let eventQueue = Promise.resolve()
       try {
@@ -216,7 +216,6 @@ export function createRuntime(ctx, config, deps, emit) {
           let terminal = false
           const fail = error => { if (!terminal) { terminal = true; reject(error) } }
           rejectActive = fail
-          timer = setTimeout(() => fail(new Error('hermes turn timed out')), 600_000)
           stopEvents = gateway.onEvent((type, payload, sid) => {
             if (terminal || (sid !== undefined && sid !== nativeSessionId)) return
             const handle = async () => {
@@ -260,7 +259,6 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         throw error
       } finally {
-        clearTimeout(timer)
         stopEvents?.()
         rejectActive = undefined
       }

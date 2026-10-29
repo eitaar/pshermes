@@ -9,7 +9,7 @@ import { dirname, relative, isAbsolute, sep } from 'node:path'
 
 const SIDE_CAP = 1024 * 1024
 const TURN_CAP = 8 * 1024 * 1024
-// pi-rpc.js admits 16,000,000 characters; byte budgeting includes input and leaves envelope headroom.
+// Optional evidence stays within a conservative encoded-history budget; native RPC is not display-capped.
 const RPC_CAP = 16_000_000 - 1024
 
 export default function (pi) {
@@ -81,13 +81,14 @@ export default function (pi) {
     } })
   }
 
-  pi.on('tool_result', event => {
+  pi.on('tool_result', (event, ctx) => {
     let record = evidence.get(event.toolCallId)
     if (!record) return
     evidence.delete(event.toolCallId)
     if (event.isError && typeof record.after === 'string' && record.before !== record.after) record.partial = true
-    if (typeof record.after === 'string' && Buffer.byteLength(JSON.stringify({...event,
-      details: {...(event.details ?? {}), pshermesChange: record}}), 'utf8') > RPC_CAP) {
+    // Pi repeats tool results in agent_end and get_entries; budget the whole history plus this result.
+    if (typeof record.after === 'string' && Buffer.byteLength(JSON.stringify({entries: ctx.sessionManager.getEntries(),
+      next: {...event, details: {...(event.details ?? {}), pshermesChange: record}}}), 'utf8') > RPC_CAP) {
       const {before, after, ...rest} = record
       retainedBytes -= Buffer.byteLength(before ?? '', 'utf8') + Buffer.byteLength(after, 'utf8')
       record = {...rest, reason: 'rpc-limit'}

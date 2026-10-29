@@ -193,6 +193,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (running || disposed) throw new Error('Pi is busy or disposed')
       running = true
       try {
+        // Explicit recovery must not reuse a failed startup or its closed child.
+        await opening?.catch(() => {})
+        client?.close()
+        client = undefined
+        opening = undefined
         await start(true)
         await closeUnfinishedTurn(ctx, session, id)
         const { checkpoint, ...rest } = mappings.get(id)
@@ -239,7 +244,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!text.trim()) throw new Error('Pi needs nonempty text')
       running = true
       let stopEvents
-      let timer
       let queue = Promise.resolve()
       let projection
       let attemptId
@@ -312,7 +316,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
         onOutput = collectOutput
         await new Promise((resolve, reject) => {
           rejectActive = reject
-          timer = setTimeout(() => reject(new Error('Pi turn timed out; outcome unknown, no resend')), 600_000)
           stopEvents = client.onEvent(record => {
             queue = queue.then(async () => {
               if (terminal) return
@@ -408,7 +411,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
         if (mappings.get(id)?.pending) { status = 'unavailable'; client?.close() }
         throw error
       } finally {
-        clearTimeout(timer)
         closeDialogs()
         stopEvents?.()
         rejectActive = undefined

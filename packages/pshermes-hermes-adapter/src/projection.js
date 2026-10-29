@@ -132,7 +132,9 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     closeStep,
     snapshot() {
       const text = active?.blocks.filter(entry => entry.content.type === 'text').map(entry => entry.content.text).join('')
-      return text ? { turn, text } : undefined
+      if (!text) return
+      const notice = '\n\n[Cached preview truncated; this is not the complete answer.]'
+      return { turn, text: text.length > 1_000_000 ? text.slice(0, 1_000_000 - notice.length) + notice : text }
     },
     accept(type, payload) {
       if (type === 'message.delta') delta('text', payload.text)

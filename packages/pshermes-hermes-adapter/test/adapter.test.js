@@ -214,20 +214,24 @@ test('concurrent submissions are refused and teardown settles an active prefix',
   assert.equal(frames.length, count)
 })
 
-test('timeout closes a partial stream and ignores subsequent gateway events', async t => {
+test('Hermes keeps long and silent turns alive until native completion', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { events, frames, listeners, publish } = harness({ manual: true })
+  const { events, listeners, publish, cleanup } = harness({ manual: true })
   const pending = listeners[0](attemptFor('slow'))
-  const rejected = assert.rejects(pending, /timed out/)
-  await new Promise(setImmediate)
-  publish('message.delta', { text: 'partial before timeout' })
-  t.mock.timers.tick(600_000)
-  await rejected
-  assert.equal(events.at(-1).data.reason.kind, 'error')
-  assert.equal(events.find(e => e.type === 'assistant/message').data.interrupted, true)
-  const count = frames.length
-  publish('message.complete', { text: 'too late' })
-  assert.equal(frames.length, count)
+  let failure
+  pending.catch(error => { failure = error })
+  try {
+    await new Promise(setImmediate)
+    publish('message.delta', { text: 'working before the old cutoff' })
+    t.mock.timers.tick(86_400_000)
+    await new Promise(setImmediate)
+    assert.equal(failure, undefined)
+    assert.equal(events.some(event => event.type === 'turn/end'), false)
+    publish('message.complete', { text: 'long task completed' })
+    await pending
+    assert.equal(events.at(-1).data.reason.kind, 'completed')
+    assert.equal(events.find(e => e.type === 'assistant/message').data.message.content[0].text, 'long task completed')
+  } finally { cleanup.forEach(dispose => dispose()); await pending.catch(() => {}) }
 })
 
 test('a rejected final append abandons the live attempt but still closes the turn', async () => {
