@@ -10,6 +10,7 @@ import { createPiRuntime } from './pi-runtime.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { guardOwnedCreation } from './owned-creation.js'
+import { createPiDeletion } from './pi-deletion.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -62,7 +63,11 @@ export async function apply(ctx, config = {}) {
       return true
     },
   })
+  ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
+    mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
+  }))
   guardOwnedCreation(ctx, id => {
+    if (piMappings.deletion(id)) throw new Error('Pi session deletion is pending')
     if (piHandles.has(id)) return 'pshermes-pi-owned'
     if (handles.has(id)) return 'pshermes-hermes-owned'
     return undefined

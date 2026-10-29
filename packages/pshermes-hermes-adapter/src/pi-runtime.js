@@ -83,7 +83,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     }
   }
   const start = (recovering = false) => {
-    if (disposed) return Promise.reject(new Error('Pi adapter disposed'))
+    if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
     if (opening) return opening
     status = 'starting'
     opening = (async () => {
@@ -138,7 +138,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       await client.request('set_thinking_level', { level: effort })
       state = await client.request('get_state')
       if (state.thinkingLevel !== effort) throw new Error('Pi did not preserve the thinking level')
-      await mappings.put(id, { ...saved, fingerprint: await history() })
+      await mappings.put(id, { ...saved, fingerprint: await history(),
+        ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
       status = 'ready'
       return client
     })().catch(error => { status = 'unavailable'; client?.close(); throw error })
@@ -162,7 +163,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   return {
     start, respondUI,
+    async prepareDeletion() {
+      if (running) throw new Error('Pi work must be inactive before deletion')
+      disposed = true
+      status = 'unavailable'
+      closeDialogs()
+      await opening?.catch(() => {})
+      if (client) {
+        if (!client.closed) verifyState(await client.request('get_state'))
+        if (typeof client.closeAndWait !== 'function') throw new Error('Pi child exit cannot be verified')
+        await client.closeAndWait()
+      }
+    },
     async readSettings() {
+      if (mappings.deletion?.(id)) return { status: 'unavailable', deletionPending: true }
       const saved = mappings.get(id)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
       if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
@@ -235,11 +249,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const output = []
       let outputSize = 0
       let outputError = false
+      let outputTruncated = false
       const collectOutput = (text, isError = false) => {
         outputError ||= isError
-        if (typeof text !== 'string' || !text.trim() || outputSize >= 100_000) return
-        const part = stripVTControlCharacters(text).slice(0, 100_000 - outputSize)
-        output.push(part)
+        if (typeof text !== 'string' || !text.trim()) return
+        const clean = stripVTControlCharacters(text)
+        const part = clean.slice(0, 100_000 - outputSize)
+        outputTruncated ||= part.length < clean.length
+        if (part) output.push(part)
         outputSize += part.length
       }
       const abort = () => {
@@ -381,7 +398,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
           })().catch(reject)
         })
         if (failure) collectOutput(failure.message, true)
-        return { kind: outputError ? 'error' : 'success', text: output.join('\n\n') }
+        return { kind: outputError ? 'error' : 'success',
+          text: output.join('\n\n') + (outputTruncated ? '\n\n[Command output truncated after 100,000 characters.]' : '') }
       } catch (error) {
         terminal = true
         await queue.catch(() => {})

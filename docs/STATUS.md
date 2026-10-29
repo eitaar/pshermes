@@ -1,0 +1,176 @@
+# Current implementation status
+
+This checkpoint distinguishes source already on `main`, locally verified preview
+changes, and work still to specify. Historical verification reports retain their
+original test counts; they are not automatically the current acceptance status.
+
+## Delivery boundary
+
+- Last recorded `HEAD` and pushed invocation fix: `deef2c4`.
+- Local uncommitted product changes: native `skill-invocation` context recording
+  in both runtimes, sent-chat skill links, and their regression/browser coverage.
+  These are installed in the verified local preview, not yet on `origin/main`.
+- Latest recorded combined suite for that preview slice: **202 passed, 0 failed,
+  1 skipped** (isolated Pi-question fixture), 203 total. That is an earlier run,
+  not a test rerun for this documentation update. The isolated question fixture
+  passed separately in its own earlier environment. Active LSP checks on the
+  changed JavaScript files timed out; no LSP-clean claim is made.
+
+## Local Pi permanent-deletion checkpoint (2026-10-29)
+
+The existing deletion plugin now has a private local derivative coordinating Pi
+native/display history, change evidence and mapping cleanup, with verified child
+exit and persisted partial-failure retry. Dedicated tests pass **43/43**, and the
+isolated existing-UI browser regression passes **1/1** after the final text change.
+The command-output truncation notice is now fixed, with an additional boundary
+regression. The fresh related suite passes **135/135**, and the broader adapter/
+session/deletion-Host run passes **284/293**, with zero failures and nine opt-in
+browser skips. Those counts describe the full local worktree, not the selective
+rollout described below. Hermes deletion remains unsupported. See the
+[verification and limits](verification/2026-10-29-pi-coordinated-deletion.md).
+Earlier delivery counts below describe their historical slices, not this run.
+
+### Live limited rollout (2026-10-29)
+
+Deletion menu plus the command-output notice are now installed in `pshermes-poc` from an
+immutable local release, with the adapter/session/router dependencies frozen to it. The
+unchanged RPC record cap, prompt timeouts and file-change presentation stay at the prior
+baseline. Fresh scoped tests pass 86/86 and 7/7; the updated Host serves authenticated
+deletion routes (401 unauthenticated) with no activation failures, and the existing session
+menu shows **Delete conversation** with Pi-specific wording. No conversation was deleted;
+six broader tests that expect the excluded changes remain failing on the unchanged baseline.
+[Evidence and recovery](verification/2026-10-29-pi-delete-live-rollout.md)
+
+## Rollout revision (2026-10-29)
+
+The deletion plugin is host-only now: its own Delete menu item, bulk button and Client
+bundle are removed. dsh's **Archive session** is the sole trigger — ordinary conversations
+archive exactly as before, while an archived managed Pi view is permanently removed
+(Pi transcript, retained change evidence and pshermes mapping; project files kept).
+
+The profile patch layer also gained explicit `modelRoutes` (native default → dsh/river,
+`zai-org/GLM-5.3-Flash` → pi/custom-river-ai), which fixes New session's 400. Verified:
+both routes listed, native-default creation 201, session menu shows Archive only, archiving
+a temporary Pi view removed it, plugin Host tests 25/25.
+
+## Implemented and observed
+
+| Capability | Current boundary and evidence |
+| --- | --- |
+| Model-driven and explicit runtime selection | pshermes plus manual Hermes, Pi and DeepSeek Harness entries; a model/runtime change creates a new conversation. [Model routing](verification/2026-10-23-model-driven-mode.md), [Pi preview](verification/2026-10-23-pi-webui.md) |
+| Direct Hermes/Pi chat | Registered external-runtime Agent handles with the stock composer/Chat; native loops/history remain canonical. Text, reasoning, tool history, Stop, per-session effort and same-identity reopen have bounded evidence. [ADR-0136](adr/0136-register-external-runtime-agents-without-replacing-the-native-factory.md) |
+| Unknown-outcome recovery | Both runtimes offer explicit discard, not resend/continue. Archive the observed prefix, close locally as aborted, verify native idle identity and re-baseline. Limits include advertised-only tools and latest-abandonment-only retention. [Discard evidence](verification/2026-10-23-unknown-outcome-discard.md) |
+| Skills | Scoped local/runtime catalog and explicit `/name` instructions. Real invocation was repaired by `64f1e84` and `deef2c4`; registry counts alone did not prove it worked. [Skill corrections](verification/2026-10-24-skill-catalog-for-external-runtimes.md#invocation-corrections-after-the-original-catalog-delivery) |
+| Skill inspection | Composer chips use dsh's existing file viewer. New sent-chat skill links also work in both runtimes after reload, via separate recorded invocation context; this part is preview-only/uncommitted. Old messages are not backfilled. [Preview evidence](verification/2026-10-24-skill-catalog-for-external-runtimes.md#clickable-skill-preview-correction) |
+| Runtime commands | Native catalogs/dispatch, prefixed collision aliases, native textual output/errors and shared busy/Stop handling. Terminal-only Pi UI is not recreated. [Commands](verification/2026-10-24-skill-catalog-for-external-runtimes.md#runtime-commands) |
+| Pi questions | Stock dsh question composer over the existing Pi response path. Radios, checkboxes, custom text and cancellation work; batch questions remain sequential, previews are plain option descriptions. [Question evidence](verification/2026-10-24-pi-native-question-ui.md) |
+
+Native dsh remains on its own inference path. Reusing dsh's viewer or composer
+means those particular UI components are shared, not that all runtimes expose
+all native dsh capabilities.
+
+## Resolved latency report
+
+The owner tested the perceived delay before Pi responds and confirmed
+**jev-skill-router filtering** as its cause, then declared it resolved. The
+adapter's earlier cold/warm sample did not isolate router cost and must not be
+presented as an alternative confirmed root cause. No latency optimization is
+queued for the next stage. [Measurements and owner resolution](verification/2026-10-24-pi-latency-and-ui-parity.md)
+
+## Remaining UI integration gaps
+
+The read-only comparison in the owner's `testtttttt` workspace showed:
+
+- Pi's projection retains mainly tool text/errors and drops result `details`;
+  native diff/changed-file metadata is not connected to dsh's rich cards.
+- Accurate per-tool and per-turn `+N -M` summaries and equivalent file-preview
+  cards are absent for the observed Pi writes. The before-image was not retained.
+- Explicit deliverables are distinct from changed files. Pi does not currently
+  have the equivalent of the native dsh present-files path in that conversation.
+- Explicit skill context now appears, but broader actual Pi system/extension
+  input snapshots are not projected into Trajectory.
+- Token/cache/throughput presentation is not connected.
+
+The owner selected direct Pi `edit`/`write` change presentation as the next
+slice, allowing a managed observation extension when needed. Changed-file cards
+are included; explicit deliverable presentation, full Context/usage parity,
+Hermes parity and guaranteed shell/nested-tool coverage are excluded. The
+[design](superpowers/specs/2026-10-25-pi-file-change-presentation-design.md)
+and [spec #9](https://github.com/eitaar/pshermes/issues/9) record that scope.
+The owner approved workspace-confined capture and the 1 MiB-per-side /
+8 MiB-per-turn caps by direct question on 2026-10-25; earlier claims that
+`continue` approved them were incorrect. An [implementation
+plan](superpowers/plans/2026-10-25-pi-file-change-presentation.md) is being
+executed on `feat/pi-file-change-presentation`; it is not complete. Planning found a
+[contract blocker](verification/2026-10-25-pi-change-presentation-contracts.md):
+native dsh changed-file summaries are live-only, and its current public service
+cannot accept external evidence. The owner rejected the proposed dsh source/API
+change. An executed installed-SDK probe now confirms that the existing observer
+can generate live summaries from real Pi-style projection when a Git baseline
+finishes before mutation: one file, +1/-1, matching historical hunks. Early
+mutations, ignored targets and non-Git workspaces remain uncovered, and observer
+recreation loses the old summary. A fifth fixture scenario now composes an
+isolated official observer with a plugin-owned provider, reloads retained fixture
+JSON and serves it through unchanged stock summary/diff handlers. No native
+service method is patched. This proves a plugin-only mechanism, not production
+persistence, authentication, loader configuration or Host/browser restart.
+The [real-Pi operation probe](verification/2026-10-25-pi-native-file-observation.md)
+now also passes: direct create/overwrite/disjoint edit/no-op, native policy denial
+and final input mutation, concurrent same-file calls, capture limits, applied
+content on abort, and BOM/CRLF. Captured evidence and native edit details reach
+RPC and Pi's real transcript. This uses an isolated scripted provider/extension,
+not the owner's installed extension stack or deployed adapter. The latest package
+mechanism-proof suite passed **180/186, 0 failures, 6 browser skips** with the
+[combined route probe](verification/2026-10-25-pi-change-route-integration.md):
+real Pi evidence backs stock summary/diff handlers; revert-to-original is zero,
+and a fresh Node process replays the same scratch evidence despite a later
+current-file edit. This is not production metadata mapping, storage, UI or a full
+Host restart. Production path/race safety, custom-tool compatibility and
+Loader/authenticated-browser integration remain; reduced per-tool-only scope
+has not been approved.
+The subsequent [installed wiring and browser evidence](verification/2026-10-25-pi-change-wiring.md)
+now establishes one real Pi creation turn's native `Write` card, net `+1 -0`,
+stock historical/current-file previews, page reload and replay after a separate
+Host restart. The new read-only browser regressions pass **2/2** and confirm
+existing native dsh edit/write cards still render. The latest package run passed
+**213/222, zero failures, eight opt-in skips, one explicit TODO** (the two new
+browser cases ran separately at the earlier checkpoint). The [production failure
+matrix](verification/2026-10-26-pi-change-failure-matrix.md) now covers ordinary
+failure/limit/overwrite/partial cases with real offline Pi and the installed
+Session projection. It also confirms an unresolved aggregate-RPC overflow for
+two individually bounded writes; the TODO is not passing acceptance. Browser
+reverification, live native aggregate regression, crash-safe publication and
+final review remain open.
+The false idle-recovery gate was [traced and fixed](verification/2026-10-26-pi-idle-restore.md):
+Plan Mode writes its untouched default state after settlement at shutdown. Only
+that exact neutral state is normalized; meaningful state and genuine unknown
+outcomes still block. The original view then reported `ready` with the same
+native identity and unchanged canonical messages. No new send, discard or manual
+rebaseline was performed; new-turn sending remains unverified.
+Historical changes with missing evidence remain unknown, not reconstructed from
+today's workspace.
+
+## Tracker and unfinished acceptance
+
+- [#2](https://github.com/eitaar/pshermes/issues/2): umbrella routing/spec.
+- [#3](https://github.com/eitaar/pshermes/issues/3): plugin/selector. Its original
+  Pi-deferred note is historical; Pi is now available. Keep remaining acceptance
+  auditing separate from this status checkpoint.
+- [#4](https://github.com/eitaar/pshermes/issues/4): Hermes path; the gated
+  single-use WebSocket ticket and real owned-backend restart/backoff checks
+  remain gaps in the recorded connection matrix.
+- [#7](https://github.com/eitaar/pshermes/issues/7): direct Pi chat. Implemented
+  independently of the still-unimplemented delegation task #5; full teardown,
+  unsupported/unavailable matrix and acceptance audit remain separate gates.
+- [#9](https://github.com/eitaar/pshermes/issues/9): next-stage Pi file-change
+  presentation spec, child of #7. Scope and capture policy approved;
+  implementation is underway. A saved creation turn has browser/reload/restart
+  proof; the remaining failure/safety/native-live matrix is not complete.
+- [#8](https://github.com/eitaar/pshermes/issues/8): discard-only recovery, with
+  the narrower remaining limits above; not an instruction to implement resend.
+- [#5](https://github.com/eitaar/pshermes/issues/5) and
+  [#6](https://github.com/eitaar/pshermes/issues/6): Hermes delegation to Pi/dsh
+  remains unimplemented and deferred in the owner's current work order.
+
+No milestone completion, central approval enforcement, full native UI parity,
+or general remote-runtime compatibility is claimed by this checkpoint.

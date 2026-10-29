@@ -28,6 +28,11 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
   const listeners = new Set()
   let buffer = ''
   let closed = false
+  let closing = false
+  let didExit = false
+  let resolveExit
+  const exited = new Promise(resolve => { resolveExit = resolve })
+  child.once('exit', () => { didExit = true; resolveExit() })
   let writes = Promise.resolve()
   const fail = error => {
     if (closed) return
@@ -93,11 +98,22 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
       })
     },
     close() {
+      if (closing || didExit) return
+      closing = true
       fail(new Error('Pi adapter closed'))
       child.stdin.end()
       const timer = setTimeout(() => child.kill(), 2000)
       timer.unref?.()
       child.once('exit', () => clearTimeout(timer))
+    },
+    async closeAndWait(timeoutMs = 5000) {
+      this.close()
+      let timer
+      try {
+        await Promise.race([exited, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Pi child exit could not be confirmed; history retained')), timeoutMs)
+        })])
+      } finally { clearTimeout(timer) }
     },
   }
 }

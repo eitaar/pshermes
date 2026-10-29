@@ -15,10 +15,12 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     if (!entry) throw new Error(`No model configured for ${harness}`)
     return { model: entry[0], provider: entry[1].provider, reasoningEffort: entry[1].reasoningEfforts?.[0] }
   }
+  const publications = new Map()
   const attach = async (sessionId, cwd, modelRoute) => {
     const publication = await ctx.pshermesSessions.publish(ctx, { sessionId, cwd, agentPreset: ownerPreset })
     try {
       await mount({ ...config, sessionId, modelRoute })
+      publications.set(sessionId, publication)
     } catch (error) {
       try { await publication.dispose?.() }
       catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Hermes view and cleanup failed') }
@@ -26,8 +28,12 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     }
   }
   for (const [sessionId, view] of mappings.views()) {
-    if (sessionId === config.sessionId || !await ctx.sessionPersistence.stat(sessionId)) continue
-    await attach(sessionId, view.cwd, view.modelRoute)
+    if (sessionId === config.sessionId || mappings.deletion?.(sessionId) || !await ctx.sessionPersistence.stat(sessionId)) continue
+    try { await attach(sessionId, view.cwd, view.modelRoute) }
+    catch (error) {
+      if (error.code !== 'ENOENT' || error.syscall !== 'realpath') throw error
+      ctx.logger('pshermes').warn('Could not restore %s view %s: workspace is missing; history retained', harness, sessionId)
+    }
   }
   const create = async (workspaceId, modelRoute) => {
     const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
@@ -173,5 +179,8 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       fetch: async () => (await asset)(),
     }), `pshermes-hermes.${file}-route`)
   }
-  return { create }
+  return { create, async release(id) {
+    await publications.get(id)?.dispose?.()
+    publications.delete(id)
+  } }
 }
