@@ -1,5 +1,5 @@
 /**
- * better-dsh-session-deletetool — Host half.
+ * pshermes-session-deletion — Host half.
  *
  * DSH can only archive a conversation: `ctx.workspaceRegistry.archiveSession()`
  * hides a Session from the sidebar and keeps every artifact. The persistence
@@ -98,10 +98,10 @@ function registerOwnerRoute(ctx, path, methods, handler) {
   })
 }
 
-const DELETE_PATH = '/api/better-dsh-session-deletetool/delete'
-const INSPECT_PATH = '/api/better-dsh-session-deletetool/inspect'
-const CATALOG_PATH = '/api/better-dsh-session-deletetool/catalog'
-const BATCH_PATH = '/api/better-dsh-session-deletetool/delete-batch'
+const DELETE_PATH = '/api/pshermes/session-deletion/delete'
+const INSPECT_PATH = '/api/pshermes/session-deletion/inspect'
+const CATALOG_PATH = '/api/pshermes/session-deletion/catalog'
+const BATCH_PATH = '/api/pshermes/session-deletion/delete-batch'
 
 /** Session ids are opaque strings, but never paths: keep them to safe segments. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
@@ -153,48 +153,48 @@ class DeleteRefusal extends Error {
 export function apply(ctx) {
   const onDelete = (request, response) => {
     void serveDelete(ctx, request, response).catch((error) => {
-      ctx.logger?.warn?.(`[better-dsh-session-deletetool] route failure: ${messageOf(error)}`)
+      ctx.logger?.warn?.(`[pshermes-session-deletion] route failure: ${messageOf(error)}`)
       send(response, 500, { ok: false, code: 'internal', message: messageOf(error) })
     })
   }
   const onInspect = (request, response) => {
     void serveInspect(ctx, request, response).catch((error) => {
-      ctx.logger?.warn?.(`[better-dsh-session-deletetool] route failure: ${messageOf(error)}`)
+      ctx.logger?.warn?.(`[pshermes-session-deletion] route failure: ${messageOf(error)}`)
       send(response, 500, { ok: false, code: 'internal', message: messageOf(error) })
     })
   }
   const onCatalog = (request, response) => {
     void serveCatalog(ctx, request, response).catch((error) => {
-      ctx.logger?.warn?.(`[better-dsh-session-deletetool] route failure: ${messageOf(error)}`)
+      ctx.logger?.warn?.(`[pshermes-session-deletion] route failure: ${messageOf(error)}`)
       send(response, 500, { ok: false, code: 'internal', message: messageOf(error) })
     })
   }
   const onBatch = (request, response) => {
     void serveBatch(ctx, request, response).catch((error) => {
-      ctx.logger?.warn?.(`[better-dsh-session-deletetool] route failure: ${messageOf(error)}`)
+      ctx.logger?.warn?.(`[pshermes-session-deletion] route failure: ${messageOf(error)}`)
       send(response, 500, { ok: false, code: 'internal', message: messageOf(error) })
     })
   }
   ctx.effect(
     () => registerOwnerRoute(ctx, DELETE_PATH, ['POST'], onDelete),
-    'better-dsh-session-deletetool: delete route',
+    'pshermes-session-deletion: delete route',
   )
   ctx.effect(
     () => registerOwnerRoute(ctx, INSPECT_PATH, ['GET'], onInspect),
-    'better-dsh-session-deletetool: inspect route',
+    'pshermes-session-deletion: inspect route',
   )
   ctx.effect(
     () => registerOwnerRoute(ctx, CATALOG_PATH, ['GET'], onCatalog),
-    'better-dsh-session-deletetool: catalog route',
+    'pshermes-session-deletion: catalog route',
   )
   ctx.effect(
     () => registerOwnerRoute(ctx, BATCH_PATH, ['POST'], onBatch),
-    'better-dsh-session-deletetool: batch route',
+    'pshermes-session-deletion: batch route',
   )
   // Activation may precede these services; mount once they exist.
   if (typeof ctx.inject === 'function') ctx.inject(['workspaceRegistry', 'pshermesSessionDeletion'], scoped => mountArchiveDeletesPi(scoped))
   else mountArchiveDeletesPi(ctx)
-  ctx.logger?.info?.(`[better-dsh-session-deletetool] routes mounted at ${DELETE_PATH}, ${INSPECT_PATH}, ${CATALOG_PATH} and ${BATCH_PATH}`)
+  ctx.logger?.info?.(`[pshermes-session-deletion] routes mounted at ${DELETE_PATH}, ${INSPECT_PATH}, ${CATALOG_PATH} and ${BATCH_PATH}`)
 }
 
 /**
@@ -219,12 +219,12 @@ function mountArchiveDeletesPi(ctx) {
         await deletion.remove(sessionId, () => removeSession(ctx, sessionId, { artifactDirectory, strict: true }))
       } catch (error) {
         // The archive is already durable; keep its intent for a later retry.
-        ctx.logger?.warn?.(`[better-dsh-session-deletetool] archived Pi cleanup failed: ${messageOf(error)}`)
+        ctx.logger?.warn?.(`[pshermes-session-deletion] archived Pi cleanup failed: ${messageOf(error)}`)
       }
       return result
     }
     return () => { registry.archiveSession = archiveSession }
-  }, 'better-dsh-session-deletetool: archive deletes Pi')
+  }, 'pshermes-session-deletion: archive deletes Pi')
 }
 
 /**
@@ -374,7 +374,7 @@ async function serveBatch(ctx, request, response) {
       const refusal = error instanceof DeleteRefusal
         ? error
         : new DeleteRefusal(500, 'delete-failed', messageOf(error))
-      ctx.logger?.warn?.(`[better-dsh-session-deletetool] batch ${root.sessionId}: ${refusal.code}: ${refusal.message}`)
+      ctx.logger?.warn?.(`[pshermes-session-deletion] batch ${root.sessionId}: ${refusal.code}: ${refusal.message}`)
       failed.push({ sessionId: root.sessionId, code: refusal.code, message: refusal.message })
     }
   }
@@ -1430,7 +1430,7 @@ function answer(ctx, response, error, sessionId) {
   const refusal = error instanceof DeleteRefusal
     ? error
     : new DeleteRefusal(500, 'delete-failed', messageOf(error))
-  ctx.logger?.warn?.(`[better-dsh-session-deletetool] ${sessionId}: ${refusal.code}: ${refusal.message}`)
+  ctx.logger?.warn?.(`[pshermes-session-deletion] ${sessionId}: ${refusal.code}: ${refusal.message}`)
   send(response, refusal.status, { ok: false, code: refusal.code, message: refusal.message, ...refusal.details })
 }
 

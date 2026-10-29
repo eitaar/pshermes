@@ -5,7 +5,7 @@
 Local implementation only; not installed in the user's `pshermes-poc` profile,
 not committed or published as a plugin release. The existing archived-session
 **Delete conversation** UI is retained through the private local derivative
-[`packages/better-dsh-session-deletetool`](../../packages/better-dsh-session-deletetool/README.md).
+[`packages/@pshermes/session-deletion`](../../packages/@pshermes/session-deletion/README.md).
 Its pinned upstream provenance is recorded in that package's `UPSTREAM.md`.
 No dsh core source change or competing deletion UI is required.
 
@@ -51,7 +51,7 @@ Installed dsh SDK/Host and Pi 1.4.0 were used with scratch storage and no infere
 PSHERMES_DSH_ENTRY='<installed dsh>/lib/bin.js' \
 PSHERMES_PI_CLI='<installed pi>/dist/cli.js' \
 node --test \
-  packages/better-dsh-session-deletetool/test/host.test.mjs \
+  packages/@pshermes/session-deletion/test/host.test.mjs \
   packages/pshermes-hermes-adapter/test/pi-deletion.test.js \
   packages/pshermes-hermes-adapter/test/pi-deletion-persistence.test.js
 ```
@@ -72,7 +72,7 @@ All 43 tests passed, with zero failures and zero skips. Coverage includes:
 
 ### Actual browser: 1/1
 
-`packages/better-dsh-session-deletetool/test/client-browser.test.mjs` passed again
+`packages/@pshermes/session-deletion/test/client-browser.test.mjs` passed again
 after the final confirmation-text changes and a fresh disposable Host start.
 The fixture is `test/fixtures/pi-deletion-web.mjs`; it seeds a synthetic archived
 Pi session without inference, under an isolated `DSH_HOME`.
