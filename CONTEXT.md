@@ -76,6 +76,14 @@ A central inventory of discoverable tool registrations and related capabilities.
 
 The authoritative pshermes inventory of model providers, models, and their declared capabilities. It defines what may be distributed to managed agent runtimes, independently of which runtime a model selection routes to.
 
+### Startup Configuration Preflight
+
+A strict pshermes initialization check of the complete current canonical registry, required adjacent `.env` credentials, references, defaults, model identities, and the structurally valid projections for all supported managed runtimes. Any configuration defect fails pshermes-managed initialization before its routing/service functionality is exposed, rather than allowing partial startup with defective managed configuration. It does not require inference probes or terminating independent native runner processes.
+
+### Missing Required Provider Credential
+
+An enabled provider's secret reference that does not resolve to a usable nonempty configured value in pshermes' adjacent canonical `.env`. This is a Startup Configuration Preflight failure, not an inference-time surprise or reason to silently omit the provider.
+
 ### Canonical Configuration Directory
 
 The installation-configurable location holding the canonical model/provider registry YAML and its adjacent canonical `.env`; neither file is a separate per-runtime authority.
@@ -206,11 +214,11 @@ The canonical registry state produced by the most recently completed valid write
 
 ### Invalid Canonical Registry
 
-An unreadable or invalid canonical registry file whose current contents cannot form authoritative model/provider configuration. While invalid, pshermes does not admit new managed sessions or additional turns in existing managed sessions, nor does it apply staged model configuration through its managed restart path; a previously loaded valid configuration is not silently substituted as a new registry authority.
+An unreadable or invalid canonical registry file whose current contents cannot form authoritative model/provider configuration. At initial startup it prevents pshermes-managed initialization; if invalidity is introduced after startup, pshermes blocks new managed sessions, additional turns and managed configuration application/restart until repair. A previously loaded valid configuration is not silently substituted as a new registry authority.
 
 ### Canonical Registry Repair
 
-An explicit correction of an Invalid Canonical Registry, including through the WebUI, that restores a valid global registry without resetting it or silently substituting previously cached contents.
+An explicit correction of an Invalid Canonical Registry that restores a valid global registry without resetting it or silently substituting previously cached contents. Before pshermes has started, repair must be possible through editing local configuration files and reading startup diagnostics; an already-running WebUI may offer the previously specified repair editor when the file becomes invalid after startup.
 
 ### Post-Repair Model Admission
 
