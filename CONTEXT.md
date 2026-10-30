@@ -80,6 +80,10 @@ The authoritative pshermes inventory of model providers, models, and their decla
 
 The installation-configurable location holding the canonical model/provider registry YAML and its adjacent canonical `.env`; neither file is a separate per-runtime authority.
 
+### Canonical Configuration Directory Migration
+
+An explicit relocation of the single authoritative registry YAML and adjacent canonical `.env` to another directory, performed without active managed runtime work and validated before designating the new location authoritative.
+
 ### Model Distribution Eligibility
 
 Whether a registered model may be projected into a particular managed agent runtime. Every supported runtime is eligible by default unless explicitly excluded; pshermes assumes its supported runtimes are compatible rather than performing per-model cross-harness compatibility discovery. Eligibility is distinct from a routing decision and does not establish actual provider access.
@@ -144,6 +148,10 @@ A change accepted by the central configuration authority that an existing runnin
 
 The latest valid desired configuration selected for a runtime's next explicit safe startup/restart. Multiple central edits made before that boundary do not require applying each intermediate generation in turn.
 
+### Pending Drift Inspection Suspension
+
+The temporary suspension of pre-dispatch native configuration drift checks while a model configuration update is Pending. This means that an externally introduced native change may go undetected during that period; Pending is not evidence of native integrity.
+
 ### Failed Model Configuration Projection
 
 A desired model/provider configuration that could not be applied to its target runtime. The central desired state remains pending while the runtime retains its previous verified configuration or is unavailable; failure is not evidence of activation.
@@ -170,7 +178,15 @@ An authorized edit of provider credentials in pshermes' canonical adjacent `.env
 
 ### Pending Credential Rotation
 
-A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. It is distinct from emergency credential revocation.
+A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. In ordinary rotation, the previously provisioned credential may remain in use until that restart; it is distinct from emergency credential revocation.
+
+### Secret-Only Registration Repair
+
+Completion or retry of the secret-writing portion of an Incomplete Provider Registration without deleting and re-creating its already committed canonical provider definition.
+
+### Key-Scoped Secret Edit
+
+An update to one managed credential key in the current canonical `.env`, preserving unrelated keys and their latest values rather than replacing the entire file with an editor's stale snapshot.
 
 ### Last-Writer-Wins Registry State
 
@@ -183,6 +199,10 @@ An unreadable or invalid canonical registry file whose current contents cannot f
 ### Canonical Registry Repair
 
 An explicit correction of an Invalid Canonical Registry, including through the WebUI, that restores a valid global registry without resetting it or silently substituting previously cached contents.
+
+### Post-Repair Model Admission
+
+Resumption of eligible previously Active model sessions after a valid registry repair, subject to existing admission and runtime state requirements. Models whose new desired configuration has not been activated remain Pending.
 
 ### Per-Runtime Model Configuration State
 
