@@ -88,6 +88,10 @@ A stable pshermes identity for one model offered through a particular provider, 
 
 The correspondence between a Canonical Model ID and the model/provider identifiers used by an individual agent runtime. A mapping identifies the same registered model without making that runtime the configuration authority.
 
+### Native Model Identity Collision
+
+A conflict in which two distinct Canonical Model IDs would resolve to the same model identity within one native runtime, making the intended upstream provider/model offering ambiguous. A colliding projection is not eligible for application to that runtime.
+
 ### Provider Model Identifier
 
 The model name or identifier accepted by a specific provider's API, which may change without necessarily changing the Canonical Model ID of that provider's underlying offering.
@@ -138,11 +142,19 @@ A check that a generated native configuration is well formed according to its kn
 
 ### Configuration Activation
 
-The state reached when a runtime-specific model/provider configuration has passed syntax validation and the agent runtime has subsequently completed an explicit successful startup or restart using the staged configuration path. Runtime model-directory readback and a paid or real inference test are not prerequisites; activation does not certify provider reachability, credentials, or every configured model's usability.
+The state reached when a runtime-specific model/provider configuration has passed syntax validation and the agent runtime has subsequently completed an explicit successful startup or restart using the staged configuration path. The activation evidence associates the intended configuration generation with that successful startup; runtime model-directory readback and inference are not prerequisites. Activation does not certify provider reachability, credentials, or every configured model's usability.
+
+### Activation Generation Evidence
+
+Evidence associating a particular staged configuration generation with the successful startup of its target runtime, without requiring an inference request or a readback of the native model catalog.
 
 ### Registry Editing Surface
 
-An interface, such as a configuration file or WebUI editor, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority. Concurrent edit and revision-conflict behavior remains a distinct concern.
+An interface, such as a configuration file or WebUI editor, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority.
+
+### Last-Writer-Wins Registry State
+
+The canonical registry state produced by the most recently completed valid write through any Registry Editing Surface. An earlier editor's changes may be overwritten without a revision-conflict rejection.
 
 ### Per-Runtime Model Configuration State
 
@@ -175,6 +187,10 @@ A refusal to submit additional turns in an existing native-owned session after p
 ### Pre-Dispatch Drift Check
 
 A comparison of a runtime's managed model/provider/default configuration against the Canonical Model Registry when pshermes creates a new session or accepts a new turn for dispatch. It is a boundary check rather than continuous file-system monitoring and cannot detect every out-of-band change before it occurs.
+
+### Indeterminate Drift State
+
+A state in which pshermes cannot complete the required Pre-Dispatch Drift Check, and therefore cannot establish whether the relevant managed runtime configuration is consistent with central authority. New-session and next-turn dispatch is held until the check succeeds.
 
 ### Safe Runtime Restart Boundary
 
@@ -239,6 +255,10 @@ A configurable rule that decides whether a tool invocation is permitted, denied,
 ### Canonical Environment Configuration
 
 The authoritative source for secrets and environment configuration used to provision local agent runners.
+
+### Provider Secret Reference
+
+A registry reference to a credential stored in pshermes' Canonical Environment Configuration rather than a secret value embedded in the model/provider definition.
 
 ### Managed Runner Environment
 
