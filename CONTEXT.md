@@ -100,13 +100,21 @@ The runtime-specific native model and provider configuration derived from the Ca
 
 The explicit correspondence between a provider's reasoning-control values and the values and capabilities used by an individual agent runtime. It is not an inferred universal scale of reasoning effort.
 
+### Representable Reasoning Capability
+
+The subset of a provider's reasoning controls that can be expressed exactly by a particular agent runtime. Other controls are not advertised as available through that runtime, without making the model itself ineligible for distribution.
+
 ### Managed Model Withdrawal
 
 Removal of a model or provider entry from a runtime's centrally managed configuration at its next user-initiated startup or safe restart, without deleting independently managed native entries.
 
+### Retiring Model
+
+A model centrally marked for withdrawal from a runtime but still present in that runtime's active configuration until the next explicit restart. A Retiring Model is no longer eligible for new pshermes sessions, although existing sessions retain their native owner and may continue while the runtime still supports the model.
+
 ### Per-Runtime Default Model
 
-The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation. Selecting a model within a pshermes-managed session does not redefine this default.
+The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation. Selecting a model within a pshermes-managed session does not redefine this default. A valid default must remain eligible for distribution to that runtime.
 
 ### Session Model Selection
 
@@ -122,7 +130,11 @@ The distinction between the last successfully applied and pending centrally mana
 
 ### Active Model Catalog
 
-The models actually available through a currently running agent runtime's successfully applied configuration, distinct from proposed or pending central registrations. An unverified runtime does not have a confirmed active catalog.
+The models actually available through a currently running agent runtime's successfully applied configuration, distinct from proposed or pending central registrations. An unverified runtime does not have a confirmed active catalog. Presence in this catalog alone does not guarantee that pshermes admits new sessions for a retiring or drift-affected model.
+
+### Historical Model Session
+
+A preserved native conversation whose configured model has been withdrawn from its runtime. Its history remains accessible, but pshermes cannot send another turn under that unavailable model; using a different model requires a new session rather than silently changing this session.
 
 ### Last-Known-Good Model Configuration
 
@@ -131,6 +143,14 @@ The most recent model/provider configuration that a particular agent runtime was
 ### Managed Model Configuration Drift
 
 A difference between centrally owned model/provider/default settings and a native runtime's corresponding settings, including differences introduced through native CLI changes. Unmanaged native settings do not constitute this drift.
+
+### Model Admission Hold
+
+A refusal to start new pshermes sessions with an affected model while its managed native configuration is known to differ from central authority. It does not imply that an existing native session was cancelled or that the drift has already been repaired.
+
+### Safe Runtime Restart Boundary
+
+A user-initiated opportunity to apply staged native configuration only when the affected runtime is not performing active work. A rejected restart request does not become an automatic queued restart.
 
 ### Shared MCP Registration
 
