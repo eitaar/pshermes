@@ -118,12 +118,14 @@ window.__ModuleLoader__.load({
         ] })
     }
 
-    function HermesSettings({ sessionId, useSessions }) {
+    function HermesSettings({ sessionId, useSessions, useInput, stopCommand }) {
       const summary = useSessions(state => state.byId[sessionId])
+      const submittingCommand = useInput(input => input.phase === 'submitting' && !!input.claim)
       const harness = runtimeFor(summary)
       const owned = !!harness
       const [snapshot, setSnapshot] = React.useState({ sessionId, value: null })
       const [discarding, setDiscarding] = React.useState(false)
+      const [stopping, setStopping] = React.useState(false)
       const [error, setError] = React.useState(null)
       React.useEffect(() => {
         if (!owned) return undefined
@@ -198,6 +200,17 @@ window.__ModuleLoader__.load({
               style: { display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '160px', overflow: 'auto' },
               children: value.discarded.checkpoint.text }),
           ] }),
+          // dsh's primary Stop is hidden by a locked, nonempty command draft.
+          submittingCommand && summary.running && jsx('button', {
+            type: 'button', 'aria-label': 'Stop command', 'data-pshermes-command-stop': sessionId, disabled: stopping,
+            onClick: async () => {
+              setStopping(true); setError(null)
+              try { await stopCommand(sessionId) }
+              catch (cause) { setError(cause.message) }
+              finally { setStopping(false) }
+            }, children: stopping ? '停止要求中…' : 'コマンドを停止',
+          }),
+          !value?.recoveryRequired && error && jsx('span', { role: 'alert', children: error }),
         ] })
     }
 
@@ -387,6 +400,7 @@ window.__ModuleLoader__.load({
       }, HermesPresetLabel))
       ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
         name: 'conversation.input.left', id: 'pshermes-settings', order: -10,
+        inject: () => ({ stopCommand: sessionId => ctx.sessions.scope(sessionId).get('conversation').cancel() }),
       }, HermesSettings))
       // The brand row exists only while the sidebar is expanded; the rail shows this instead.
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
