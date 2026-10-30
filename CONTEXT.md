@@ -88,6 +88,10 @@ A stable pshermes identity for one model offered through a particular provider, 
 
 The correspondence between a Canonical Model ID and the model/provider identifiers used by an individual agent runtime. A mapping identifies the same registered model without making that runtime the configuration authority.
 
+### Provider Model Identifier
+
+The model name or identifier accepted by a specific provider's API, which may change without necessarily changing the Canonical Model ID of that provider's underlying offering.
+
 ### Managed Model Configuration
 
 The provider entries, model entries, and runtime-specific default-model settings for which pshermes is the configuration authority. Unmanaged native settings remain owned by the respective agent runtime.
@@ -124,6 +128,14 @@ The model chosen for a particular session without changing the centrally managed
 
 A change accepted by the central configuration authority that an existing running agent runtime has not yet adopted. A pending change is not evidence that the runtime can already use the changed model or provider.
 
+### Failed Model Configuration Projection
+
+A desired model/provider configuration that could not be applied to its target runtime. The central desired state remains pending while the runtime retains its previous verified configuration or is unavailable; failure is not evidence of activation.
+
+### Configuration Syntax Validation
+
+A check that a generated native configuration is well formed according to its known syntax or schema. It does not by itself demonstrate that a running agent runtime has loaded the configuration or can execute its models.
+
 ### Per-Runtime Model Configuration State
 
 The distinction between the last successfully applied and pending centrally managed model configuration for one agent runtime, independently of the configuration states of other agent runtimes.
@@ -147,6 +159,10 @@ A difference between centrally owned model/provider/default settings and a nativ
 ### Model Admission Hold
 
 A refusal to start new pshermes sessions with an affected model while its managed native configuration is known to differ from central authority. It does not imply that an existing native session was cancelled or that the drift has already been repaired.
+
+### Drift-Affected Session Hold
+
+A refusal to submit additional turns in an existing native-owned session after pshermes detects drift in the managed configuration required by that session. Its native canonical history is retained; an already-running turn is not automatically classified as cancelled.
 
 ### Safe Runtime Restart Boundary
 
