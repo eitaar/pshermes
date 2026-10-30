@@ -72,6 +72,30 @@ The MVP form of delegation, in which a delegating turn waits for the target runt
 
 A central inventory of discoverable tool registrations and related capabilities. Catalog visibility does not itself grant permission to use any tool.
 
+### Canonical Model Registry
+
+The authoritative pshermes inventory of model providers, models, and their declared capabilities. It defines what may be distributed to managed agent runtimes, independently of which runtime a model selection routes to.
+
+### Model Distribution Eligibility
+
+Whether a registered model may be projected into a particular agent runtime. Compatible runtimes are eligible by default unless explicitly excluded; how compatibility is established is a separate decision. Eligibility is not a routing decision.
+
+### Managed Model Configuration
+
+The provider entries, model entries, and runtime-specific default-model settings for which pshermes is the configuration authority. Unmanaged native settings remain owned by the respective agent runtime.
+
+### Model Configuration Projection
+
+The runtime-specific native model and provider configuration derived from the Canonical Model Registry, distribution eligibility, and managed defaults. A projection is staged until the runtime starts or is explicitly restarted; it does not itself change a running session.
+
+### Per-Runtime Default Model
+
+The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation.
+
+### Pending Model Configuration Change
+
+A change accepted by the central configuration authority that an existing running agent runtime has not yet adopted. A pending change is not evidence that the runtime can already use the changed model or provider.
+
 ### Shared MCP Registration
 
 An MCP server registration maintained by pshermes for distribution to selected local agent runtimes; it is configuration, not a Control Plane-executed tool call.
