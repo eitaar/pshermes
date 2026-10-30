@@ -16,6 +16,7 @@ test('real Pi observation reaches the runtime, installed Session events and reta
   const require = createRequire(process.env.PSHERMES_DSH_ENTRY)
   const {Context} = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')))
   const {SessionStore} = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session')))
+  const {assertReleasedV4Relationships} = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-format-v3-to-v4')))
   await withPiFileObserver(async ({cwd, rpc, notifications}) => {
     const ctx = new Context()
     const fiber = ctx.plugin(SessionStore)
@@ -65,6 +66,17 @@ test('real Pi observation reaches the runtime, installed Session events and reta
       assert.equal((await changes.diff(id, announcement.seq, 0)).partial, true)
       assert.equal(events.at(-1).data.reason.kind, 'aborted')
       assert.equal(mapping.pending, false)
+      await submit('parallel')
+      events = session.snapshotEvents()
+      assert.doesNotThrow(() => assertReleasedV4Relationships({header: session.header, events, inheritedEventCount: 0},
+        new Set(events.map(event => event.type))), 'native persistence must accept advertised and settled tool calls')
+      for (const event of events.filter(event => event.type === 'assistant/message')) {
+        for (const call of event.data.message.content.filter(part => part.type === 'tool-call')) {
+          const streamed = event.data.stream.filter(record => record.chunk.type === 'tool-call-delta' && record.chunk.id === call.id)
+            .map(record => record.chunk.argumentsDelta).join('')
+          assert.equal(streamed, call.arguments, 'saved stream must advertise the same final arguments')
+        }
+      }
       await rpc.request('prompt', {message: '/pshermes-fixture-stats'})
       assert.equal(JSON.parse(notifications.findLast(record => record.method === 'notify').message).networkRequests, 0)
     } finally {

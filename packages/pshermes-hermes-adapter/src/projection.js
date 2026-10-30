@@ -67,6 +67,12 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
   const settle = (reason, interrupted = false) => {
     if (!active) return
     const state = active
+    // Final argument mapping must match the advertised call and its saved stream.
+    for (const tool of state.tools) {
+      state.blocks.find(entry => entry.content.id === tool.callId).content.arguments = tool.args
+      const delta = state.stream.find(({chunk}) => chunk.type === 'tool-call-delta' && chunk.id === tool.callId)
+      delta.chunk.argumentsDelta = tool.args
+    }
     for (const entry of state.blocks) push({ type: 'block-end', index: entry.index, block: { ...entry.content } })
     push({ type: 'finish', reason })
     const content = state.blocks.map(entry => ({ ...entry.content }))
