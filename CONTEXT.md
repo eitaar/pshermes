@@ -76,6 +76,10 @@ A central inventory of discoverable tool registrations and related capabilities.
 
 The authoritative pshermes inventory of model providers, models, and their declared capabilities. It defines what may be distributed to managed agent runtimes, independently of which runtime a model selection routes to.
 
+### Canonical Configuration Directory
+
+The installation-configurable location holding the canonical model/provider registry YAML and its adjacent canonical `.env`; neither file is a separate per-runtime authority.
+
 ### Model Distribution Eligibility
 
 Whether a registered model may be projected into a particular managed agent runtime. Every supported runtime is eligible by default unless explicitly excluded; pshermes assumes its supported runtimes are compatible rather than performing per-model cross-harness compatibility discovery. Eligibility is distinct from a routing decision and does not establish actual provider access.
@@ -164,13 +168,21 @@ An interface, such as a configuration file or WebUI editor, that changes the sam
 
 An authorized edit of provider credentials in pshermes' canonical adjacent `.env`, including through the WebUI, without embedding secret values into the Canonical Model Registry or revealing stored secret values on readback.
 
+### Pending Credential Rotation
+
+A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. It is distinct from emergency credential revocation.
+
 ### Last-Writer-Wins Registry State
 
 The canonical registry state produced by the most recently completed valid write through any Registry Editing Surface. An earlier editor's changes may be overwritten without a revision-conflict rejection; pshermes does not preserve a registry edit history for restoring overwritten versions.
 
 ### Invalid Canonical Registry
 
-An unreadable or invalid canonical registry file whose current contents cannot form authoritative model/provider configuration. While invalid, pshermes does not admit new managed sessions; a previously loaded valid configuration is not silently substituted as a new registry authority.
+An unreadable or invalid canonical registry file whose current contents cannot form authoritative model/provider configuration. While invalid, pshermes does not admit new managed sessions or additional turns in existing managed sessions, nor does it apply staged model configuration through its managed restart path; a previously loaded valid configuration is not silently substituted as a new registry authority.
+
+### Canonical Registry Repair
+
+An explicit correction of an Invalid Canonical Registry, including through the WebUI, that restores a valid global registry without resetting it or silently substituting previously cached contents.
 
 ### Per-Runtime Model Configuration State
 
@@ -275,6 +287,10 @@ The authoritative source for secrets and environment configuration used to provi
 ### Provider Secret Reference
 
 A registry reference to a credential stored in pshermes' Canonical Environment Configuration rather than a secret value embedded in the model/provider definition.
+
+### Incomplete Provider Registration
+
+A centrally committed provider definition whose associated credential-writing step has not completed successfully. A valid registry entry and a usable credential are separate facts; policy for a permanently absent credential is not implied by this term.
 
 ### Managed Runner Environment
 
