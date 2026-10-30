@@ -78,7 +78,15 @@ The authoritative pshermes inventory of model providers, models, and their decla
 
 ### Model Distribution Eligibility
 
-Whether a registered model may be projected into a particular agent runtime. Compatible runtimes are eligible by default unless explicitly excluded; how compatibility is established is a separate decision. Eligibility is not a routing decision.
+Whether a registered model may be projected into a particular managed agent runtime. Every supported runtime is eligible by default unless explicitly excluded; pshermes assumes its supported runtimes are compatible rather than performing per-model cross-harness compatibility discovery. Eligibility is distinct from a routing decision and does not establish actual provider access.
+
+### Canonical Model ID
+
+A stable pshermes identity for a registered model, distinct from provider-assigned or runtime-specific identifiers and from the runtime selected to execute it.
+
+### Native Model Mapping
+
+The correspondence between a Canonical Model ID and the model/provider identifiers used by an individual agent runtime. A mapping identifies the same registered model without making that runtime the configuration authority.
 
 ### Managed Model Configuration
 
@@ -90,11 +98,19 @@ The runtime-specific native model and provider configuration derived from the Ca
 
 ### Per-Runtime Default Model
 
-The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation.
+The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation. Selecting a model within a pshermes-managed session does not redefine this default.
+
+### Session Model Selection
+
+The model chosen for a particular session without changing the centrally managed Per-Runtime Default Model.
 
 ### Pending Model Configuration Change
 
 A change accepted by the central configuration authority that an existing running agent runtime has not yet adopted. A pending change is not evidence that the runtime can already use the changed model or provider.
+
+### Per-Runtime Model Configuration State
+
+The distinction between the last successfully applied and pending centrally managed model configuration for one agent runtime, independently of the configuration states of other agent runtimes.
 
 ### Shared MCP Registration
 
