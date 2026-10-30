@@ -6,19 +6,49 @@ original test counts; they are not automatically the current acceptance status.
 
 ## Latest installed checkpoint: Pi Stop follow-up
 
-PR #13 is merged as `ce79deb`; `pshermes-poc` now points at the frozen release
-`main-ce79deb`, including PR #12's native-limit changes and PR #13's cancellation
-fix. Earlier rollout and delivery sections below are historical checkpoints.
+PR #14 is merged as `f7b0fc1`; `pshermes-poc` now points at frozen release
+`main-f7b0fc1`, including the runtime cancellation repair and the command Stop
+control. Earlier rollout and delivery sections below are historical checkpoints.
 
 The initial real-browser check found a locked, nonempty command draft with
-disabled Send rather than Stop. A local client correction now offers command
+disabled Send rather than Stop. The deployed client correction now offers command
 Stop through the existing session-scoped cancellation service. The isolated
 real-browser regression passes **1/1**, including direct click without reload,
 unknown-outcome presentation, explicit discard and a follow-up command without
 inference. The related suite passes **291/301** with zero failures and ten
-opt-in browser skips; the new browser test passes separately. The live Host is
-restored on the installed release, but **the newer client correction is not
-yet deployed**. [Evidence and limits](verification/2026-10-30-pi-command-stop-browser.md)
+opt-in browser skips; the new browser test passes separately. Live rollout
+verified all 45 packaged files, authenticated routes and delivery of the Stop
+code to the browser, with no activation failures. Existing owner conversations
+were not used for command/Stop testing.
+[Evidence and limits](verification/2026-10-30-pi-command-stop-browser.md#live-rollout-after-pr-14)
+
+## Pi file-change presentation: remaining acceptance (#9)
+
+The production observer, metadata mapping, retained provider and file-change
+presentation are merged and included in `main-f7b0fc1`; the early "not
+implemented" checkpoints below are historical. The approved workspace-only
+1 MiB-per-side / 8 MiB-per-turn capture policy remains unchanged. PR #12 removed
+the separate native RPC record cap and budgets optional evidence against full
+encoded history, resolving the old aggregate-RPC blocker/TODO. See the
+[failure-matrix follow-up](verification/2026-10-26-pi-change-failure-matrix.md).
+
+Recorded browser/reload/Host-restart evidence covers one creation turn and
+historical native cards, not the complete acceptance matrix. Remaining gates:
+
+- Disposable-browser edit/overwrite/no-op/error/partial/limit coverage, with
+  retained historical vs current-file previews after reload and idle restart.
+- A fresh native dsh turn's aggregate summary through the installed bridge,
+  rather than only its historical per-tool cards.
+- Custom-tool shadowing, permission/extension composition, hostile filesystem
+  races and intervening-writer attribution beyond the isolated fixtures.
+- Crash-safe evidence storage before event announcement, including the real
+  event-sequence path and the normal installed persistence/read boundary.
+- Final independent review and criterion-by-criterion evidence audit, preserving
+  unsupported tools/paths, exclusions and skipped tests in the coverage report.
+
+[#9](https://github.com/eitaar/pshermes/issues/9) remains open; no acceptance
+checkbox is marked complete by this documentation checkpoint. The next bounded
+check is the disposable browser matrix, not another owner-profile deployment.
 
 ## Historical delivery boundary
 
@@ -93,7 +123,7 @@ adapter's earlier cold/warm sample did not isolate router cost and must not be
 presented as an alternative confirmed root cause. No latency optimization is
 queued for the next stage. [Measurements and owner resolution](verification/2026-10-24-pi-latency-and-ui-parity.md)
 
-## Remaining UI integration gaps
+## Historical UI gap investigation and implementation checkpoints
 
 The read-only comparison in the owner's `testtttttt` workspace showed:
 
@@ -178,10 +208,10 @@ today's workspace.
 - [#7](https://github.com/eitaar/pshermes/issues/7): direct Pi chat. Implemented
   independently of the still-unimplemented delegation task #5; full teardown,
   unsupported/unavailable matrix and acceptance audit remain separate gates.
-- [#9](https://github.com/eitaar/pshermes/issues/9): next-stage Pi file-change
-  presentation spec, child of #7. Scope and capture policy approved;
-  implementation is underway. A saved creation turn has browser/reload/restart
-  proof; the remaining failure/safety/native-live matrix is not complete.
+- [#9](https://github.com/eitaar/pshermes/issues/9): Pi file-change presentation,
+  child of #7. Implementation is merged/deployed; the remaining acceptance
+  matrix is listed above. A saved creation turn has browser/reload/restart
+  proof, not full-feature acceptance.
 - [#8](https://github.com/eitaar/pshermes/issues/8): discard-only recovery, with
   the narrower remaining limits above; not an instruction to implement resend.
 - [#5](https://github.com/eitaar/pshermes/issues/5) and

@@ -3,19 +3,18 @@
 ## Result
 
 **Direct Stop-button acceptance now passes in the isolated browser fixture**
-with the local client correction described below. The initial check reproduced
+with the client correction described below. The initial check reproduced
 the missing Stop control; its evidence is preserved here.
 
-PR #13's runtime fix is merged as `ce79deb` and installed in the live
-`pshermes-poc` frozen release `main-ce79deb`. The newer client correction is
-not yet deployed there. Browser tests used a separate temporary profile and did
-not submit commands to existing owner conversations or modify the live profile.
+PR #13's runtime fix was first installed as `main-ce79deb`. PR #14's client
+correction is now merged as `f7b0fc1` and installed as `main-f7b0fc1`; see the
+live rollout below. The command-execution browser tests used a separate
+temporary profile, not existing owner conversations.
 
-The real dsh composer retains the claimed extension-command text while the
-command is submitting and locks editing. Its primary button remains disabled
-**Send message**, not **Stop generating**. There is no Stop button to click in
-this state. The earlier expectation that runtime cancellation alone establishes
-usable WebUI Stop must not be treated as verified.
+Before the client correction, the real dsh composer retained the claimed
+extension-command text while submitting and locked editing. Its primary button
+remained disabled **Send message**, not **Stop generating**, with no separate
+Stop control. Runtime cancellation alone did not establish usable WebUI Stop.
 
 ## Setup and evidence
 
@@ -118,5 +117,39 @@ files are inconclusive with no reported errors, not confirmed clean.
 The previously stopped live Host was separately restored using the existing
 installed release, without configuration or history edits: bootstrap 303,
 authenticated page/wordmark/models 200 and no activation failures. This launch
-recovery is not deployment of the new client code. Full live-profile browser
-acceptance remains separate.
+recovery was not deployment of the new client code.
+
+## Live rollout after PR #14
+
+Deployed merged `f7b0fc1` as a clean `git archive` frozen release at
+`C:/Users/eitab/.dsh/local-packages/main-f7b0fc1`. Its own fresh related-suite
+run passed **291/301, zero failures, ten browser skips**. The separately passing
+isolated direct-click browser result above was not rerun on owner conversations.
+
+- Verified the old Host's PID/command line and zero running sessions across all
+  511 list entries immediately before switching.
+- Saved profile/lockfile and four mapping/evidence/workspace storage backups in
+  the release's `backup-profile` and `backup-storages`; SHA-256 manifests and
+  rollout stages are in `deployment.json`. Previous release `main-ce79deb` is
+  retained for recovery; storage rollback is not an automatic operation.
+- Repointed all four `@pshermes/*` file dependencies and reinstalled offline with
+  scripts disabled. Bundles, `cordis.yml`, `cordis.patch.yml` and
+  `pnpm-workspace.yaml` stayed unchanged. All 45 packaged files matched the
+  frozen release, including the new client control.
+- Stopped the old owned Host once, confirmed exit and launched one replacement
+  from the existing repository workspace. The verified replacement PID is 3596
+  on `http://127.0.0.1:63679`; its private log and owner record are in the release,
+  and `%TEMP%/pshermes-ui-current.json` points at that owner record.
+- Fresh login returned 303, authenticated HTML/wordmark/models/catalog returned
+  200, and unauthenticated catalog returned 401. Exactly the configured dsh/Pi
+  models were listed; no activation/import failures were reported.
+- An authenticated browser loaded the actual page with session rows and editor.
+  Its plugin bundle served `data-pshermes-command-stop` and the scoped Stop
+  callback. The current private login URL was also opened in the system browser;
+  the automation browser was closed after inspection, not the Host.
+
+No existing owner conversation received a command, Stop, discard or resend for
+this rollout. The browser may create its ordinary empty draft on opening; this
+is not inference or command execution. Direct-click behavior is proven by the
+isolated fixture, while the live check proves installation, startup and client
+code delivery, not full production-workflow acceptance.
