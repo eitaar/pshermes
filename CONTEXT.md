@@ -84,6 +84,10 @@ The installation-configurable location holding the canonical model/provider regi
 
 An explicit relocation of the single authoritative registry YAML and adjacent canonical `.env` to another directory, performed without active managed runtime work and validated before designating the new location authoritative.
 
+### Failed Canonical Directory Migration
+
+A failed relocation of the canonical configuration directory that leaves all pshermes-managed runtimes unavailable for managed work until the owner manually repairs the migration. Successful migration is not inferred from a partially copied registry or secret file.
+
 ### Model Distribution Eligibility
 
 Whether a registered model may be projected into a particular managed agent runtime. Every supported runtime is eligible by default unless explicitly excluded; pshermes assumes its supported runtimes are compatible rather than performing per-model cross-harness compatibility discovery. Eligibility is distinct from a routing decision and does not establish actual provider access.
@@ -148,9 +152,17 @@ A change accepted by the central configuration authority that an existing runnin
 
 The latest valid desired configuration selected for a runtime's next explicit safe startup/restart. Multiple central edits made before that boundary do not require applying each intermediate generation in turn.
 
-### Pending Drift Inspection Suspension
+### Per-Runtime Pending Drift Inspection Suspension
 
-The temporary suspension of pre-dispatch native configuration drift checks while a model configuration update is Pending. This means that an externally introduced native change may go undetected during that period; Pending is not evidence of native integrity.
+The suspension of pre-dispatch managed-native-configuration drift checks for a particular agent runtime while that runtime has a Pending model configuration update. Other runtimes remain subject to their ordinary checks. During this suspension, absence of detected drift is not evidence of native configuration integrity.
+
+### Pending Configuration Admission Hold
+
+A prohibition on new managed sessions and further turns on a runtime for which model configuration is Pending and pre-dispatch drift verification has been suspended. Historical sessions remain owned by that runtime; a turn already in flight is not automatically cancelled.
+
+### Failed Application Admission Hold
+
+A prohibition on new managed sessions and further turns through a runtime whose pending model configuration application has failed, even if its previous Active configuration remains available. The hold is not cleared merely because the last-known-good configuration was restored.
 
 ### Failed Model Configuration Projection
 
@@ -186,7 +198,7 @@ Completion or retry of the secret-writing portion of an Incomplete Provider Regi
 
 ### Key-Scoped Secret Edit
 
-An update to one managed credential key in the current canonical `.env`, preserving unrelated keys and their latest values rather than replacing the entire file with an editor's stale snapshot.
+An update to one managed credential key in the current canonical `.env`, preserving unrelated keys and their latest values rather than replacing the entire file with an editor's stale snapshot. The edit uses a fresh read and atomic write but does not guarantee isolation from uncoordinated concurrent external file writes.
 
 ### Last-Writer-Wins Registry State
 
@@ -223,6 +235,10 @@ The most recent model/provider configuration that a particular agent runtime was
 ### Managed Model Configuration Drift
 
 A difference between centrally owned model/provider/default settings and a native runtime's corresponding settings, including differences introduced through native CLI changes. Unmanaged native settings do not constitute this drift.
+
+### Persisting Known Drift Hold
+
+An admission restriction for an already observed managed configuration drift that remains in effect even if a new Pending change suspends further drift inspection.
 
 ### Model Admission Hold
 
