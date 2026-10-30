@@ -192,6 +192,10 @@ Evidence associating a particular staged configuration generation with the succe
 
 An interface, such as a configuration file or WebUI editor, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority.
 
+### pshermes Dashboard
+
+A global configuration-management view in the existing dsh WebUI, reached through a dedicated pshermes sidebar panel entry. It presents central registry and native runtime configuration state without becoming a session, changing the stock Model Picker, or owning native inference.
+
 ### Central Secret Editing
 
 An authorized edit of provider credentials in pshermes' canonical adjacent `.env`, including through the WebUI, without embedding secret values into the Canonical Model Registry or revealing stored secret values on readback.
