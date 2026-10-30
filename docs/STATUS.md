@@ -4,6 +4,27 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
+## Central model/provider configuration: Phase 1 source, not deployed
+
+The startup-only [Central Model Registry workflow](central-model-configuration.md)
+implements ADR-0137 preflight, adjacent canonical `.env` references, native
+Pi/Hermes/dsh projections and existing `modelRoutes` integration. Migration is
+explicit and requires stopped runtimes; invalid central configuration never
+falls back to old native settings. Unmanaged native configuration is preserved,
+and centrally managed dsh session selections no longer save the native default.
+
+The full package test run passes **317/327**, zero failures and ten opt-in
+browser skips. Installed Pi/dsh schema checks, check-only CLI success, real Pi
+RPC startup without inference, Cordis default-service isolation and Hermes'
+native provider normalizer pass. Failure cases verify refusal before publication
+or Host launch. See [verification evidence and limits](verification/central-model-phase1.md).
+
+This is source implementation, not an owner-profile deployment or proof of
+Configuration Activation. **Phase 2** generation/state, live admission/drift,
+restart/recovery management and **Phase 3** WebUI dashboard/editing remain
+unimplemented. Use the documented stopped-runtime workflow rather than editing
+or rotating central settings during managed work.
+
 ## Latest installed checkpoint: Pi Stop follow-up
 
 PR #14 is merged as `f7b0fc1`; `pshermes-poc` now points at frozen release

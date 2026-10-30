@@ -11,6 +11,7 @@ import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { guardOwnedCreation } from './owned-creation.js'
 import { createPiDeletion } from './pi-deletion.js'
+import { prepareModelConfiguration } from './model-configuration.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -20,9 +21,21 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
 /** Mount beside the native dsh factory; never intercept SessionController.prompt. */
 export async function apply(ctx, config = {}) {
   if (typeof config.sessionId !== 'string' || !config.sessionId) throw new Error('Hermes config.sessionId is required')
+  const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
+  const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
+  if (central) {
+    if (central.writes.some(output => output.content !== output.before)) {
+      throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
+    }
+    const unset = Object.fromEntries(Object.values(central.registry.providers).map(provider => [provider.apiKeyEnv, undefined]))
+    config = { ...config, modelRoutes: central.registry.modelRoutes,
+      pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory } }
+  }
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
-  const backend = shareBackend(startBackend, discoverBackend)
+  const unset = central && Object.fromEntries(Object.values(central.registry.providers).map(provider => [provider.apiKeyEnv, undefined]))
+  const backend = shareBackend(central
+    ? (...args) => startBackend(...args, { ...unset, ...central.environments.hermes }) : startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
   const handles = new Map()

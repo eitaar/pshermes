@@ -1,0 +1,389 @@
+import { readFile, lstat, mkdir, open, rename, rm, realpath } from 'node:fs/promises'
+import { isAbsolute, join, dirname, resolve } from 'node:path'
+import { parseEnv } from 'node:util'
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { parseDocument, isMap, isSeq } from 'yaml'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const empty = value => object(value) && Object.keys(value).length === 0
+const ownershipName = '.pshermes-model-ownership.json'
+
+function yamlDocument(source, location, native = false) {
+  try {
+    const document = parseDocument(source, { uniqueKeys: true, strict: true, stringKeys: true, prettyErrors: false,
+      customTags: native ? [{ tag: 'tag:yaml.org,2002:js', resolve: value => value }] : [],
+    })
+    if (document.errors.length || document.warnings.length) defect(location, 'invalid YAML syntax or tag')
+    document.toJS({ maxAliasCount: 0 })
+    return document
+  } catch { defect(location, 'invalid YAML syntax, duplicate key or alias') }
+}
+function json(source, location) {
+  try {
+    // Match Pi's native JSONC support: line comments and trailing commas only.
+    const text = source.replace(/^\uFEFF/, '').replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, match => match[0] === '"' ? match : '')
+      .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (match, tail) => tail ?? match)
+    return JSON.parse(text)
+  } catch { defect(location, 'invalid JSON') }
+}
+async function read(file, location, optional = false, privateFile = false) {
+  try {
+    const info = await lstat(file)
+    if (!info.isFile() || info.isSymbolicLink()) defect(location, 'expected regular file, not symlink')
+    if (privateFile && process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077))) {
+      defect(location, 'secret file must be owned by the current user with mode 0600')
+    }
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if (error.message?.startsWith('Model configuration:')) throw error
+    if (optional && error.code === 'ENOENT') return undefined
+    defect(location, 'cannot read regular configuration file')
+  }
+}
+export function environment(source, location) {
+  const result = Object.create(null)
+  for (const [index, line] of source.replace(/^\uFEFF/, '').split(/\r?\n/).entries()) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'[^']*'|"[^"]*"|[^'"`\r\n]*?)\s*(?:#.*)?$/.exec(line)
+    if (!match || Object.hasOwn(result, match[1])) defect(`${location}.line[${index + 1}]`, 'invalid or duplicate single-line dotenv entry')
+    const parsed = parseEnv(line)
+    if (!Object.hasOwn(parsed, match[1])) defect(location, 'invalid dotenv entry')
+    result[match[1]] = parsed[match[1]]
+  }
+  return result
+}
+function mergeEnvironment(source, values, oldKeys, location) {
+  environment(source, location)
+  const owned = new Set([...oldKeys, ...Object.keys(values)])
+  const lines = source.split(/\r?\n/).filter(line => !owned.has(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1]))
+  while (lines.at(-1) === '') lines.pop()
+  for (const [key, value] of Object.entries(values)) {
+    if (/[\r\n\x00]/.test(value) || (value.includes('"') && value.includes("'"))) defect(location, 'credential cannot be represented as single-line dotenv')
+    lines.push(`${key}=${value.includes("'") ? '"' + value + '"' : "'" + value + "'"}`)
+  }
+  const output = lines.join('\n') + '\n'
+  const parsed = environment(output, location)
+  if (Object.entries(values).some(([key, value]) => parsed[key] !== value)) defect(location, 'dotenv roundtrip failed')
+  return output
+}
+function get(tree, path) { return path.reduce((value, key) => value != null && Object.hasOwn(value, key) ? value[key] : undefined, tree) }
+function set(tree, path, value) {
+  if (path.some(key => ['__proto__', 'prototype', 'constructor'].includes(key))) defect('native configuration', 'unsafe managed field path')
+  let parent = tree
+  for (const key of path.slice(0, -1)) {
+    if (!Object.hasOwn(parent, key)) parent[key] = Object.create(null)
+    if (!object(parent[key])) defect('native configuration', 'managed path is not an object')
+    parent = parent[key]
+  }
+  parent[path.at(-1)] = structuredClone(value)
+}
+function remove(tree, path) {
+  const parent = get(tree, path.slice(0, -1))
+  if (!object(parent)) return
+  delete parent[path.at(-1)]
+  if (empty(parent) && path.length > 1) remove(tree, path.slice(0, -1))
+}
+function projection(tree, assignments, oldPaths, location, conflicts) {
+  const current = new Set(assignments.map(([path]) => JSON.stringify(path)))
+  for (const path of oldPaths) if (!current.has(JSON.stringify(path))) remove(tree, path)
+  for (const [path, value] of assignments) {
+    const before = get(tree, path)
+    if (before !== undefined && !isDeepStrictEqual(before, value)) conflicts.add(location)
+    set(tree, path, value)
+  }
+  return assignments.map(([path]) => path)
+}
+function modelDictionary(models, location) {
+  if (models === undefined) return {}
+  if (!Array.isArray(models)) defect(location, 'models must be an array')
+  const result = {}
+  for (const model of models) {
+    if (!object(model) || typeof model.id !== 'string' || ['__proto__', 'constructor', 'prototype'].includes(model.id)
+      || Object.hasOwn(result, model.id)) defect(location, 'invalid or duplicate native model')
+    result[model.id] = model
+  }
+  return result
+}
+function normalizeProviders(tree, location) {
+  tree.providers ??= {}
+  if (!object(tree.providers)) defect(location, 'providers must be a dictionary')
+  for (const provider of Object.values(tree.providers)) {
+    if (!object(provider)) defect(location, 'provider must be an object')
+    if (provider.models !== undefined) provider.models = modelDictionary(provider.models, location)
+  }
+}
+function arrays(tree) {
+  for (const provider of Object.values(tree.providers ?? {})) if (provider.models) provider.models = Object.values(provider.models)
+}
+function row(document, id, required = false, create = true) {
+  const matches = []
+  function visit(sequence) {
+    if (!Array.isArray(sequence?.items)) defect('runtimes.dsh', 'expected native patch list')
+    for (const item of sequence.items) {
+      if (item?.get?.('id') === id) matches.push(item)
+      const inserted = item?.get?.('insert', true)
+      if (inserted) visit(inserted)
+    }
+  }
+  visit(document.contents)
+  if (matches.length > 1) defect('runtimes.dsh', 'ambiguous duplicate managed row')
+  if (!matches.length) {
+    if (required) defect('runtimes.dsh', 'adapter row with complete configuration required')
+    if (!create) return undefined
+    document.add(document.createNode({ id }))
+    return document.contents.items.at(-1)
+  }
+  return matches[0]
+}
+// Keep native YAML nodes (comments and !!js expressions) outside changed fields.
+function syncNode(node, value, document) {
+  if (isDeepStrictEqual(node?.toJSON(), value)) return node
+  if (object(value) && isMap(node)) {
+    for (const key of Object.keys(node.toJSON())) if (!Object.hasOwn(value, key)) node.delete(key)
+    for (const [key, child] of Object.entries(value)) node.set(key, syncNode(node.get(key, true), child, document))
+    return node
+  }
+  if (Array.isArray(value) && isSeq(node)) {
+    const old = node.items
+    node.items = value.map((child, index) => syncNode(object(child) && typeof child.id === 'string'
+      ? old.find(item => isMap(item) && item.get('id') === child.id) : old[index], child, document))
+    return node
+  }
+  return document.createNode(value)
+}
+function configOf(entry) {
+  if (entry.has('disabled') && entry.get('disabled') !== false) defect('native.dsh', 'managed rows require a literal enabled state')
+  const value = entry.get('config', true)?.toJSON() ?? {}
+  if (!object(value)) defect('runtimes.dsh', 'managed row config must be an object')
+  return value
+}
+function assignments(entries, harness) {
+  const fields = []
+  const add = (path, value) => fields.push([path, value])
+  for (const entry of entries) {
+    const { provider, model, definition, capabilities, reasoning } = entry
+    const prefix = ['providers', harness === 'hermes' ? provider.slice('custom:'.length) : provider]
+    if (harness === 'pi') {
+      for (const [key, value] of Object.entries({ baseUrl: definition.baseUrl, api: definition.api, apiKey: '$' + definition.apiKeyEnv })) add([...prefix, key], value)
+    } else if (harness === 'hermes') {
+      for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: definition.baseUrl, base_url: definition.baseUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv, api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...prefix, key], value)
+    } else {
+      for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api, apiKeyEnv: definition.apiKeyEnv })) add([...prefix, key], value)
+    }
+    const modelPrefix = [...prefix, 'models', model]
+    const modelFields = harness === 'hermes'
+      ? { name: entry.name, context_length: capabilities.contextWindow }
+      : { id: model, name: entry.name, input: capabilities.input, contextWindow: capabilities.contextWindow, maxTokens: capabilities.maxTokens,
+        ...(harness === 'pi' ? { api: definition.api, baseUrl: definition.baseUrl } : {}) }
+    for (const [key, value] of Object.entries(modelFields)) add([...modelPrefix, key], value)
+    if (harness === 'pi') {
+      add([...modelPrefix, 'reasoning'], Object.values(reasoning).some(value => value !== null))
+      add([...modelPrefix, 'thinkingLevelMap'], Object.fromEntries(thinkingLevels.map(level => [level, reasoning[level] ?? null])))
+    } else if (harness === 'dsh') add([...modelPrefix, 'reasoningEfforts'], Object.values(reasoning).some(value => value !== null) ? reasoning : false)
+  }
+  return fields
+}
+function ownedPaths(value) {
+  if (!Array.isArray(value) || value.some(path => !Array.isArray(path) || !path.length
+    || path.some(key => typeof key !== 'string' || ['__proto__', 'prototype', 'constructor'].includes(key)))) defect('ownership', 'invalid managed-field manifest')
+  return value
+}
+
+/** Read and prepare every output before any write or service registration. */
+export async function prepareModelConfiguration(directory) {
+  directory = resolve(directory)
+  const registryFile = join(directory, 'models.yml')
+  const registrySource = await read(registryFile, 'registry')
+  const registry = yamlDocument(registrySource, 'registry').toJS({ maxAliasCount: 0 })
+  const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
+  const secrets = environment(secretSource, 'adjacent .env')
+  const entries = validateRegistry(registry, secrets)
+  const targets = {
+    pi: join(registry.runtimes.pi.directory, 'models.json'),
+    piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
+    piEnv: join(registry.runtimes.pi.directory, '.env'),
+    hermes: join(registry.runtimes.hermes.directory, 'config.yaml'),
+    hermesEnv: join(registry.runtimes.hermes.directory, '.env'),
+    dsh: registry.runtimes.dsh.configFile,
+    dshEnv: join(directory, 'generated', 'dsh.env'),
+  }
+  for (const harness of harnesses) {
+    const path = registry.runtimes[harness][harness === 'dsh' ? 'configFile' : 'directory']
+    if (!isAbsolute(path)) defect(`runtimes.${harness}`, 'native locations must be absolute')
+  }
+  const targetPaths = Object.values(targets).map(file => resolve(file).toLowerCase())
+  if (new Set(targetPaths).size !== targetPaths.length || targetPaths.includes(registryFile.toLowerCase())
+    || targetPaths.includes(join(directory, '.env').toLowerCase())) defect('runtimes', 'native targets must be distinct from each other and canonical inputs')
+  let previous = { targets: {}, paths: {}, envKeys: {} }
+  const saved = await read(join(directory, ownershipName), 'ownership', true)
+  if (saved !== undefined) {
+    previous = json(saved, 'ownership')
+    if (previous?.version !== 1 || !object(previous.targets) || !object(previous.paths) || !object(previous.envKeys)) defect('ownership', 'invalid manifest')
+    if (!isDeepStrictEqual(previous.targets, targets)) defect('runtimes', 'native locations changed; explicit manual migration required')
+  }
+  const conflicts = new Set()
+  const sources = {}
+  for (const [key, file] of Object.entries(targets)) sources[key] = await read(file, `native.${key}`, key !== 'dsh', key.endsWith('Env'))
+  const pi = json(sources.pi ?? '{}', 'native.pi')
+  const piSettings = json(sources.piSettings ?? '{}', 'native.piSettings')
+  const hermesDocument = yamlDocument(sources.hermes ?? '{}', 'native.hermes')
+  const hermes = hermesDocument.toJS({ maxAliasCount: 0 })
+  const dshDocument = yamlDocument(sources.dsh, 'native.dsh', true)
+  const credentialRow = row(dshDocument, 'credentials', false, false)
+  let credentialInput
+  if (credentialRow?.get('disabled') !== true) {
+    const credentialConfig = credentialRow ? configOf(credentialRow) : {}
+    const file = credentialConfig.path ?? join(credentialConfig.dshHome ?? dirname(dirname(dirname(targets.dsh))), '.credentials.yaml')
+    if (typeof file !== 'string' || !isAbsolute(file)) defect('native.dsh.credentials', 'explicit credential paths must be absolute')
+    const before = await read(file, 'native.dsh.credentials', true, true)
+    credentialInput = { file, before }
+    if (before !== undefined) {
+      const stored = yamlDocument(before, 'native.dsh.credentials').toJS({ maxAliasCount: 0 })
+      if (!object(stored) || stored.version !== 1 || (stored.refs != null && !object(stored.refs))
+        || (stored.records != null && !object(stored.records))) defect('native.dsh.credentials', 'invalid native credential store')
+      if (entries.dsh.some(entry => Object.hasOwn(stored.refs ?? {}, entry.definition.apiKeyEnv)
+        || Object.hasOwn(stored.records ?? {}, `llm-pi-ai/${entry.provider}`))) {
+        defect('native.dsh.credentials', 'stored references/records override launch credentials; explicitly migrate managed entries before startup')
+      }
+    }
+  }
+  const providerRow = row(dshDocument, 'llm-pi-ai')
+  const dsh = configOf(providerRow)
+  if (![pi, piSettings, hermes].every(object)) defect('native', 'native configuration roots must be objects')
+  const authSource = await read(join(registry.runtimes.pi.directory, 'auth.json'), 'native.pi.auth', true, true)
+  if (authSource !== undefined) {
+    const auth = json(authSource, 'native.pi.auth')
+    if (!object(auth) || entries.pi.some(entry => Object.hasOwn(auth, entry.provider))) {
+      defect('native.pi.auth', 'stored credentials override models.json; explicitly migrate/logout managed provider entries before startup')
+    }
+  }
+  normalizeProviders(pi, 'native.pi')
+  normalizeProviders(dsh, 'native.dsh')
+  if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
+  // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
+  const managedHermesProviders = new Set(entries.hermes.map(entry => entry.provider.slice('custom:'.length)))
+  if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
+  const paths = {}
+  for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {
+    const generated = assignments(entries[harness], harness)
+    for (const entry of entries[harness]) {
+      const provider = tree.providers?.[harness === 'hermes' ? entry.provider.slice('custom:'.length) : entry.provider]
+      const model = provider?.models?.[entry.model]
+      for (const source of [provider, model, provider?.modelOverrides?.[entry.model]]) {
+        const headers = source?.headers ?? source?.extra_headers
+        if (object(headers) && Object.keys(headers).some(key => ['authorization', 'x-api-key', 'api-key'].includes(key.toLowerCase()))) {
+          defect(`native.${harness}`, 'authentication headers shadow canonical credentials; migrate managed auth headers before startup')
+        }
+      }
+    }
+    if (harness !== 'hermes') for (const [path] of generated.filter(([path]) => path[2] === 'models')) {
+      const override = [...path]; override[2] = 'modelOverrides'
+      if (get(tree, override) !== undefined) { remove(tree, override); conflicts.add(`native.${harness}`) }
+    }
+    paths[harness] = projection(tree, generated, ownedPaths(previous.paths[harness] ?? []), `native.${harness}`, conflicts)
+  }
+  const defaults = Object.fromEntries(harnesses.map(harness => [harness, entries[harness].find(entry => entry.id === registry.defaults[harness])]))
+  paths.piSettings = projection(piSettings, [[['defaultProvider'], defaults.pi.provider], [['defaultModel'], defaults.pi.model],
+    [['defaultThinkingLevel'], Object.keys(defaults.pi.reasoning).find(level => defaults.pi.reasoning[level] !== null) ?? 'off']], ownedPaths(previous.paths.piSettings ?? []), 'native.piSettings', conflicts)
+  paths.hermesDefault = projection(hermes, [[['model', 'provider'], defaults.hermes.provider], [['model', 'default'], defaults.hermes.model],
+    [['model', 'base_url'], defaults.hermes.definition.baseUrl], [['model', 'api_mode'], protocols[defaults.hermes.definition.api]],
+    [['model', 'context_length'], defaults.hermes.capabilities.contextWindow], [['model', 'api_key'], ''], [['model', 'key_env'], defaults.hermes.definition.apiKeyEnv]],
+  ownedPaths(previous.paths.hermesDefault ?? []), 'native.hermes.default', conflicts)
+  const defaultRow = row(dshDocument, 'agent-default-model')
+  const defaultConfig = configOf(defaultRow)
+  defaultConfig.provider = defaults.dsh.provider
+  defaultConfig.model = defaults.dsh.model
+  delete defaultConfig.reasoningEffort
+  defaultRow.set('config', syncNode(defaultRow.get('config', true), defaultConfig, dshDocument))
+  defaultRow.setIn(['config', 'provider'], dshDocument.createNode(defaults.dsh.provider))
+  defaultRow.setIn(['config', 'model'], dshDocument.createNode(defaults.dsh.model))
+  const isolation = defaultRow.get('isolate', true)?.toJSON() ?? {}
+  if (!object(isolation)) defect('native.dsh', 'agent default isolation must be an object')
+  defaultRow.set('isolate', { ...isolation, agentDefaultModel: 'pshermesManagedDefault' })
+  const nativeDefaultBridge = row(dshDocument, 'pshermes-managed-default-bridge')
+  nativeDefaultBridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default-bridge'))
+  nativeDefaultBridge.set('isolate', { agentDefaultModel: 'pshermesManagedDefault' })
+  const bridge = row(dshDocument, 'pshermes-managed-default')
+  bridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default'))
+  configOf(bridge); configOf(nativeDefaultBridge)
+  const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
+  const adapterConfig = configOf(adapter)
+  if (typeof adapterConfig.sessionId !== 'string' || !adapterConfig.sessionId) defect('native.dsh.adapter', 'existing sessionId required')
+  adapter.set('config', syncNode(adapter.get('config', true), { ...adapterConfig, modelRegistryDir: directory, modelRoutes: registry.modelRoutes }, dshDocument))
+  adapter.setIn(['config', 'modelRegistryDir'], dshDocument.createNode(directory))
+  adapter.setIn(['config', 'modelRoutes'], dshDocument.createNode(registry.modelRoutes))
+  arrays(pi)
+  arrays(dsh)
+  providerRow.set('config', syncNode(providerRow.get('config', true), dsh, dshDocument))
+  // Managed values must be literals, even when an old !!js node has equal text.
+  for (const [path, value] of assignments(entries.dsh, 'dsh')) {
+    const nativePath = path[2] === 'models'
+      ? [...path.slice(0, 3), dsh.providers[path[1]].models.findIndex(model => model.id === path[3]), path[4]] : path
+    providerRow.setIn(['config', ...nativePath], dshDocument.createNode(value))
+  }
+  // Set only changed Hermes keys to retain comments and unrelated native nodes.
+  const changedHermesKeys = new Set([...Object.keys(hermes), ...Object.keys(hermesDocument.toJS() ?? {})])
+  for (const key of changedHermesKeys) {
+    if (hermes[key] === undefined) hermesDocument.delete(key)
+    else hermesDocument.set(key, syncNode(hermesDocument.get(key, true), hermes[key], hermesDocument))
+  }
+  const contents = { pi: JSON.stringify(pi, null, 2) + '\n', piSettings: JSON.stringify(piSettings, null, 2) + '\n',
+    hermes: hermesDocument.toString(), dsh: dshDocument.toString() }
+  // Parse the emitted native syntax, not only the canonical input.
+  json(contents.pi, 'generated.pi'); json(contents.piSettings, 'generated.piSettings')
+  yamlDocument(contents.hermes, 'generated.hermes'); yamlDocument(contents.dsh, 'generated.dsh', true)
+  const environments = {}
+  const envKeys = {}
+  for (const harness of harnesses) {
+    environments[harness] = Object.fromEntries(entries[harness].map(entry => [entry.definition.apiKeyEnv, secrets[entry.definition.apiKeyEnv]]))
+    const oldKeys = previous.envKeys[harness] ?? []
+    if (!Array.isArray(oldKeys) || oldKeys.some(key => !envKey(key))) defect('ownership', 'invalid environment ownership')
+    envKeys[harness] = Object.keys(environments[harness])
+    const nativeEnvironment = environment(sources[harness + 'Env'] ?? '', `native.${harness}.env`)
+    if (Object.entries(environments[harness]).some(([key, value]) => nativeEnvironment[key] !== undefined && nativeEnvironment[key] !== value)) conflicts.add(`native.${harness}.env`)
+    contents[harness + 'Env'] = mergeEnvironment(sources[harness + 'Env'] ?? '', environments[harness], oldKeys, `native.${harness}.env`)
+  }
+  const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
+  writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
+  return { registry, entries, environments, writes, conflicts: [...conflicts], directory,
+    inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
+      { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
+  }
+}
+
+/** Stopped-runtime publication only; no restart, rollback, generation or Active claim. */
+export async function publishModelConfiguration(plan) {
+  const staged = []
+  try {
+    for (const { file, before } of [...plan.inputs, ...plan.writes]) {
+      if (await read(file, 'publication input', true) !== before) defect('publication', 'configuration changed after preflight; run startup again')
+    }
+    for (const output of plan.writes) {
+      const parent = dirname(output.file)
+      await mkdir(parent, { recursive: true, mode: 0o700 })
+      if (await realpath(parent) !== resolve(parent)) defect('publication', 'symlinked target directory is not supported')
+      const file = join(parent, `.pshermes-${randomUUID()}.tmp`)
+      const handle = await open(file, 'wx', 0o600)
+      staged.push({ file, target: output.file })
+      try {
+        if (process.platform === 'win32') {
+          const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+          const { stdout } = await promisify(execFile)(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
+          const sid = stdout.match(/S-1-[0-9-]+/)?.[0]
+          if (!sid) defect('publication', 'cannot resolve current Windows user')
+          await promisify(execFile)(join(system32, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', `*${sid}:(F)`], { windowsHide: true })
+        }
+        await handle.writeFile(output.content, 'utf8'); await handle.sync()
+      } finally { await handle.close() }
+    }
+    for (const { file, target } of staged) await rename(file, target)
+  } catch {
+    defect('publication', 'could not publish all native files; Host not started; inspect targets and repair manually before explicit retry (no fallback)')
+  } finally {
+    await Promise.all(staged.map(({ file }) => rm(file, { force: true })))
+  }
+}

@@ -1,0 +1,406 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
+import { parse, stringify } from 'yaml'
+import { prepareModelConfiguration, publishModelConfiguration, environment } from '../src/model-configuration.js'
+import { validateRegistry } from '../src/model-registry.js'
+import { runStartup } from '../src/startup.js'
+import { validateNativeConfiguration } from '../src/native-model-validation.js'
+import { apply as managedDefault } from '../src/managed-default.js'
+import { apply } from '../src/index.js'
+import { startPi } from '../src/pi-rpc.js'
+import { randomUUID } from 'node:crypto'
+import * as defaultBridge from '../src/managed-default-bridge.js'
+import * as defaultService from '../src/managed-default.js'
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'pshermes-models-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const directory = join(root, 'central')
+  const pi = join(root, 'pi')
+  const hermes = join(root, 'hermes')
+  const dsh = join(root, 'dsh', 'profiles', 'test', 'cordis.patch.yml')
+  await Promise.all([directory, pi, hermes, join(root, 'dsh', 'profiles', 'test')].map(path => mkdir(path, { recursive: true })))
+  const registry = {
+    version: 1,
+    providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_API_KEY' } },
+    models: { 'river/basic': { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
+    defaults: { pi: 'river/basic', hermes: 'river/basic', dsh: 'river/basic' },
+    modelRoutes: { basic: { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] } },
+    runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } },
+  }
+  const save = () => writeFile(join(directory, 'models.yml'), stringify(registry))
+  await save()
+  await writeFile(join(directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nUNRELATED=central-only\n', { mode: 0o600 })
+  await writeFile(dsh, '# unrelated comment\n- id: llm-pi-ai\n  config:\n    providers:\n      local:\n        api: openai-completions\n        baseURL: http://localhost:1234/v1\n        models: [{id: local-model}]\n- id: pshermes-hermes-adapter\n  config:\n    sessionId: session-test\n    customSetting: preserve\n- id: tools\n  config: {keep: true}\n')
+  await writeFile(join(pi, 'models.json'), '{ // native JSONC\n "providers": {"local": {"baseUrl": "http://localhost:1234/v1", "api": "openai-completions", "models": [{"id": "local-model"}]}},\n}\n')
+  await writeFile(join(pi, 'settings.json'), '{"extensions":["keep"], "defaultModel":"old"}')
+  await writeFile(join(hermes, 'config.yaml'), '# keep tools\ntools: {keep: true}\nmodel: {default: old, context_length: 12345}\nproviders:\n  local: {api: "http://localhost:1234/v1", models: {local-model: {}}}\n')
+  await writeFile(join(pi, '.env'), '# keep comment\nUNMANAGED=pi-only\nRIVER_API_KEY=old-key\n', { mode: 0o600 })
+  await writeFile(join(hermes, '.env'), 'UNMANAGED=hermes-only\n', { mode: 0o600 })
+  return { root, directory, registry, pi, hermes, dsh, save,
+    options: { directory, dshEntry: fileURLToPath(new URL('../src/startup.js', import.meta.url)), profile: 'test', stopped: true },
+    deps: { env: { DSH_HOME: join(root, 'dsh'), HERMES_HOME: hermes }, validate: async () => {}, discover: async () => undefined },
+  }
+}
+const output = (plan, suffix) => plan.writes.find(write => write.file.endsWith(suffix)).content
+
+test('complete preflight prepares valid native files without publishing or leaking secrets into configuration', async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  const pi = JSON.parse(output(plan, 'models.json'))
+  assert.equal(pi.providers.river.apiKey, '$RIVER_API_KEY')
+  assert.equal(pi.providers.river.models[0].id, 'basic')
+  assert.equal(pi.providers.river.models[0].contextWindow, 64000)
+  assert.equal(pi.providers.river.models[0].reasoning, false)
+  assert.deepEqual(pi.providers.local, { baseUrl: 'http://localhost:1234/v1', api: 'openai-completions', models: [{ id: 'local-model' }] })
+  const settings = JSON.parse(output(plan, 'settings.json'))
+  assert.deepEqual(settings.extensions, ['keep'])
+  assert.equal(settings.defaultProvider, 'river')
+  const hermes = parse(output(plan, 'config.yaml'))
+  assert.equal(hermes.providers.river.key_env, 'RIVER_API_KEY')
+  assert.equal(hermes.model.provider, 'custom:river')
+  assert.equal(hermes.model.context_length, 64000)
+  assert.deepEqual(hermes.tools, { keep: true })
+  const dsh = parse(output(plan, 'cordis.patch.yml'))
+  assert.equal(dsh.find(row => row.id === 'pshermes-hermes-adapter').config.customSetting, 'preserve')
+  assert.equal(dsh.find(row => row.id === 'llm-pi-ai').config.providers.river.apiKeyEnv, 'RIVER_API_KEY')
+  assert.match(output(plan, 'cordis.patch.yml'), /unrelated comment/)
+  for (const write of plan.writes.filter(write => !write.file.endsWith('.env'))) assert.doesNotMatch(write.content, /canonical-test-secret|old-key/)
+  assert.equal(environment(output(plan, join('pi', '.env')), 'test').UNMANAGED, 'pi-only')
+  assert.equal(plan.environments.pi.RIVER_API_KEY, 'canonical-test-secret')
+  assert.equal(plan.environments.pi.UNRELATED, undefined)
+  assert.equal((await readFile(join(f.pi, '.env'), 'utf8')).includes('old-key'), true)
+})
+
+test('publication is idempotent, records only owned fields, and preserves unrelated native model metadata', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const piFile = join(f.pi, 'models.json')
+  const native = JSON.parse(await readFile(piFile, 'utf8'))
+  native.providers.river.models[0].headers = { 'X-Unmanaged': 'keep' }
+  native.providers.river.models.push({ id: 'unmanaged', name: 'Keep' })
+  await writeFile(piFile, JSON.stringify(native))
+  const plan = await prepareModelConfiguration(f.directory)
+  await publishModelConfiguration(plan)
+  const next = await prepareModelConfiguration(f.directory)
+  assert.equal(next.writes.every(write => write.before === write.content), true)
+  const projected = JSON.parse(output(next, 'models.json'))
+  assert.deepEqual(projected.providers.river.models[0].headers, { 'X-Unmanaged': 'keep' })
+  assert.equal(projected.providers.river.models[1].id, 'unmanaged')
+  const manifest = output(next, '.pshermes-model-ownership.json')
+  assert.doesNotMatch(manifest, /canonical-test-secret|old-key/)
+  if (process.platform !== 'win32') for (const write of next.writes) assert.equal((await stat(write.file)).mode & 0o777, 0o600)
+})
+
+test('withdrawal removes prior managed fields and scoped secrets, not unmanaged native models', async t => {
+  const f = await fixture(t)
+  f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra', exclude: ['hermes'] }
+  f.registry.modelRoutes.extra = { harness: 'dsh', provider: 'river' }
+  await f.save()
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  delete f.registry.models['river/extra']; delete f.registry.modelRoutes.extra
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  assert.deepEqual(JSON.parse(output(plan, 'models.json')).providers.river.models.map(model => model.id), ['basic'])
+  assert.equal(parse(output(plan, 'config.yaml')).providers.local.models['local-model'] !== undefined, true)
+})
+
+test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {
+  const f = await fixture(t)
+  f.registry.models['river/basic'].capabilities.reasoning = ['low', 'high', 'provider-max']
+  f.registry.models['river/basic'].native = { pi: { reasoning: { low: 'low', high: 'provider-max' } },
+    dsh: { reasoning: { high: 'provider-max' } }, hermes: { reasoning: { low: 'low', high: 'high' } } }
+  f.registry.modelRoutes.basic.reasoningEfforts = ['low', 'high']
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  const pi = JSON.parse(output(plan, 'models.json')).providers.river.models[0]
+  assert.equal(pi.thinkingLevelMap.high, 'provider-max')
+  assert.equal(pi.thinkingLevelMap.medium, null)
+  assert.equal(pi.thinkingLevelMap.max, null)
+  assert.equal(JSON.parse(output(plan, 'settings.json')).defaultThinkingLevel, 'low')
+  assert.deepEqual(parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers.river.models[0].reasoningEfforts, { high: 'provider-max' })
+})
+
+const badEdits = [
+  ['unknown field', registry => { registry.providers.river.apiKey = 'do-not-log' }],
+  ['unknown provider', registry => { registry.models['river/basic'].provider = 'missing' }],
+  ['missing model ID', registry => { registry.models['river/basic'].model = '' }],
+  ['unknown protocol', registry => { registry.providers.river.api = 'invented' }],
+  ['reserved environment reference', registry => { registry.providers.river.apiKeyEnv = 'NODE_OPTIONS' }],
+  ['implicit Hermes effort fallback', registry => { registry.modelRoutes.basic = { harness: 'hermes', provider: 'custom:river' } }],
+  ['URL userinfo', registry => { registry.providers.river.baseUrl = 'https://user:do-not-log@host.invalid' }],
+  ['ineligible default', registry => { registry.models['river/basic'].exclude = ['hermes'] }],
+  ['unknown default', registry => { registry.defaults.dsh = 'absent' }],
+  ['disabled default', registry => { registry.providers.river.enabled = false }],
+  ['missing route', registry => { registry.modelRoutes = {} }],
+  ['unknown route', registry => { registry.modelRoutes.basic.provider = 'missing' }],
+  ['route exclusion', registry => { registry.models['river/basic'].exclude = ['pi']; registry.defaults.pi = 'absent' }],
+  ['unsupported alias', registry => { registry.models['river/basic'].native = { pi: { model: 'not-the-wire-model' } } }],
+  ['reasoning approximation', registry => { registry.models['river/basic'].native = { pi: { reasoning: { high: 'guessed' } } } }],
+  ['unsupported Hermes translation', registry => { registry.models['river/basic'].capabilities.reasoning = ['provider-max']; registry.models['river/basic'].native = { hermes: { reasoning: { high: 'provider-max' } } } }],
+  ['collision', registry => { registry.models['river/duplicate'] = structuredClone(registry.models['river/basic']) }],
+  ['unsafe identity', registry => { registry.models['river/basic'].model = '__proto__' }],
+]
+for (const [name, change] of badEdits) test(`${name} refuses initialization before publication or launch`, async t => {
+  const f = await fixture(t)
+  const original = await readFile(f.dsh, 'utf8')
+  change(f.registry); await f.save()
+  let calls = 0
+  await assert.rejects(runStartup(f.options, { ...f.deps, publish: () => { calls++ }, launch: () => { calls++ } }), /Model configuration:/)
+  assert.equal(calls, 0)
+  assert.equal(await readFile(f.dsh, 'utf8'), original)
+})
+
+test('missing/empty adjacent keys reject despite matching shell credentials; disabled providers need no key', async t => {
+  const f = await fixture(t)
+  const before = process.env.RIVER_API_KEY
+  process.env.RIVER_API_KEY = 'shell-key-must-not-help'
+  t.after(() => { if (before === undefined) delete process.env.RIVER_API_KEY; else process.env.RIVER_API_KEY = before })
+  for (const source of ['RIVER_API_KEY=\n', '# absent\n']) {
+    await writeFile(join(f.directory, '.env'), source)
+    await assert.rejects(prepareModelConfiguration(f.directory), /missing or empty required credential/)
+  }
+  f.registry.providers.disabled = { ...f.registry.providers.river, enabled: false, apiKeyEnv: 'NOT_PRESENT' }
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=key')
+  assert.equal((await prepareModelConfiguration(f.directory)).environments.pi.NOT_PRESENT, undefined)
+})
+
+test('malformed YAML/dotenv and native files are redacted and never replaced with cached configuration', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  for (const [file, content] of [[join(f.directory, 'models.yml'), 'providers: [do-not-log-secret'],
+    [join(f.directory, 'models.yml'), 'version: 1\nversion: 2\n'],
+    [f.dsh, '- id: pshermes-hermes-adapter\n  disabled: !!js true\n  config: {sessionId: session-test}\n'],
+    [join(f.directory, '.env'), 'RIVER_API_KEY=do-not-log-secret\nRIVER_API_KEY=second'],
+    [join(f.pi, 'models.json'), '{do-not-log-secret']]) {
+    const original = await readFile(file, 'utf8')
+    await writeFile(file, content)
+    await assert.rejects(prepareModelConfiguration(f.directory), error => error.message.startsWith('Model configuration:') && !error.message.includes('do-not-log-secret'))
+    await writeFile(file, original)
+  }
+})
+
+test('distribution is independent of routing; exclusions scope credentials to eligible runtimes', async t => {
+  const f = await fixture(t)
+  f.registry.providers.second = { ...f.registry.providers.river, apiKeyEnv: 'SECOND_KEY' }
+  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other', exclude: ['pi'] }
+  f.registry.modelRoutes.other = { harness: 'hermes', provider: 'custom:second', reasoningEfforts: ['none'] }
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=key\nSECOND_KEY=second-key\n')
+  const plan = await prepareModelConfiguration(f.directory)
+  assert.equal(plan.entries.hermes.some(entry => entry.id === 'river/basic'), true)
+  assert.equal(plan.entries.dsh.some(entry => entry.id === 'river/basic'), true)
+  assert.equal(plan.environments.pi.SECOND_KEY, undefined)
+  assert.equal(plan.environments.hermes.SECOND_KEY, 'second-key')
+  assert.equal(JSON.parse(output(plan, 'models.json')).providers.second, undefined)
+})
+
+test('check-only is read-only; successful startup publishes before handing scoped environment to native Host', async t => {
+  const f = await fixture(t)
+  const calls = []
+  const deps = { ...f.deps, launch: async request => { calls.push(request); return { exitCode: 0 } } }
+  assert.equal((await runStartup({ ...f.options, check: true }, deps)).checked, true)
+  assert.equal(calls.length, 0)
+  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
+  await runStartup(f.options, deps)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].env.RIVER_API_KEY, 'canonical-test-secret')
+  assert.equal(calls[0].env.UNRELATED, undefined)
+  assert.equal(calls[0].env.PSHERMES_MODEL_CONFIG_DIR, f.directory)
+  const plan = await prepareModelConfiguration(f.directory)
+  assert.equal(plan.writes.every(write => write.content === write.before), true)
+})
+
+test('live native owner, missing stopped acknowledgement, wrong home/profile or native schema failure prevents all writes', async t => {
+  const f = await fixture(t)
+  let writes = 0
+  for (const [options, deps] of [
+    [{ ...f.options, stopped: false }, f.deps],
+    [f.options, { ...f.deps, discover: async () => ({ owned: false }) }],
+    [{ ...f.options, profile: 'wrong' }, f.deps],
+    [f.options, { ...f.deps, env: { ...f.deps.env, HERMES_HOME: join(f.root, 'other') } }],
+    [f.options, { ...f.deps, validate: async () => { throw new Error('native projection invalid') } }],
+  ]) await assert.rejects(runStartup(options, { ...deps, publish: () => { writes++ }, launch: () => { writes++ } }))
+  assert.equal(writes, 0)
+})
+
+test('publication refuses stale inputs and failed staging; never launches or leaves temporary credentials', async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=changed')
+  await assert.rejects(publishModelConfiguration(plan), /Host not started/)
+  const next = await prepareModelConfiguration(f.directory)
+  const original = await readFile(f.dsh, 'utf8')
+  const blocked = join(f.root, 'regular-file')
+  await writeFile(blocked, 'not a directory')
+  next.writes.push({ file: join(blocked, 'cannot-write'), before: undefined, content: 'secret' })
+  await assert.rejects(publishModelConfiguration(next), /Host not started/)
+  assert.equal(await readFile(f.dsh, 'utf8'), original)
+  assert.equal((await readdir(f.pi)).some(file => file.endsWith('.tmp')), false)
+})
+
+test('managed defaults keep native session selection but never persist picker changes', async () => {
+  let saves = 0
+  let service
+  const ctx = { pshermesManagedDefault: { currentSelection: () => ({ provider: 'river', model: 'basic' }), saveSelection: () => { saves++ } },
+    provide: (key, value) => { assert.equal(key, 'agentDefaultModel'); service = value } }
+  managedDefault(ctx)
+  assert.deepEqual(service.currentSelection(), { provider: 'river', model: 'basic' })
+  await service.saveSelection({ provider: 'different', model: 'different' })
+  assert.equal(saves, 0)
+})
+
+test('adapter rejects central defects before registering any managed service or opening storage', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=')
+  await assert.rejects(apply({}, { sessionId: 'test', modelRegistryDir: f.directory }), /missing or empty/)
+})
+
+test('CLI configuration failure has a nonzero exit and cannot run the Host entry', async t => {
+  const f = await fixture(t)
+  const marker = join(f.root, 'host-started')
+  const host = join(f.root, 'host.cjs')
+  await writeFile(host, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected')`)
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=')
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../src/startup.js', import.meta.url)),
+    '--config-dir', f.directory, '--dsh-entry', host, '--profile', 'test', '--stopped'], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /missing or empty required credential/)
+  await assert.rejects(readFile(marker), { code: 'ENOENT' })
+})
+
+test('native Pi and dsh schemas accept generated configuration without inference', { skip: !process.env.PSHERMES_DSH_ENTRY }, async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  await validateNativeConfiguration(plan, process.env.PSHERMES_DSH_ENTRY)
+  const check = spawnSync(process.execPath, [fileURLToPath(new URL('../src/startup.js', import.meta.url)),
+    '--config-dir', f.directory, '--dsh-entry', process.env.PSHERMES_DSH_ENTRY, '--profile', 'test', '--check'], {
+    env: { ...process.env, ...f.deps.env }, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(check.status, 0, check.stderr)
+  assert.match(check.stdout, /preflight passed for pi\/hermes\/dsh/)
+  assert.match(check.stdout, /Not Active/)
+  assert.doesNotMatch(check.stdout + check.stderr, /canonical-test-secret/)
+  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
+})
+
+test('native override precedence cannot hide canonical provider settings or credentials', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.hermes, 'config.yaml'), stringify({ providers: { river: {
+    base_url: 'https://stale.invalid', api_mode: 'wrong', name: 'wrong', api_key: 'old-key', key_cmd: 'old-command',
+  } } }))
+  const plan = await prepareModelConfiguration(f.directory)
+  const provider = parse(output(plan, 'config.yaml')).providers.river
+  assert.equal(provider.base_url, f.registry.providers.river.baseUrl)
+  assert.equal(provider.api_mode, 'chat_completions')
+  assert.equal(provider.name, 'river')
+  assert.equal(provider.api_key, '')
+  assert.equal(provider.key_cmd, '')
+  await writeFile(join(f.pi, 'auth.json'), '{"river":{"type":"api_key","key":"do-not-log-secret"}}', { mode: 0o600 })
+  await assert.rejects(prepareModelConfiguration(f.directory), error => /stored credentials override/.test(error.message) && !error.message.includes('do-not-log-secret'))
+})
+
+test('native dsh stored refs and scoped auth records cannot override the canonical adjacent key', async t => {
+  const f = await fixture(t)
+  const credentialFile = join(f.root, 'dsh', '.credentials.yaml')
+  for (const stored of [{ version: 1, refs: { RIVER_API_KEY: 'do-not-log-secret' } },
+    { version: 1, records: { 'llm-pi-ai/river': { kind: 'api-key', key: 'do-not-log-secret' } } }]) {
+    await writeFile(credentialFile, stringify(stored), { mode: 0o600 })
+    await assert.rejects(prepareModelConfiguration(f.directory), error => /stored references\/records/.test(error.message) && !error.message.includes('do-not-log-secret'))
+  }
+  await writeFile(credentialFile, stringify({ version: 1, refs: { UNMANAGED: 'preserve' } }))
+  await prepareModelConfiguration(f.directory)
+  assert.match(await readFile(credentialFile, 'utf8'), /UNMANAGED: preserve/)
+})
+
+test('managed metadata wins native modelOverrides without dropping unrelated fields', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.pi, 'models.json'), JSON.stringify({ providers: { river: {
+    modelOverrides: { basic: { contextWindow: 1, reasoning: true, headers: { 'X-Unmanaged': 'keep' } } },
+  } } }))
+  const plan = await prepareModelConfiguration(f.directory)
+  const provider = JSON.parse(output(plan, 'models.json')).providers.river
+  assert.equal(provider.models[0].contextWindow, 64000)
+  assert.deepEqual(provider.modelOverrides.basic, { headers: { 'X-Unmanaged': 'keep' } })
+  await writeFile(join(f.pi, 'models.json'), JSON.stringify({ providers: { river: { headers: { Authorization: 'do-not-log-secret' } } } }))
+  await assert.rejects(prepareModelConfiguration(f.directory), /authentication headers shadow canonical/)
+})
+
+test('native YAML expressions and comments survive updates in managed rows', async t => {
+  const f = await fixture(t)
+  await writeFile(f.dsh, '- id: llm-pi-ai\n  config:\n    providers:\n      river:\n        api: !!js openai-completions\n        timeoutMs: !!js "ctx.get(\'timeout\')"\n        models:\n          - id: basic\n            headers: {X-Extra: !!js "ctx.get(\'header\')"}\n- id: pshermes-hermes-adapter\n  config:\n    sessionId: session-test\n    cwd: !!js "ctx.get(\'cwd\')"\n- id: agent-default-model\n  config:\n    provider: !!js river\n    model: !!js basic\n')
+  const plan = await prepareModelConfiguration(f.directory)
+  const native = output(plan, 'cordis.patch.yml')
+  assert.equal((native.match(/!!js/g) ?? []).length, 3)
+  assert.match(native, /ctx.get\('timeout'\)/)
+  await publishModelConfiguration(plan)
+  assert.equal((await prepareModelConfiguration(f.directory)).writes.every(write => write.content === write.before), true)
+})
+
+test('real Pi loads the projected model/default and scoped credential environment without inference', {
+  skip: !process.env.PSHERMES_PI_CLI, timeout: 60000,
+}, async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  await publishModelConfiguration(plan)
+  const pi = await startPi({ cwd: f.root, sessionId: randomUUID(), modelRoute: { provider: 'river', model: 'basic' },
+    agentDir: f.pi, environment: plan.environments.pi, cliPath: process.env.PSHERMES_PI_CLI })
+  try {
+    const state = await pi.request('get_state')
+    assert.equal(state.model.id, 'basic')
+    assert.equal(state.model.provider, 'river')
+    assert.equal(state.thinkingLevel, 'off')
+    assert.equal(state.isStreaming, false)
+  } finally { await pi.closeAndWait() }
+})
+
+test('installed Cordis resolves the isolated native default through the root read-only service', {
+  skip: !process.env.PSHERMES_DSH_ENTRY,
+}, async () => {
+  const require = createRequire(process.env.PSHERMES_DSH_ENTRY)
+  const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')))
+  const ctx = new Context()
+  const realm = ctx.isolate('agentDefaultModel')
+  let saves = 0
+  const original = realm.plugin({ name: 'fixture-native-default', apply(scoped) {
+    scoped.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'river', model: 'basic' }), async saveSelection() { saves++ } })
+  } })
+  await original.await()
+  const bridge = realm.plugin(defaultBridge)
+  await bridge.await()
+  const service = ctx.plugin(defaultService)
+  await service.await()
+  try {
+    assert.deepEqual(ctx.agentDefaultModel.currentSelection(), { provider: 'river', model: 'basic' })
+    await ctx.agentDefaultModel.saveSelection({ provider: 'other', model: 'other' })
+    assert.equal(saves, 0)
+    assert.equal(realm.agentDefaultModel === ctx.agentDefaultModel, false)
+  } finally { await service.dispose(); await bridge.dispose(); await original.dispose() }
+})
+
+test('Hermes native provider normalizer accepts generated custom namespace and API-key reference without inference', {
+  skip: !process.env.PSHERMES_HERMES_PYTHON || !process.env.PSHERMES_HERMES_SOURCE,
+}, async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const script = `import sys, json\nfrom hermes_cli.config_providers import providers_dict_to_custom_providers\nconfig = json.load(sys.stdin)\nproviders = providers_dict_to_custom_providers(config['providers'])\np = next(p for p in providers if p['provider_key'] == 'river')\nassert p['base_url'] == 'https://provider.invalid/v1'\nassert p['api_mode'] == 'chat_completions'\nassert p['key_env'] == 'RIVER_API_KEY'\nassert 'api_key' not in p and 'key_cmd' not in p\nassert p['models']['basic']['context_length'] == 64000\nassert config['model']['provider'] == 'custom:river'\n`
+  const result = spawnSync(process.env.PSHERMES_HERMES_PYTHON, ['-c', script], {
+    input: JSON.stringify(parse(await readFile(join(f.hermes, 'config.yaml'), 'utf8'))),
+    env: { ...process.env, HERMES_HOME: f.hermes, PYTHONPATH: process.env.PSHERMES_HERMES_SOURCE }, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('pure validation does not mutate a caller registry', async t => {
+  const f = await fixture(t)
+  const original = structuredClone(f.registry)
+  validateRegistry(f.registry, { RIVER_API_KEY: 'key' })
+  assert.deepEqual(f.registry, original)
+})
