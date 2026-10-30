@@ -134,7 +134,15 @@ A desired model/provider configuration that could not be applied to its target r
 
 ### Configuration Syntax Validation
 
-A check that a generated native configuration is well formed according to its known syntax or schema. It does not by itself demonstrate that a running agent runtime has loaded the configuration or can execute its models.
+A check that a generated native configuration is well formed according to its known syntax or schema. It is required for, but does not by itself establish, Configuration Activation.
+
+### Configuration Activation
+
+The state reached when a runtime-specific model/provider configuration has passed syntax validation and the agent runtime has subsequently completed an explicit successful startup or restart using the staged configuration path. Runtime model-directory readback and a paid or real inference test are not prerequisites; activation does not certify provider reachability, credentials, or every configured model's usability.
+
+### Registry Editing Surface
+
+An interface, such as a configuration file or WebUI editor, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority. Concurrent edit and revision-conflict behavior remains a distinct concern.
 
 ### Per-Runtime Model Configuration State
 
@@ -142,7 +150,7 @@ The distinction between the last successfully applied and pending centrally mana
 
 ### Active Model Catalog
 
-The models actually available through a currently running agent runtime's successfully applied configuration, distinct from proposed or pending central registrations. An unverified runtime does not have a confirmed active catalog. Presence in this catalog alone does not guarantee that pshermes admits new sessions for a retiring or drift-affected model.
+The centrally managed model entries in a runtime's configuration that has reached Configuration Activation, distinct from Pending or Failed registrations. Membership is established by successful configuration syntax validation and subsequent runtime startup or restart, not by querying the runtime's live model directory or by running an inference. Membership does not guarantee provider reachability or permit admission for a retiring or drift-affected model.
 
 ### Historical Model Session
 
@@ -162,7 +170,11 @@ A refusal to start new pshermes sessions with an affected model while its manage
 
 ### Drift-Affected Session Hold
 
-A refusal to submit additional turns in an existing native-owned session after pshermes detects drift in the managed configuration required by that session. Its native canonical history is retained; an already-running turn is not automatically classified as cancelled.
+A refusal to submit additional turns in an existing native-owned session after pshermes detects drift in the managed configuration required by that session. Its native canonical history is retained; a turn already running when drift is discovered may complete rather than being automatically cancelled.
+
+### Pre-Dispatch Drift Check
+
+A comparison of a runtime's managed model/provider/default configuration against the Canonical Model Registry when pshermes creates a new session or accepts a new turn for dispatch. It is a boundary check rather than continuous file-system monitoring and cannot detect every out-of-band change before it occurs.
 
 ### Safe Runtime Restart Boundary
 
