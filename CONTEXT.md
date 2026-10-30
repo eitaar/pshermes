@@ -158,11 +158,11 @@ The suspension of pre-dispatch managed-native-configuration drift checks for a p
 
 ### Pending Configuration Admission Hold
 
-A prohibition on new managed sessions and further turns on a runtime for which model configuration is Pending and pre-dispatch drift verification has been suspended. Historical sessions remain owned by that runtime; a turn already in flight is not automatically cancelled.
+A prohibition on new managed sessions and further turns on an affected runtime while a model configuration update or ordinary provider credential rotation remains Pending. Model-configuration Pending may suspend per-runtime pre-dispatch drift verification; credential-only rotation does not by itself require such suspension. Histories remain owned by their runtime, and a turn already in flight is not automatically cancelled.
 
 ### Failed Application Admission Hold
 
-A prohibition on new managed sessions and further turns through a runtime whose pending model configuration application has failed, even if its previous Active configuration remains available. The hold is not cleared merely because the last-known-good configuration was restored.
+A prohibition on new managed sessions and further turns through a runtime whose pending model configuration application has failed, even if its previous Active configuration remains available. The hold is not cleared by restoring last-known-good settings or abandoning the failed desired edit; the intended corrected configuration must be successfully applied.
 
 ### Failed Model Configuration Projection
 
@@ -190,7 +190,7 @@ An authorized edit of provider credentials in pshermes' canonical adjacent `.env
 
 ### Pending Credential Rotation
 
-A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. In ordinary rotation, the previously provisioned credential may remain in use until that restart; it is distinct from emergency credential revocation.
+A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. Its old native credential may remain loaded, but pshermes blocks new managed sessions and further turns through the affected runtime until the rotation is applied. It is distinct from emergency credential revocation.
 
 ### Secret-Only Registration Repair
 
