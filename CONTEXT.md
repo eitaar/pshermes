@@ -92,6 +92,10 @@ The correspondence between a Canonical Model ID and the model/provider identifie
 
 A conflict in which two distinct Canonical Model IDs would resolve to the same model identity within one native runtime, making the intended upstream provider/model offering ambiguous. A colliding projection is not eligible for application to that runtime.
 
+### Runtime-Specific Model Alias
+
+An explicitly configured, runtime-specific model identifier associated with a Canonical Model ID, used to distinguish entries in native runtime configuration without changing the canonical identity or the provider's actual API model identifier.
+
 ### Provider Model Identifier
 
 The model name or identifier accepted by a specific provider's API, which may change without necessarily changing the Canonical Model ID of that provider's underlying offering.
@@ -132,6 +136,10 @@ The model chosen for a particular session without changing the centrally managed
 
 A change accepted by the central configuration authority that an existing running agent runtime has not yet adopted. A pending change is not evidence that the runtime can already use the changed model or provider.
 
+### Pending Model Configuration Generation
+
+The latest valid desired configuration selected for a runtime's next explicit safe startup/restart. Multiple central edits made before that boundary do not require applying each intermediate generation in turn.
+
 ### Failed Model Configuration Projection
 
 A desired model/provider configuration that could not be applied to its target runtime. The central desired state remains pending while the runtime retains its previous verified configuration or is unavailable; failure is not evidence of activation.
@@ -146,15 +154,23 @@ The state reached when a runtime-specific model/provider configuration has passe
 
 ### Activation Generation Evidence
 
-Evidence associating a particular staged configuration generation with the successful startup of its target runtime, without requiring an inference request or a readback of the native model catalog.
+Evidence associating a particular staged configuration generation with the successful startup of its target runtime, without requiring an inference request or a readback of the native model catalog. An externally initiated runtime restart may supply this evidence if it can be reliably verified.
 
 ### Registry Editing Surface
 
 An interface, such as a configuration file or WebUI editor, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority.
 
+### Central Secret Editing
+
+An authorized edit of provider credentials in pshermes' canonical adjacent `.env`, including through the WebUI, without embedding secret values into the Canonical Model Registry or revealing stored secret values on readback.
+
 ### Last-Writer-Wins Registry State
 
-The canonical registry state produced by the most recently completed valid write through any Registry Editing Surface. An earlier editor's changes may be overwritten without a revision-conflict rejection.
+The canonical registry state produced by the most recently completed valid write through any Registry Editing Surface. An earlier editor's changes may be overwritten without a revision-conflict rejection; pshermes does not preserve a registry edit history for restoring overwritten versions.
+
+### Invalid Canonical Registry
+
+An unreadable or invalid canonical registry file whose current contents cannot form authoritative model/provider configuration. While invalid, pshermes does not admit new managed sessions; a previously loaded valid configuration is not silently substituted as a new registry authority.
 
 ### Per-Runtime Model Configuration State
 
