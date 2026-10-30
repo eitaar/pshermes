@@ -82,7 +82,7 @@ Whether a registered model may be projected into a particular managed agent runt
 
 ### Canonical Model ID
 
-A stable pshermes identity for a registered model, distinct from provider-assigned or runtime-specific identifiers and from the runtime selected to execute it.
+A stable pshermes identity for one model offered through a particular provider, distinct from its runtime-specific identifiers and from the runtime chosen to execute it. Offerings of the same upstream model through different providers have distinct Canonical Model IDs.
 
 ### Native Model Mapping
 
@@ -95,6 +95,14 @@ The provider entries, model entries, and runtime-specific default-model settings
 ### Model Configuration Projection
 
 The runtime-specific native model and provider configuration derived from the Canonical Model Registry, distribution eligibility, and managed defaults. A projection is staged until the runtime starts or is explicitly restarted; it does not itself change a running session.
+
+### Native Reasoning Translation
+
+The explicit correspondence between a provider's reasoning-control values and the values and capabilities used by an individual agent runtime. It is not an inferred universal scale of reasoning effort.
+
+### Managed Model Withdrawal
+
+Removal of a model or provider entry from a runtime's centrally managed configuration at its next user-initiated startup or safe restart, without deleting independently managed native entries.
 
 ### Per-Runtime Default Model
 
@@ -111,6 +119,18 @@ A change accepted by the central configuration authority that an existing runnin
 ### Per-Runtime Model Configuration State
 
 The distinction between the last successfully applied and pending centrally managed model configuration for one agent runtime, independently of the configuration states of other agent runtimes.
+
+### Active Model Catalog
+
+The models actually available through a currently running agent runtime's successfully applied configuration, distinct from proposed or pending central registrations. An unverified runtime does not have a confirmed active catalog.
+
+### Last-Known-Good Model Configuration
+
+The most recent model/provider configuration that a particular agent runtime was verified to load successfully, retained as a recovery source without implying the runtime is currently operational.
+
+### Managed Model Configuration Drift
+
+A difference between centrally owned model/provider/default settings and a native runtime's corresponding settings, including differences introduced through native CLI changes. Unmanaged native settings do not constitute this drift.
 
 ### Shared MCP Registration
 
