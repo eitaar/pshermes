@@ -56,13 +56,17 @@ async function load(harness = {}, fetch) {
     slots: { inject: (_name, factory) => factory(), register: (options, component) => { registrations.set(options.name, { ...options, component }) } },
     sessions: { async refresh() { refreshes++; await harness.refresh?.() },
       list: { getSnapshot: () => ({ byId: harness.sessions ?? {} }) },
-      scope: () => ({ effect: setup => effects.push(setup()) }),
+      scope: sessionId => ({ effect: setup => effects.push(setup()), get: name => {
+        assert.equal(name, 'conversation')
+        return { cancel: () => harness.cancel(sessionId) }
+      } }),
     },
     uiWorkspace,
   })
   const hooks = {
     useWorkspaces: selector => selector({ items: harness.workspaces ?? [] }),
     useSessions: selector => selector({ byId: harness.sessions ?? {} }),
+    useInput: selector => selector(harness.input ?? { phase: 'plain' }),
   }
   const name = registrations.get('sidebar.brand.name')
   return { registrations, opened, started, notices, nativeOptions, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
@@ -70,7 +74,10 @@ async function load(harness = {}, fetch) {
     start: name.inject().onStart,
     renderName: () => name.component({ ...hooks, ...name.inject() }),
     renderMark: () => registrations.get('sidebar.brand.mark').component({ size: 16 }),
-    renderSettings: (sessionId = 'a') => registrations.get('conversation.input.left').component({ ...hooks, sessionId }),
+    renderSettings: (sessionId = 'a') => {
+      const settings = registrations.get('conversation.input.left')
+      return settings.component({ ...hooks, ...settings.inject?.(), sessionId })
+    },
     renderPreset: (sessionId = 'a') => registrations.get('conversation.session.header.actions').component({ ...hooks, sessionId }),
   }
 }
@@ -128,6 +135,35 @@ test('read-only Hermes settings and friendly preset label never alter native dsh
   assert.equal(native.renderPreset(), null)
   const unknown = await load({ sessions, settings: { status: 'ready', model: 'native-model', yolo: null, approvalMode: 'manual', observedAt: 0 } })
   assert.match(unknown.renderSettings().props.children[2].props.children, /承認: 未確認/)
+})
+
+test('a running owned command offers Stop through its exact native conversation scope', async () => {
+  for (const harness of ['pi', 'hermes']) {
+    const calls = []
+    const h = await load({ sessions: { a: { running: true, projectionValues: { agentPreset: `pshermes-${harness}-owned` } } },
+      input: { phase: 'submitting', claim: { name: 'waiting', token: '/waiting' }, draft: '/waiting ' },
+      cancel: async id => { calls.push(id) } })
+    const button = h.renderSettings().props.children.find(child => child?.props?.['data-pshermes-command-stop'])
+    assert.ok(button, 'a locked nonempty command draft must still offer Stop')
+    assert.equal(button.props.type, 'button')
+    assert.equal(button.props['aria-label'], 'Stop command')
+    await button.props.onClick()
+    assert.deepEqual(calls, ['a'], 'use native cancellation for this conversation, never discard or resend')
+  }
+})
+
+test('command Stop leaves idle, ordinary model-turn and native dsh controls alone', async () => {
+  for (const [preset, running, input] of [
+    ['pshermes-pi-owned', false, { phase: 'submitting', claim: {} }],
+    ['pshermes-pi-owned', true, { phase: 'plain' }],
+    ['pshermes-pi-owned', true, { phase: 'claimed', claim: {} }],
+    ['pshermes-pi-owned', true, { phase: 'submitting' }],
+    ['standard', true, { phase: 'submitting', claim: {} }],
+  ]) {
+    const h = await load({ sessions: { a: { running, projectionValues: { agentPreset: preset } } }, input })
+    const pane = h.renderSettings()
+    assert.equal(pane?.props.children.some(child => child?.props?.['data-pshermes-command-stop']) ?? false, false)
+  }
 })
 
 test('a recovered partial answer is labelled unknown, escaped and scoped to its Hermes view', async () => {

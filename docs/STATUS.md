@@ -4,7 +4,23 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
-## Delivery boundary
+## Latest installed checkpoint: Pi Stop follow-up
+
+PR #13 is merged as `ce79deb`; `pshermes-poc` now points at the frozen release
+`main-ce79deb`, including PR #12's native-limit changes and PR #13's cancellation
+fix. Earlier rollout and delivery sections below are historical checkpoints.
+
+The initial real-browser check found a locked, nonempty command draft with
+disabled Send rather than Stop. A local client correction now offers command
+Stop through the existing session-scoped cancellation service. The isolated
+real-browser regression passes **1/1**, including direct click without reload,
+unknown-outcome presentation, explicit discard and a follow-up command without
+inference. The related suite passes **291/301** with zero failures and ten
+opt-in browser skips; the new browser test passes separately. The live Host is
+restored on the installed release, but **the newer client correction is not
+yet deployed**. [Evidence and limits](verification/2026-10-30-pi-command-stop-browser.md)
+
+## Historical delivery boundary
 
 - Last recorded `HEAD` and pushed invocation fix: `deef2c4`.
 - Local uncommitted product changes: native `skill-invocation` context recording
