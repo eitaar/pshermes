@@ -204,6 +204,10 @@ A global configuration-management view in the existing dsh WebUI, reached throug
 
 An authorized edit of provider credentials in pshermes' canonical adjacent `.env`, including through the WebUI, without embedding secret values into the Canonical Model Registry or revealing stored secret values on readback.
 
+### Routine Managed OAuth Renewal
+
+Replacement of an expiring access token under the same pshermes-managed OAuth authorization, without replacing the authorized account or the session's native owner. It is distinct from an explicit login/account replacement, logout, or ordinary provider API-key rotation.
+
 ### Pending Credential Rotation
 
 A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. Its old native credential may remain loaded, but pshermes blocks new managed sessions and further turns through the affected runtime until the rotation is applied. It is distinct from emergency credential revocation.
