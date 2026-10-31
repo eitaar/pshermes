@@ -26,9 +26,11 @@ returning an offline HTTP 400. JWTs contain fixture account names only. No login
 live refresh, provider inference, installed-package patch or owner-file mutation.
 
 - Initial run before the fixture existed: five missing-fixture failures.
-- Final enabled gate: **5 total, 2 pass, 3 fail, 0 skip; exit 1**.
-- Installed-native baseline suite, with this opt-in disabled: **345 total,
-  330 pass, 0 fail, 15 skip**. The skips include all five blocked contract cases
+- Initial frozen enabled gate: **5 total, 2 pass, 3 fail, 0 skip; exit 1**.
+- After the owner's continuation request, deeper record/client-builder probes:
+  **7 total, 3 pass, 4 fail, 0 skip; exit 1**.
+- Installed-native baseline suite, with this opt-in disabled: **347 total,
+  330 pass, 0 fail, 17 skip**. The skips include all seven contract cases
   and ten existing browser cases. This green baseline does **not** pass Gate 1.
 - Permission-before-write/atomic vault publication are untested: no vault exists.
 - No native grant was copied or stored. Request capture proves routing/auth
@@ -41,7 +43,8 @@ live refresh, provider inference, installed-package patch or owner-file mutation
 | Native Pi request auth and subscription | Two access-token/account epochs reach captured Codex SSE transport; subscription metadata retained and stale adopted generation refuses request resolution | PASS for this candidate only |
 | Native dsh direct Codex request | Built-in provider without explicit API override reaches capture with each epoch and rejects revoked request auth | PASS for request candidate only |
 | Metadata-only catalog | dsh `listModels` calls the same request credential resolver once | FAIL for reference-based candidate |
-| Hermes callable/account headers | Native leaf modules parse fixture JWT account headers and renew cached helper output after TTL | PARTIAL, full client builder not exercised |
+| dsh native grant record | Catalog avoids resolution, but an expired record starts native SDK OAuth refresh outside the central authority | FAIL for stored-grant candidate |
+| Hermes callable/account headers | Real native builder and OpenAI SDK send current bearer, but account header is absent for both epochs; string control succeeds | FAIL for callable-only candidate |
 | Cached credential generation admission | Hermes returns the old helper bearer after helper/account replacement, without invoking the helper again | FAIL for helper-only candidate |
 | General managed-Host absence | Existing startup only checks explicit `--stopped` and Hermes discovery; no verified managed-dsh owner/absence contract | UNRESOLVED |
 | Public OAuth client-registration use | Official authentication docs do not establish third-party reuse approval for the selected legacy Codex registration | UNRESOLVED, not a claim of prohibition |
@@ -87,6 +90,17 @@ stale token merely for catalog calls cannot be chosen reliably at this interface
 No live refresh was performed: the failure is entry into request resolution,
 which makes a future refresh-capable bridge unsafe for metadata-only reads.
 
+The continuation also tests the native grant-record alternative without an
+`apiKeyEnv`. Its catalog performs zero request credential resolutions. However,
+`readRecord` returns a synthetic expired grant, and streaming reaches
+`modifyRecord` followed by native pi-ai's token-endpoint call: **one native refresh
+attempt, zero central refresh calls, zero inference requests**. The fake transport
+returns HTTP 400 before any real dispatch. Thus this straightforward record path
+restores native refresh ownership, not central ownership. Returning fresh tokens
+from `readRecord` would instead turn a documented stored-record read into a
+refresh-capable operation; no supported request-purpose distinction was found.
+This does not prove all record-based designs impossible, only rejects this one.
+
 A minimal upstream candidate is to separate side-effect-free availability/check
 from request credential resolution in `PiAiAdapter.listModels` and the plugin's
 credential integration. Its exact return/error semantics need a design and native
@@ -101,14 +115,40 @@ leaf modules. Only the external helper boundary `_mint` is replaced with fake
 access-token/TTL output, and the clock is controlled. Thus the probe checks native
 cache/account extraction, **not** command shell quoting, served-profile environment,
 private helper execution or complete `codex_responses` client construction.
+These original leaf checks remain separately passing and are no longer used as
+a placeholder for the newly executed client-builder gate.
 
 `CommandTokenSource.cache_identity` does not mint. First access mints one bearer;
 changing helper output/account immediately still returns the old bearer. After
 simulated expiry it invokes the helper again. Account headers parse correctly.
-No app-server or other child process is launched. The complete native builder,
-callable re-resolution plus account-header renewal, and provider-scoped turn
-admission remain unverified. The enabled test deliberately fails rather than
-promoting leaf checks to full transport evidence.
+No app-server or other child process is launched.
+
+The continuation locates the installed Hermes dependency environment's
+`venv/Scripts/python.exe`; unlike the bare bundled interpreter, it provides
+`openai` and `httpx`. A separate `codex-hermes-client.py` probe imports the actual
+`agent.agent_runtime_helpers.create_openai_client` and invokes the real OpenAI
+SDK's `responses.create` using `httpx.MockTransport`. It exercises construction
+and both request epochs, not a full `AIAgent` turn or named-provider resolution.
+The string credential control includes `ChatGPT-Account-ID`. A callable
+`CommandTokenSource` updates Authorization on expiry, but **neither captured
+request includes the matching account header**. Both requests target exactly
+`https://chatgpt.com/backend-api/codex/responses`, with correct current Bearer.
+The cause is native `codex_account_headers` accepting only strings during client
+construction; preserving a callable into the SDK does not derive account headers.
+A constant generated account header would also become stale across account
+replacement; request-time identity/admission needs a verified native hook.
+
+Only version discovery (which otherwise shells out to git), lazy logger lookup,
+and the external helper are replaced. Transport/auth client code is real.
+`HERMES_DISABLE_LAZY_INSTALLS=1` prevents source-update preparation in the disposable
+home, and Python `-I -B` explicitly disables bytecode writes (isolation ignores
+`PYTHONDONTWRITEBYTECODE`). Audit hooks refuse network, child processes, owner
+secret reads and writes outside the disposable home. Initial probe runs correctly
+refused git/runtime-preparation subprocess attempts; those runs were not transport
+successes. No installed package was modified.
+
+Provider-scoped turn admission remains unverified. The client-builder gate now
+fails on the concrete missing-header assertion, not a hardcoded unproven flag.
 
 Helper timeout is 15 seconds, native known-TTL leeway is 60 seconds, and missing
 TTL is cached for 900 seconds. A 12-second central helper deadline alone cannot
@@ -140,6 +180,13 @@ Hermes source: `d923a5eb487a17c0a68801bba9ef0f56c81040a8`.
 | Pi `dist/auth/resolve.js` | `3fcec09018831324d9c7fb02f4aea707e8a9e4fec5a2bdf1b3d84d716fd3091e` |
 | dsh llm-pi-ai `lib/index.js` | `99b5c20830a52f69641df8a18a39206079b0c725201958cce2c4a934f1d4f7cd` |
 | Hermes `agent/command_token_source.py` | `09c9585755c6a5f082035240d886923130e0b07fb4a4a3619c9590e640f35da6` |
+
+The continuation confirms both an additional dsh record limitation and a native
+Hermes callable-header gap. To proceed beyond contract research, the smallest
+candidate is an explicitly approved native seam change: dsh metadata-only check
+versus request auth, plus Hermes request-time account headers and generation
+admission. Any upstream change or managed plugin hook requires its own verified
+contract, not installed-package monkey patches.
 
 Stop here. Do not write a credential store/auth CLI or production projections to
 work around a red gate. Resolve native metadata/admission/client-builder contracts,

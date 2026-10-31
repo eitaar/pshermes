@@ -10,7 +10,7 @@ const modelId = 'gpt-6.1-sol'
 const jwt = account => `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: account } })).toString('base64url')}.fixture`
 
 /** Test-only installed-native probes. No token values leave the disposable child. */
-export async function probeCodexContract({ harness }) {
+export async function probeCodexContract({ harness, mode = 'reference' }) {
   assert(['pi', 'dsh', 'hermes'].includes(harness))
   const root = mkdtempSync(join(tmpdir(), 'pshermes-codex-contract-'))
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT',
@@ -18,17 +18,19 @@ export async function probeCodexContract({ harness }) {
     .filter(key => process.env[key]).map(key => [key, process.env[key]]))
   Object.assign(env, { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
     DSH_HOME: root, HERMES_HOME: root, PI_CODING_AGENT_DIR: root, PI_OFFLINE: '1',
-    TEMP: root, TMP: root, PYTHONDONTWRITEBYTECODE: '1', CODEX_CONTRACT_ROOT: root })
+    TEMP: root, TMP: root, PYTHONDONTWRITEBYTECODE: '1', HERMES_DISABLE_LAZY_INSTALLS: '1', CODEX_CONTRACT_ROOT: root })
   try {
     const command = harness === 'hermes' ? env.PSHERMES_HERMES_PYTHON : process.execPath
     assert(command, 'installed Hermes Python must be explicitly configured')
-    const args = harness === 'hermes' ? ['-I', '-c', hermesProbe, env.PSHERMES_HERMES_SOURCE]
-      : [fileURLToPath(import.meta.url), '--codex-child', harness]
+    const args = harness === 'hermes' ? mode === 'client'
+      ? ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE]
+      : ['-I', '-B', '-c', hermesProbe, env.PSHERMES_HERMES_SOURCE]
+      : [fileURLToPath(import.meta.url), '--codex-child', harness, mode]
     return JSON.parse(execFileSync(command, args, { env, cwd: root, encoding: 'utf8', timeout: 30000, windowsHide: true }))
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
-async function nodeProbe(harness) {
+async function nodeProbe(harness, mode) {
   const fs = (await import('node:fs')).default
   const fsp = (await import('node:fs/promises')).default
   const { syncBuiltinESMExports } = await import('node:module')
@@ -69,7 +71,12 @@ async function nodeProbe(harness) {
   let authResolutions = 0
   const tokens = [jwt('fixture-account-a'), jwt('fixture-account-b')]
   const requests = []
+  let refreshCalls = 0
   globalThis.fetch = async (url, options) => {
+    if (mode === 'record' && String(url) === 'https://auth.openai.com/oauth/token') {
+      refreshCalls++
+      return new Response('{"error":"offline refresh refused"}', { status: 400 })
+    }
     assert.equal(String(url), 'https://chatgpt.com/backend-api/codex/responses')
     const headers = new Headers(options.headers)
     let body
@@ -128,10 +135,17 @@ async function nodeProbe(harness) {
     explicitApiSupported = module.supportedProtocols().includes('openai-codex-responses')
     let adapter
     const ctx = { fiber: { entry: { options: { id: 'contract' } } }, inject() {}, on() {},
-      get: name => name === 'credentials' ? { resolve: async () => ({ value: resolveAuth() }), readRecord: async () => undefined } : undefined,
+      get: name => name === 'credentials' ? {
+        resolve: async () => ({ value: resolveAuth() }),
+        readRecord: async () => mode === 'record' ? { kind: 'grant', payload: { type: 'oauth',
+          access: tokens[epoch], refresh: 'fixture-refresh-never-send', expires: 0 } } : undefined,
+        modifyRecord: async (_key, mutate) => mutate({ kind: 'grant', payload: { type: 'oauth',
+          access: tokens[epoch], refresh: 'fixture-refresh-never-send', expires: 0 } }),
+      } : undefined,
       llm: { registerConfigurableProviders: () => ({ replace() {} }), registerModelDiscovery() {},
         registerAdapter(_routes, value) { adapter = value; return { replace() {} } } } }
-    module.apply(ctx, module.Config({ providers: { [providerId]: { apiKeyEnv: 'PSHERMES_CODEX_DUMMY',
+    module.apply(ctx, module.Config({ providers: { [providerId]: {
+      ...(mode === 'record' ? {} : { apiKeyEnv: 'PSHERMES_CODEX_DUMMY' }),
       transport: 'sse', models: [{ id: modelId }] } } }))
     const catalog = await adapter.listModels(providerId)
     assert(catalog.some(model => model.id === modelId))
@@ -140,10 +154,15 @@ async function nodeProbe(harness) {
     run = async () => {
       try { for await (const _chunk of adapter.stream({ provider: providerId, model: modelId, reasoningEffort: 'high',
         messages: [{ role: 'user', content: [{ type: 'text', text: 'offline' }] }] })) {} }
-      catch (error) { if (!requests.length && !revoked) throw error }
+      catch (error) { if (!requests.length && !revoked && mode !== 'record') throw error }
     }
   }
   await run()
+  if (mode === 'record') {
+    assert.equal(forbiddenCalls, 0)
+    assert.equal(forbiddenReads, 0)
+    return { catalogAuthResolutions, refreshCalls, centralRefreshCalls: authResolutions, requests }
+  }
   assert.equal(requests.length, 1, 'first epoch must reach intercepted native transport')
   epoch = 1
   await run()
@@ -169,6 +188,10 @@ def audit(event, args):
         raise RuntimeError('native network/children forbidden')
     if event == 'open' and isinstance(args[0], (str, bytes)):
         p = pathlib.Path(os.fsdecode(args[0]))
+        writing = (isinstance(args[1], str) and any(c in args[1] for c in 'wax+')) or (isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+        if writing and not p.resolve().is_relative_to(root):
+            forbidden += 1
+            raise RuntimeError('write outside disposable home forbidden')
         if p.name in ('auth.json', 'settings.json', '.env', 'config.yaml', 'oauth.json') and not p.resolve().is_relative_to(root):
             forbidden += 1
             raise RuntimeError('owner configuration access forbidden')
@@ -204,8 +227,8 @@ with patch.object(source, '_mint', mint), patch.object(source.time, 'monotonic',
     assert forbidden == 0
     print(json.dumps({'catalogAuthResolutions': catalog_calls, 'refreshCalls': 0, 'dispatchCalls': 0,
         'accountHeadersMatch': account_match, 'helperCallsAfterExpiry': calls, 'appServerChildren': 0,
-        'fullClientTransportProven': False, 'nativeTurnAccepted': None,
+        'nativeTurnAccepted': None,
         'cacheObservations': {'staleBearerReturned': stale}}))
 `
 
-if (process.argv[2] === '--codex-child') console.log(JSON.stringify(await nodeProbe(process.argv[3])))
+if (process.argv[2] === '--codex-child') console.log(JSON.stringify(await nodeProbe(process.argv[3], process.argv[4])))

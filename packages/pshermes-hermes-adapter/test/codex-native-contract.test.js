@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 const enabled = process.env.PSHERMES_CODEX_CONTRACT === '1'
-const probe = async harness => (await import('../fixtures/codex-native-contract.mjs')).probeCodexContract({ harness })
+const probe = async (harness, mode) => (await import('../fixtures/codex-native-contract.mjs')).probeCodexContract({ harness, mode })
 
 test('Codex catalog inspection never resolves or refreshes live auth', { skip: !enabled }, async () => {
   for (const harness of ['pi', 'dsh', 'hermes']) {
@@ -33,12 +33,27 @@ test('native dsh consumes central request auth without an explicit protocol over
   assert.equal(value.nativeTurnAccepted, false)
 })
 
-test('native Hermes callable key reaches Codex account headers without app-server', { skip: !enabled }, async () => {
+test('native dsh record path leaves expired-grant refresh with the central authority', { skip: !enabled }, async () => {
+  const value = await probe('dsh', 'record')
+  assert.equal(value.catalogAuthResolutions, 0)
+  assert.equal(value.refreshCalls, 0, 'the record path must not let native pi-ai refresh the central grant independently')
+  assert.equal(value.centralRefreshCalls, 1)
+})
+
+test('native Hermes client builder renews matching account headers with callable credentials', { skip: !enabled }, async () => {
+  const value = await probe('hermes', 'client')
+  assert.equal(value.clientBuilderExecuted, true, value.blockedReason)
+  assert.equal(value.stringControlMatches, true)
+  assert.equal(value.requests.length, 2)
+  assert(value.requests.every(request => request.bearerMatches && request.accountMatches
+    && request.url === 'https://chatgpt.com/backend-api/codex/responses'))
+})
+
+test('native Hermes helper renews expired access and its JWT provides account headers', { skip: !enabled }, async () => {
   const value = await probe('hermes')
   assert.equal(value.accountHeadersMatch, true)
   assert.equal(value.helperCallsAfterExpiry, 2)
   assert.equal(value.appServerChildren, 0)
-  assert.equal(value.fullClientTransportProven, true, 'leaf key/header checks do not prove the complete Hermes client builder')
 })
 
 test('new-turn admission rejects a stale cached grant generation', { skip: !enabled }, async () => {
