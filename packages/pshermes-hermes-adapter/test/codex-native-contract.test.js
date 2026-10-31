@@ -108,12 +108,12 @@ test('dsh refusal stops before native dispatch without mutating frozen request',
   assert.equal(result.unrelatedProviderUnaffected, true)
 })
 
-test('native Hermes client builder renews matching account headers with callable credentials', { skip: !enabled }, async () => {
+test('rejected Hermes callable-only client omits account headers despite bearer renewal', { skip: !enabled }, async () => {
   const value = await probe('hermes', 'client')
   assert.equal(value.clientBuilderExecuted, true, value.blockedReason)
   assert.equal(value.stringControlMatches, true)
   assert.equal(value.requests.length, 2)
-  assert(value.requests.every(request => request.bearerMatches && request.accountMatches
+  assert(value.requests.every(request => request.bearerMatches && !request.accountMatches
     && request.url === 'https://chatgpt.com/backend-api/codex/responses'))
 })
 
@@ -124,8 +124,46 @@ test('native Hermes helper renews expired access and its JWT provides account he
   assert.equal(value.appServerChildren, 0)
 })
 
-test('new-turn admission rejects a stale cached grant generation', { skip: !enabled }, async () => {
-  const value = await probe('hermes')
-  assert.equal(value.cacheObservations.staleBearerReturned, false, 'native key_cmd cache bypasses a changed helper until expiry')
-  assert.equal(value.nativeTurnAccepted, false)
+test('rejected Hermes helper cache returns a prior bearer before expiry', { skip: !enabled }, async () => {
+  const result = await probe('hermes')
+  assert.equal(result.cacheObservations.staleBearerReturned, true)
+})
+
+test('Hermes native request hook renews bearer and account headers together', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'renewal')
+  assert.equal(result.pluginLoaded, true)
+  assert.equal(result.runtimeMode, 'codex_responses')
+  assert.equal(result.primaryRequestChecks, 2)
+  assert.equal(result.primaryRefreshCalls, 1)
+  assert.equal(result.restartCalls, 0)
+  assert(result.primaryRequests.every(request => request.bearerMatches && request.accountMatches && request.reasoning === 'high'))
+})
+
+test('Hermes cached key cannot bypass central generation refusal', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'renewal')
+  assert.equal(result.refusedAfterGrantChange, true)
+  assert.equal(result.refusedAfterRefreshFailure, true)
+  assert.equal(result.foreignHostRefused, true)
+  assert.equal(result.redirectRefused, true)
+})
+
+test('Hermes metadata and unrelated providers never invoke central resolution', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'renewal')
+  assert.equal(result.metadataResolveCalls, 0)
+  assert.equal(result.unrelatedProviderUnaffected, true)
+  assert.equal(result.nativeRefreshCalls, 0)
+})
+
+test('Hermes auxiliary client retains the native request auth hook', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'renewal')
+  assert.equal(result.auxiliaryTransports, 1)
+  assert.equal(result.auxiliaryRequestChecks, 1, 'auxiliary native client construction must not bypass central request auth')
+  assert.equal(result.auxiliaryProtected, true)
+})
+
+test('Hermes asynchronous auxiliary client retains the native request auth hook', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'renewal')
+  assert.equal(result.asyncTransports, 1)
+  assert.equal(result.asyncRequestChecks, 1, 'async auxiliary client construction must not bypass central request auth')
+  assert.equal(result.asyncProtected, true)
 })

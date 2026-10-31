@@ -52,8 +52,8 @@ export async function probeCodexContract({ harness, mode = 'reference' }) {
   try {
     const command = harness === 'hermes' ? env.PSHERMES_HERMES_PYTHON : process.execPath
     assert(command, 'installed Hermes Python must be explicitly configured')
-    const args = harness === 'hermes' ? mode === 'client'
-      ? ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE]
+    const args = harness === 'hermes' ? ['client', 'renewal'].includes(mode)
+      ? ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE, mode]
       : ['-I', '-B', '-c', hermesProbe, env.PSHERMES_HERMES_SOURCE]
       : [fileURLToPath(import.meta.url), '--codex-child', harness, mode]
     return JSON.parse(execFileSync(command, args, { env, cwd: root, encoding: 'utf8', timeout: 30000, windowsHide: true }))

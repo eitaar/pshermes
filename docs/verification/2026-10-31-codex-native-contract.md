@@ -8,6 +8,13 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
+**Latest executed checkpoint:** enabled contracts **17/19 pass, 2 fail, zero
+skips**; full installed-native suite with contracts enabled **347/359 pass,
+2 fail, 10 existing browser skips**. The remaining failures are Hermes auxiliary
+sync and async request-hook coverage. Pi and dsh native tool loops are verified;
+Hermes primary client construction passes, but its full Agent Loop and all
+auxiliary paths are not established. Durable core/CLI work has not started.
+
 **Subsequent planning update (not a new test run):** the owner confirmed renewal
 before every model API request, including within a tool loop. The
 [request-time renewal contract plan](../superpowers/plans/2026-10-31-codex-request-renewal-contracts.md)
@@ -22,6 +29,60 @@ Also distinguish snapshot reads from refresh-capable resolution: metadata must
 not refresh, but merely reading a committed access snapshot is not itself a
 refresh. Routine-renewal tests will keep one account; account replacement has
 its own generation-refusal scenario.
+
+## Request-time renewal follow-up: Hermes partial result
+
+Five new Hermes cases were observed RED before the selected fixture path existed.
+The resulting Hermes group passes **6/8** with two genuine acceptance failures,
+not skips. The three older rejected-path/leaf cases remain explicit
+characterizations; they do not replace selected-path acceptance.
+
+A temporary `$HERMES_HOME/plugins/model-providers/pshermes-codex-fixture/`
+plugin registers a native ProviderProfile. Native discovery and
+`resolve_runtime_provider` resolve its named `codex_responses` route. The profile's
+`build_client_kwargs_extras` supplies an HTTPX request hook to the **normal native
+primary OpenAI client builder**. Two requests from that cached client obtain
+matching Authorization/account headers across one same-account renewal. Failed
+renewal and grant replacement refuse before transport. Foreign-host and redirect
+targets refuse before credential resolution/foreign dispatch. Metadata lookup and
+an unrelated provider do not call central resolution; native refresh functions
+are trapped. This is primary client/SDK construction evidence, **not a full
+Hermes Gateway/Agent Loop/tool-loop run**, nor a production private-helper IPC test.
+
+The uncovered paths are concrete native auxiliary construction calls:
+
+- `agent/auxiliary_client.py:_named_custom_openai_wire_client` creates a client
+  through `_create_openai_client` without consulting the ProviderProfile's client
+  extras. The selected primary request hook is therefore absent.
+- A named custom `codex_responses` route wraps that client in
+  `CodexAuxiliaryClient`. The async route becomes `AsyncCodexAuxiliaryClient`,
+  which offloads the same sync wrapper to a thread; it also lacks the hook.
+  This is not a separately proven generic AsyncOpenAI rebuild defect.
+
+The fixture executes native `resolve_provider_client` and both native auxiliary
+`chat.completions.create` methods, not merely the wrapper constructors. The final
+HTTP transport alone is replaced with MockTransport (offline HTTP 400): one sync
+and one async request reach that transport with **zero central request checks**.
+Both assertions require one check and fail. This identifies one propagation gap
+exercised through two entry points. The primary hook itself is viable; do not
+promote this missing propagation into a claim that all central integration is
+impossible.
+
+The smallest change to evaluate next is native auxiliary construction reusing
+provider-owned HTTP client options/request hooks and preserving them through its
+async route. Do not patch installed source, replace the inference protocol,
+quietly inject hooks into the test's transport-only capture, or declare the
+missing paths unsupported without owner approval. Profile-construction fallback
+fault injection, full native Hermes tool-loop coverage and generic async clients
+also remain unproved. Task 3 is **BLOCKED, not complete**; no task-done line exists.
+
+Fixture-only startup adjustments: request a newly installed provider by its bare
+alias once to trigger supported discovery (an already cached `custom:` miss may
+return the generic profile); use native auxiliary `.chat.completions`, not the raw
+`.responses` surface; bootstrap Windows asyncio's private loopback wakeup socketpair
+before native audit trapping, then deny all native socket/child attempts. This
+stdlib-only local wakeup pair makes no provider connection. Native source tracked
+files remain unchanged. Python `-B` and temporary-home write auditing stay active.
 
 ## Request-time renewal follow-up: dsh
 

@@ -1,5 +1,6 @@
 """Disposable native Hermes builder/OpenAI SDK contract, never live transport."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -8,10 +9,12 @@ import sys
 from contextlib import suppress
 from importlib import import_module
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 root = Path(os.environ['CODEX_CONTRACT_ROOT']).resolve()
+# Windows asyncio creates a private loopback socketpair for its own wakeups.
+probe_loop = asyncio.new_event_loop() if len(sys.argv) > 2 and sys.argv[2] == 'renewal' else None
 forbidden = 0
 
 def audit(event, args):
@@ -44,6 +47,185 @@ try:
     token_source = import_module('agent.command_token_source')
 except ModuleNotFoundError as error:
     print(json.dumps({'clientBuilderExecuted': False, 'blockedReason': 'Missing installed dependency: ' + str(error.name)}))
+    sys.exit(0)
+
+def run_renewal_probe():
+    target = 'https://chatgpt.com/backend-api/codex'
+    route = 'custom:pshermes-codex-fixture'
+    state = {'now': 0, 'epoch': 0, 'expiry': 600000, 'generation': 1, 'fail': False,
+             'checks': 0, 'refreshes': 0, 'lane': 'primary', 'redirect': False}
+    records = []
+    clients = []
+    native_refresh_calls = 0
+
+    def native_refresh(*_args, **_kwargs):
+        nonlocal native_refresh_calls
+        native_refresh_calls += 1
+        raise RuntimeError('native refresh forbidden')
+
+    def access():
+        claim = {'https://api.openai.com/auth': {'chatgpt_account_id': 'fixture-account'}, 'jti': state['epoch']}
+        payload = base64.urlsafe_b64encode(json.dumps(claim).encode()).decode().rstrip('=')
+        return 'e30.' + payload + '.fixture'
+
+    def resolve_access():
+        state['checks'] += 1
+        if state['generation'] != 1:
+            raise RuntimeError('adoption required')
+        if state['expiry'] - state['now'] <= 300000:
+            if state['fail']:
+                raise RuntimeError('fixture central refresh refused')
+            state['refreshes'] += 1
+            state['epoch'] += 1
+            state['expiry'] = state['now'] + 600000
+        return access()
+
+    def on_request(request):
+        if str(request.url) != target + '/responses':
+            raise RuntimeError('unexpected target refused before auth')
+        bearer = resolve_access()
+        request.headers['Authorization'] = 'Bearer ' + bearer
+        native_headers = import_module('agent.codex_headers')
+        for key, value in native_headers.codex_account_headers(bearer).items():
+            request.headers[key] = value
+
+    def capture(request):
+        body = json.loads(request.content)
+        records.append({'lane': state['lane'], 'url': str(request.url),
+            'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + access(),
+            'accountMatches': request.headers.get('ChatGPT-Account-ID') == 'fixture-account',
+            'reasoning': body.get('reasoning', {}).get('effort')})
+        if state['lane'] in ('auxiliary', 'async'):
+            return httpx.Response(400, json={'error': {'message': 'offline auxiliary capture'}})
+        if state['redirect']:
+            return httpx.Response(307, headers={'location': 'https://foreign.invalid/responses'})
+        return httpx.Response(200, json={'id': 'resp_fixture', 'object': 'response', 'status': 'completed',
+            'output': [], 'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}})
+
+    def client_factory():
+        client = httpx.Client(transport=httpx.MockTransport(capture), event_hooks={'request': [on_request]}, follow_redirects=True)
+        clients.append(client)
+        return client
+
+    probe_module = ModuleType('codex_probe_state')
+    probe_module.__dict__['client_factory'] = client_factory
+    sys.modules['codex_probe_state'] = probe_module
+    plugin = root / 'plugins' / 'model-providers' / 'pshermes-codex-fixture'
+    plugin.mkdir(parents=True)
+    (plugin / 'plugin.yaml').write_text('name: pshermes-codex-fixture\nkind: model-provider\nversion: 0.0.0\n')
+    (plugin / '__init__.py').write_text('''import sys
+from providers import register_provider
+from providers.base import ProviderProfile
+class CentralProfile(ProviderProfile):
+    def build_client_kwargs_extras(self, **context):
+        return {'http_client': sys.modules['codex_probe_state'].client_factory()}
+register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=('pshermes-codex-fixture',),
+    base_url='https://chatgpt.com/backend-api/codex', api_mode='codex_responses', supports_health_check=False))
+''')
+    (root / 'config.yaml').write_text(json.dumps({'model': {'default': 'gpt-6.1-sol', 'provider': route},
+        'providers': {'pshermes-codex-fixture': {'base_url': target, 'api_mode': 'codex_responses', 'api_key': 'fixture-placeholder'}}}))
+    providers = import_module('providers')
+    providers.get_provider_profile('pshermes-codex-fixture')
+    profile = providers.get_provider_profile(route)
+    assert profile is not None and type(profile).__name__ == 'CentralProfile', 'temporary native provider plugin was not discovered'
+    runtime_provider = import_module('hermes_cli.runtime_provider')
+    runtime = runtime_provider.resolve_runtime_provider(requested=route, target_model='gpt-6.1-sol')
+    metadata_checks = state['checks']
+    primary_agent = SimpleNamespace(provider=route, model='gpt-6.1-sol', api_mode=runtime['api_mode'],
+        _build_keepalive_http_client=lambda *_args, **_kwargs: None, _client_log_context=lambda: 'offline renewal')
+    aux = import_module('agent.auxiliary_client')
+    auth = import_module('hermes_cli.auth')
+    codex_auth = import_module('hermes_cli.auth_codex')
+
+    def transport_only(_base_url, *, async_mode=False):
+        client = (httpx.AsyncClient if async_mode else httpx.Client)(transport=httpx.MockTransport(capture))
+        clients.append(client)
+        return {'http_client': client}
+
+    def send(client):
+        return client.responses.create(model='gpt-6.1-sol', input='offline', reasoning={'effort': 'high'})
+
+    with patch.object(helpers, '_ra', lambda: SimpleNamespace(logger=logging.getLogger('offline'))), \
+            patch.object(aux, '_openai_http_client_kwargs', transport_only), \
+            patch.object(auth, 'refresh_codex_oauth_pure', native_refresh), \
+            patch.object(codex_auth, 'refresh_codex_oauth_pure', native_refresh):
+        primary = helpers.create_openai_client(primary_agent,
+            {'api_key': 'fixture-placeholder', 'base_url': target}, reason='offline', shared=False)
+        try:
+            send(primary)
+            state['now'] = 400000
+            send(primary)
+            primary_checks, primary_refreshes = state['checks'], state['refreshes']
+            primary_records = list(records)
+            state['lane'], state['now'] = 'auxiliary', 800000
+            before = state['checks']
+            auxiliary, _model = aux.resolve_provider_client(route, 'gpt-6.1-sol', raw_codex=True,
+                explicit_api_key=access(), explicit_base_url=target, api_mode='codex_responses')
+            assert auxiliary is not None
+            with suppress(openai.BadRequestError):
+                auxiliary.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}], reasoning_effort='high')
+            auxiliary_checks = state['checks'] - before
+            auxiliary_protected = auxiliary_checks == 1
+            state['lane'] = 'async'
+            before = state['checks']
+            asynchronous, _model = aux.resolve_provider_client(route, 'gpt-6.1-sol', async_mode=True, raw_codex=True,
+                explicit_api_key=access(), explicit_base_url=target, api_mode='codex_responses')
+
+            async def async_send():
+                with suppress(openai.BadRequestError):
+                    await asynchronous.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}], reasoning_effort='high')
+
+            assert probe_loop is not None
+            probe_loop.run_until_complete(async_send())
+            async_checks = state['checks'] - before
+            async_protected = async_checks == 1
+            state['lane'] = 'primary-refusal'
+            before_records = len(records)
+            state['now'], state['fail'] = 800000, True
+            with suppress(openai.APIConnectionError):
+                send(primary)
+            refresh_refused = len(records) == before_records
+            state['generation'] = 2
+            with suppress(openai.APIConnectionError):
+                send(primary)
+            generation_refused = len(records) == before_records
+            state['generation'], state['fail'], state['now'] = 1, False, 400000
+            before = state['checks']
+            with suppress(openai.APIConnectionError):
+                send(primary.with_options(base_url='https://foreign.invalid'))
+            foreign_refused = len(records) == before_records and state['checks'] == before
+            state['redirect'] = True
+            with suppress(openai.APIConnectionError):
+                send(primary)
+            redirect_refused = len(records) == before_records + 1 and all(record['url'] == target + '/responses' for record in records)
+            before = state['checks']
+            providers.get_provider_profile('custom:unrelated-fixture')
+            unrelated = state['checks'] == before
+            assert forbidden == 0
+            return {'pluginLoaded': profile is not None and providers.provider_source(route) == 'user',
+                'runtimeMode': runtime['api_mode'], 'primaryRequestChecks': primary_checks, 'primaryRefreshCalls': primary_refreshes,
+                'primaryRequests': primary_records, 'metadataResolveCalls': metadata_checks, 'nativeRefreshCalls': native_refresh_calls,
+                'refusedAfterGrantChange': generation_refused, 'refusedAfterRefreshFailure': refresh_refused,
+                'foreignHostRefused': foreign_refused, 'redirectRefused': redirect_refused,
+                'unrelatedProviderUnaffected': unrelated, 'auxiliaryProtected': auxiliary_protected,
+                'auxiliaryRequestChecks': auxiliary_checks, 'asyncRequestChecks': async_checks,
+                'auxiliaryTransports': sum(record['lane'] == 'auxiliary' for record in records),
+                'asyncTransports': sum(record['lane'] == 'async' for record in records),
+                'asyncProtected': async_protected, 'restartCalls': forbidden}
+        finally:
+            primary.close()
+            for client in clients:
+                if not isinstance(client, httpx.AsyncClient):
+                    client.close()
+
+
+if len(sys.argv) > 2 and sys.argv[2] == 'renewal':
+    try:
+        print(json.dumps(run_renewal_probe()))
+    finally:
+        if probe_loop is not None:
+            probe_loop.run_until_complete(probe_loop.shutdown_default_executor())
+            probe_loop.close()
     sys.exit(0)
 
 requests = []
