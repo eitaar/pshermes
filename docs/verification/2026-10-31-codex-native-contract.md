@@ -23,6 +23,40 @@ not refresh, but merely reading a committed access snapshot is not itself a
 refresh. Routine-renewal tests will keep one account; account replacement has
 its own generation-refusal scenario.
 
+## Request-time renewal follow-up: dsh
+
+Selected dsh cases and retained rejected-path characterizations pass **7/7**,
+zero failures/skips. Four new cases were observed RED before their native
+composition existed, then GREEN. This is positive evidence for a different
+supported path, not permission to refresh from metadata reads.
+
+The fixture mounts real installed Cordis services: SessionProjectionRegistry,
+SessionStore, LlmRuntime, SystemPrompt, ToolRuntime, AgentRegistry, and AgentLoop,
+plus the actual `llm-pi-ai.apply` provider. A harmless registered tool advances
+fixture time; one native `Agent.followup` runs two model requests with one tool
+call between them. Two central request checks produce one renewal, with unchanged
+session/model/high reasoning and no native refresh. No substitute Agent Loop or
+LLM Adapter is registered.
+
+The native `llm/stream` waterfall resolves central access auth before `next()`;
+the managed credential reference returns only the last committed access snapshot.
+An absent snapshot returns no catalog models. An expired snapshot still permits
+static catalog presence without calling central resolve/refresh or any provider.
+Only the next actual model request renews. Direct `llm.stream` and
+`prepareCall(...).stream(...)` both pass through the native waterfall. Two concurrent
+requests at the next expiry produce two request checks/transports and one central
+renewal. Frozen request input is unchanged. Failed renewal and grant replacement
+refuse before dispatch; an unrelated route does not enter central resolution.
+
+Default installed-native suite at this checkpoint: **330/354 passed**, zero
+failures, **24 skips** (fourteen contract opt-ins plus ten existing browser cases).
+That is not the all-Harness gate: selected Hermes cases are still incomplete.
+The initial Cordis composition error was a missing declared `inject:['llm']` on
+the test wrapper (and `inject:['tools']` for its tool registration), corrected
+without modifying native packages. Native SSE construction/loop is exercised;
+provider availability, production cross-process snapshot publication, retry-plugin
+composition and WebSocket transport are not established by this fixture.
+
 ## Request-time renewal follow-up: Pi
 
 The selected Pi candidate now passes **4/4** enabled Pi cases (including the

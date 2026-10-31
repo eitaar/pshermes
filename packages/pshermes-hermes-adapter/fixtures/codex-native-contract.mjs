@@ -96,8 +96,7 @@ async function nodeProbe(harness, mode) {
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[name] = deny
   syncBuiltinESMExports()
   if (mode === 'renewal') {
-    assert.equal(harness, 'pi', 'renewal path not implemented for this Harness')
-    const result = await probePiRenewal()
+    const result = harness === 'pi' ? await probePiRenewal() : await probeDshRenewal()
     assert.equal(forbiddenCalls, 0)
     assert.equal(forbiddenReads, 0)
     return { ...result, restartCalls: forbiddenCalls }
@@ -307,6 +306,138 @@ async function probePiRenewal() {
       directRequestChecked, refusedAfterRefreshFailure,
       refusedAfterGrantChange: replaced.stopReason === 'error' && requests.length === beforeRefusal }
   } finally { session.dispose() }
+}
+
+async function probeDshRenewal() {
+  const { createRequire } = await import('node:module')
+  const { zstdDecompressSync } = await import('node:zlib')
+  const require = createRequire(process.env.PSHERMES_DSH_ENTRY)
+  const native = async name => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)))
+  const { Context } = await native('cordis')
+  const llmModule = await native('dsh-llm')
+  const providerModule = await native('dsh-llm-pi-ai')
+  const ctx = new Context()
+  const forks = []
+  const mount = async (plugin, config = {}) => { const fork = ctx.plugin(plugin, config); forks.push(fork); await fork.await(); return fork }
+  let clock = 0
+  let failRefresh = false
+  let snapshot
+  let toolCalls = 0
+  let promptSubmissions = 0
+  let nativeRefreshCalls = 0
+  const requests = []
+  const authority = createProbeAuthority({ now: () => clock, refresh: async () => {
+    if (failRefresh) throw new Error('fixture central refresh refused')
+    return { apiKey: jwt('fixture-account', 1), expiresAt: clock + 600000 }
+  } })
+  const generation = (await authority.status()).generation
+  let metadataSnapshotReads = 0
+  const credentials = {
+    resolve: async ref => {
+      if (ref !== 'PSHERMES_CODEX_DUMMY') return { value: 'unrelated-fixture', source: 'fixture' }
+      metadataSnapshotReads++
+      return snapshot ? { value: snapshot.apiKey, source: 'central-snapshot' } : undefined
+    },
+    readRecord: async () => undefined, listRecords: async () => [],
+    modifyRecord: async () => { nativeRefreshCalls++; throw new Error('native refresh forbidden') },
+  }
+  const readBody = options => {
+    try { return JSON.parse(new Headers(options.headers).get('content-encoding') === 'zstd' ? zstdDecompressSync(options.body).toString() : options.body) }
+    catch { throw new Error('native request body invalid') }
+  }
+  globalThis.fetch = async (url, options) => {
+    assert.equal(String(url), 'https://chatgpt.com/backend-api/codex/responses')
+    const headers = new Headers(options.headers)
+    const body = readBody(options)
+    requests.push({ bearerMatches: headers.get('authorization') === `Bearer ${jwt('fixture-account', clock >= 400000 ? 1 : 0)}`,
+      accountMatches: headers.get('chatgpt-account-id') === 'fixture-account', reasoning: body.reasoning?.effort })
+    const item = requests.length === 1
+      ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: 'renewal_tick', arguments: '{}' }
+      : { type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'done', annotations: [] }] }
+    const response = { id: 'resp_' + requests.length, status: 'completed', output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }
+    const events = [{ type: 'response.created', response: { id: response.id } }, { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }]
+    return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+      { headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    await mount({ name: 'fixture-credentials', apply(child) { child.provide('credentials', credentials) } })
+    for (const name of ['dsh-session-projection', 'dsh-session', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent']) {
+      await mount((await native(name)).default)
+    }
+    await mount({ name: 'fixture-native-provider', inject: ['llm'], apply(child) {
+      providerModule.apply(child, providerModule.Config({ providers: { [providerId]: {
+        apiKeyEnv: 'PSHERMES_CODEX_DUMMY', transport: 'sse', reasoning: 'high', models: [{ id: modelId }],
+      } } }))
+    } })
+    await mount({ name: 'fixture-central-waterfall', apply(child) {
+      child.on('llm/stream', async function* (options, next) {
+        if (options.provider === providerId) {
+          const access = await authority.resolve({ expectedGeneration: generation, signal: options.signal })
+          if (!snapshot || access.expiresAt >= snapshot.expiresAt) snapshot = access
+        }
+        yield* next()
+      })
+    } })
+    const absentCatalogModels = (await ctx.llm.listModels(providerId)).length
+    snapshot = authority.readAccessSnapshot()
+    clock = 700000
+    const expiredCatalogModels = (await ctx.llm.listModels(providerId)).length
+    const metadataResolveCalls = authority.stats.requestChecks
+    const metadataRefreshCalls = authority.stats.centralRefreshCalls
+    const readsBeforeWork = metadataSnapshotReads
+    clock = 0
+    await mount({ name: 'fixture-renewal-tool', inject: ['tools'], apply(child) {
+      child.tools.register({ name: 'renewal_tick', description: 'Advance the offline clock.', parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'null' }, render: () => [{ type: 'text', text: 'clock advanced' }] },
+        execute: async () => { toolCalls++; clock = 400000; return null } })
+    } })
+    await mount((await native('dsh-agent-loop')).default)
+    const agent = await ctx.agentLoop.create('codex-renewal-fixture', { provider: providerId, model: modelId, reasoningEffort: 'high' }, { cwd: process.env.CODEX_CONTRACT_ROOT })
+    const input = () => llmModule.createUserMessage({ source: { kind: 'user', rpcId: 'fixture' }, content: [{ type: 'text', text: 'offline' }] })
+    promptSubmissions++
+    agent.followup(input())
+    await agent.whenIdle()
+    const loopRequests = requests.length
+    const loopRequestChecks = authority.stats.requestChecks
+    const loopRefreshCalls = authority.stats.centralRefreshCalls
+    const directOptions = { provider: providerId, model: modelId, reasoningEffort: 'high', messages: [input()] }
+    Object.freeze(directOptions.messages)
+    Object.freeze(directOptions)
+    const before = JSON.stringify(directOptions)
+    const consume = async iterable => { for await (const chunk of iterable) if (chunk.type === 'finish' && chunk.reason === 'error') throw new Error('native error') }
+    let checks = authority.stats.requestChecks
+    await consume(ctx.llm.stream(directOptions))
+    const directRequestChecked = authority.stats.requestChecks === checks + 1
+    clock = 800000
+    checks = authority.stats.requestChecks
+    const refreshBefore = authority.stats.centralRefreshCalls
+    const transportBefore = requests.length
+    await Promise.all([consume(ctx.llm.stream(directOptions)), (async () => {
+      const prepared = await ctx.llm.prepareCall({ provider: providerId, model: modelId, reasoningEffort: 'high' })
+      await consume(prepared.stream({ ...directOptions, ...prepared.config }))
+    })()])
+    const concurrentRequestChecks = authority.stats.requestChecks - checks
+    const concurrentRefreshCalls = authority.stats.centralRefreshCalls - refreshBefore
+    const concurrentTransports = requests.length - transportBefore
+    const unchanged = JSON.stringify(directOptions) === before
+    failRefresh = true
+    clock = 1200000
+    const beforeRefusal = requests.length
+    let refusedAfterRefreshFailure = false
+    try { await consume(ctx.llm.stream(directOptions)) } catch { refusedAfterRefreshFailure = requests.length === beforeRefusal }
+    authority.replaceGrant()
+    let refusedAfterGrantChange = false
+    try { await consume(ctx.llm.stream(directOptions)) } catch { refusedAfterGrantChange = requests.length === beforeRefusal }
+    const centralChecksBeforeOther = authority.stats.requestChecks
+    await consume(ctx.llm.stream({ provider: 'unregistered-unrelated', model: 'unused', messages: [] })).catch(() => {})
+    return { requests, loopRequests, loopRequestChecks, loopRefreshCalls, toolCalls, promptSubmissions,
+      sameSession: agent.session.id === 'codex-renewal-fixture', metadataResolveCalls, metadataRefreshCalls,
+      metadataSnapshotReads: readsBeforeWork, absentCatalogModels, expiredCatalogModels, nativeRefreshCalls,
+      concurrentRequestChecks, concurrentRefreshCalls, concurrentTransports, directRequestChecked,
+      frozenRequestUnchanged: unchanged, refusedAfterGrantChange, refusedAfterRefreshFailure,
+      unrelatedProviderUnaffected: authority.stats.requestChecks === centralChecksBeforeOther }
+  } finally { for (const fork of forks.reverse()) await fork.dispose() }
 }
 
 const hermesProbe = String.raw`

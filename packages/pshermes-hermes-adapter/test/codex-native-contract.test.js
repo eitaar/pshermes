@@ -4,13 +4,11 @@ import { test } from 'node:test'
 const enabled = process.env.PSHERMES_CODEX_CONTRACT === '1'
 const probe = async (harness, mode) => (await import('../fixtures/codex-native-contract.mjs')).probeCodexContract({ harness, mode })
 
-test('Codex catalog inspection never resolves or refreshes live auth', { skip: !enabled }, async () => {
-  for (const harness of ['pi', 'dsh', 'hermes']) {
-    const value = await probe(harness)
-    assert.equal(value.refreshCalls, 0)
-    assert.equal(value.dispatchCalls, 0)
-    assert.equal(value.catalogAuthResolutions, 0, `${harness} catalog enters request credential resolution`)
-  }
+test('rejected dsh reference catalog invokes the request credential resolver', { skip: !enabled }, async () => {
+  const result = await probe('dsh')
+  assert.equal(result.refreshCalls, 0)
+  assert.equal(result.dispatchCalls, 0)
+  assert.equal(result.catalogAuthResolutions, 1)
 })
 
 test('native Pi preserves Codex subscription and direct transport', { skip: !enabled }, async () => {
@@ -65,11 +63,49 @@ test('native dsh consumes central request auth without an explicit protocol over
   assert.equal(value.nativeTurnAccepted, false)
 })
 
-test('native dsh record path leaves expired-grant refresh with the central authority', { skip: !enabled }, async () => {
-  const value = await probe('dsh', 'record')
-  assert.equal(value.catalogAuthResolutions, 0)
-  assert.equal(value.refreshCalls, 0, 'the record path must not let native pi-ai refresh the central grant independently')
-  assert.equal(value.centralRefreshCalls, 1)
+test('rejected dsh record grants invoke native rather than central refresh', { skip: !enabled }, async () => {
+  const result = await probe('dsh', 'record')
+  assert.equal(result.catalogAuthResolutions, 0)
+  assert.equal(result.refreshCalls, 1)
+  assert.equal(result.centralRefreshCalls, 0)
+})
+
+test('dsh waterfall renews before each native tool-loop model request', { skip: !enabled }, async () => {
+  const result = await probe('dsh', 'renewal')
+  assert.equal(result.loopRequests, 2)
+  assert.equal(result.loopRequestChecks, 2)
+  assert.equal(result.loopRefreshCalls, 1)
+  assert.equal(result.toolCalls, 1)
+  assert.equal(result.promptSubmissions, 1)
+  assert.equal(result.sameSession, true)
+  assert.equal(result.restartCalls, 0)
+  assert(result.requests.slice(0, 2).every(r => r.bearerMatches && r.accountMatches && r.reasoning === 'high'))
+})
+
+test('dsh catalog reads a snapshot without central resolution', { skip: !enabled }, async () => {
+  const result = await probe('dsh', 'renewal')
+  assert.equal(result.metadataResolveCalls, 0)
+  assert.equal(result.metadataRefreshCalls, 0)
+  assert(result.metadataSnapshotReads > 0)
+  assert.equal(result.absentCatalogModels, 0)
+  assert(result.expiredCatalogModels > 0)
+  assert.equal(result.nativeRefreshCalls, 0)
+})
+
+test('two dsh requests share one central refresh', { skip: !enabled }, async () => {
+  const result = await probe('dsh', 'renewal')
+  assert.equal(result.concurrentRequestChecks, 2)
+  assert.equal(result.concurrentRefreshCalls, 1)
+  assert.equal(result.concurrentTransports, 2)
+})
+
+test('dsh refusal stops before native dispatch without mutating frozen request', { skip: !enabled }, async () => {
+  const result = await probe('dsh', 'renewal')
+  assert.equal(result.refusedAfterGrantChange, true)
+  assert.equal(result.refusedAfterRefreshFailure, true)
+  assert.equal(result.frozenRequestUnchanged, true)
+  assert.equal(result.directRequestChecked, true)
+  assert.equal(result.unrelatedProviderUnaffected, true)
 })
 
 test('native Hermes client builder renews matching account headers with callable credentials', { skip: !enabled }, async () => {
