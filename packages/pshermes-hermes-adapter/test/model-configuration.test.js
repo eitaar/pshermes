@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
@@ -70,6 +70,9 @@ test('complete preflight prepares valid native files without publishing or leaki
   const dsh = parse(output(plan, 'cordis.patch.yml'))
   assert.equal(dsh.find(row => row.id === 'pshermes-hermes-adapter').config.customSetting, 'preserve')
   assert.equal(dsh.find(row => row.id === 'llm-pi-ai').config.providers.river.apiKeyEnv, 'RIVER_API_KEY')
+  for (const id of ['pshermes-managed-default-bridge', 'pshermes-managed-default']) {
+    assert(dsh.some(patch => patch.insert?.some(entry => entry.id === id)), 'new native plugins require insert patches')
+  }
   assert.match(output(plan, 'cordis.patch.yml'), /unrelated comment/)
   for (const write of plan.writes.filter(write => !write.file.endsWith('.env'))) assert.doesNotMatch(write.content, /canonical-test-secret|old-key/)
   assert.equal(environment(output(plan, join('pi', '.env')), 'test').UNMANAGED, 'pi-only')
@@ -289,6 +292,27 @@ test('native Pi and dsh schemas accept generated configuration without inference
   assert.match(check.stdout, /Not Active/)
   assert.doesNotMatch(check.stdout + check.stderr, /canonical-test-secret/)
   await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
+})
+
+test('installed dsh composition contains both default services, including repair of old update-only rows', {
+  skip: !process.env.PSHERMES_DSH_ENTRY, timeout: 60000,
+}, async t => {
+  const f = await fixture(t)
+  await writeFile(f.dsh, await readFile(f.dsh, 'utf8') + '- id: pshermes-managed-default-bridge\n  name: "@pshermes/hermes-adapter/managed-default-bridge"\n- id: pshermes-managed-default\n  name: "@pshermes/hermes-adapter/managed-default"\n')
+  const profile = dirname(f.dsh)
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-test', private: true,
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@pshermes/hermes-adapter'] } } }))
+  await mkdir(join(profile, 'node_modules/@pshermes'), { recursive: true })
+  await symlink(join(dirname(dirname(process.env.PSHERMES_DSH_ENTRY)), 'node_modules/@deepseek-ai'), join(profile, 'node_modules/@deepseek-ai'), 'junction')
+  await symlink(fileURLToPath(new URL('../', import.meta.url)), join(profile, 'node_modules/@pshermes/hermes-adapter'), 'junction')
+  const plan = await prepareModelConfiguration(f.directory)
+  await writeFile(f.dsh, output(plan, 'cordis.patch.yml'))
+  const dump = spawnSync(process.execPath, [process.env.PSHERMES_DSH_ENTRY, '--profile', 'test', '--dump-config'], {
+    env: { ...process.env, ...f.deps.env }, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024,
+  })
+  assert.equal(dump.status, 0, dump.stderr)
+  const entries = parse(dump.stdout, { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: value => value }] })
+  for (const id of ['pshermes-managed-default-bridge', 'pshermes-managed-default']) assert.equal(entries.filter(entry => entry.id === id).length, 1)
 })
 
 test('native override precedence cannot hide canonical provider settings or credentials', async t => {

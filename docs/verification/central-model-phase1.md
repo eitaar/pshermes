@@ -7,9 +7,11 @@ Only the glossary and ADR-0137 were in that PR. Implementation starts from that
 `main` commit on `feat/central-model-config-phase1`, tracked by
 [spec #18](https://github.com/eitaar/pshermes/issues/18).
 
-All verification uses disposable native/config directories and dummy credentials.
-The owner's original worktree changes and native profile configuration were not
-modified or deployed. ADR-0137 remains authoritative; this report is evidence,
+The initial verification below used disposable native/config directories and
+dummy credentials. That initial run did not modify or deploy the owner's native
+profile. A later explicitly authorized rollout exposed the composition issue
+recorded in the follow-up below. The owner's original worktree changes remain
+outside this implementation branch. ADR-0137 remains authoritative; this report is evidence,
 not a replacement architecture decision.
 
 ## Tests executed
@@ -68,6 +70,23 @@ hints and a pre-existing Semgrep warning at Hermes' `spawn(binary, ...)`: that
 trusted installation-config executable path was already present, is not read
 from the registry, and is spawned without a shell. No blanket LSP/security-clean
 claim is made.
+
+## Native composition follow-up
+
+An explicitly authorized native startup exposed a gap in the initial tests:
+update-only patch rows do not add plugins to dsh's composed tree. Isolating the
+native default without inserting its two bridge plugins left `sessionController`
+pending and pshermes routes unavailable. The failed candidate was stopped;
+there was no fallback to legacy configuration and no inference submission.
+
+The fix emits actual `insert` patches and also promotes older generated
+update-only bridge rows. A regression checks the public generated patch; an
+installed `dsh --dump-config` regression checks real composition, including the
+repair path. Both tests failed before the fix and pass after it. The latest full
+package run is **328 total, 318 passed, 0 failed, 10 browser skips, 0 TODO**.
+Live rollout must additionally verify actual service activation, authenticated
+routes and rendered UI before being reported ready; composition alone is not
+that evidence.
 
 ## Delivery limits
 

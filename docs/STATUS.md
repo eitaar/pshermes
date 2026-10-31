@@ -13,7 +13,7 @@ explicit and requires stopped runtimes; invalid central configuration never
 falls back to old native settings. Unmanaged native configuration is preserved,
 and centrally managed dsh session selections no longer save the native default.
 
-The full package test run passes **317/327**, zero failures and ten opt-in
+The full package test run passes **318/328**, zero failures and ten opt-in
 browser skips. Installed Pi/dsh schema checks, check-only CLI success, real Pi
 RPC startup without inference, Cordis default-service isolation and Hermes'
 native provider normalizer pass. Failure cases verify refusal before publication

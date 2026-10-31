@@ -139,6 +139,17 @@ function row(document, id, required = false, create = true) {
   }
   return matches[0]
 }
+function insertedRow(document, id) {
+  const existing = row(document, id, false, false)
+  if (existing && !document.contents.items.includes(existing)) return existing
+  const entry = existing ?? document.createNode({ id })
+  // Repair older generated update-only rows: updates cannot add native plugins.
+  if (existing) document.contents.items.splice(document.contents.items.indexOf(existing), 1)
+  const patch = document.createNode({ insert: [] })
+  patch.get('insert', true).add(entry)
+  document.add(patch)
+  return entry
+}
 // Keep native YAML nodes (comments and !!js expressions) outside changed fields.
 function syncNode(node, value, document) {
   if (isDeepStrictEqual(node?.toJSON(), value)) return node
@@ -304,10 +315,10 @@ export async function prepareModelConfiguration(directory) {
   const isolation = defaultRow.get('isolate', true)?.toJSON() ?? {}
   if (!object(isolation)) defect('native.dsh', 'agent default isolation must be an object')
   defaultRow.set('isolate', { ...isolation, agentDefaultModel: 'pshermesManagedDefault' })
-  const nativeDefaultBridge = row(dshDocument, 'pshermes-managed-default-bridge')
+  const nativeDefaultBridge = insertedRow(dshDocument, 'pshermes-managed-default-bridge')
   nativeDefaultBridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default-bridge'))
   nativeDefaultBridge.set('isolate', { agentDefaultModel: 'pshermesManagedDefault' })
-  const bridge = row(dshDocument, 'pshermes-managed-default')
+  const bridge = insertedRow(dshDocument, 'pshermes-managed-default')
   bridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default'))
   configOf(bridge); configOf(nativeDefaultBridge)
   const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
