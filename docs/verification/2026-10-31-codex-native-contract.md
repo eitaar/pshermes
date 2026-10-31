@@ -8,6 +8,19 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
+**Subsequent planning update (not a new test run):** the owner confirmed renewal
+before every model API request, including within a tool loop. The
+[request-time renewal contract plan](../superpowers/plans/2026-10-31-codex-request-renewal-contracts.md)
+now tests existing native extension candidates: dsh's `llm/stream` waterfall plus
+access-snapshot reference reads, Pi's metadata/request auth split without a dummy
+stored grant, and Hermes ProviderProfile client extras plus HTTP request hooks.
+These have public source declarations but have not been proved by this report.
+The rejected paths below are not evidence that central token reuse is impossible.
+Also distinguish snapshot reads from refresh-capable resolution: metadata must
+not refresh, but merely reading a committed access snapshot is not itself a
+refresh. Routine-renewal tests will keep one account; account replacement has
+its own generation-refusal scenario.
+
 ## Execution and safety
 
 The exact opt-in command was run with explicit installed paths:

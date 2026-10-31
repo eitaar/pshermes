@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node ESM, existing `node:test`/native fixture infrastructure, pinned Pi AI 1.4.0 OAuth, protected files and cross-process exclusion, existing dsh WebUI/Gateway, native Pi Provider extension and Hermes credential-helper candidate.
 
-**Spec:** [Approved-for-planning design](../specs/2026-10-31-central-codex-auth-design.md), [source research](../../research/2026-10-31-central-codex-auth.md), [canonical tracker #20](https://github.com/eitaar/pshermes/issues/20). The owner subsequently authorized Native inline implementation. Real login and rollout remain separately gated. Task 1 is now [BLOCKED by native/provider contracts](../../verification/2026-10-31-codex-native-contract.md); Tasks 2–4 have not started.
+**Spec:** [Approved-for-planning design](../specs/2026-10-31-central-codex-auth-design.md), [source research](../../research/2026-10-31-central-codex-auth.md), [canonical tracker #20](https://github.com/eitaar/pshermes/issues/20). The owner subsequently authorized Native inline implementation. Real login and rollout remain separately gated. Task 1 is now [BLOCKED by native/provider contracts](../../verification/2026-10-31-codex-native-contract.md); Tasks 2–4 have not started. Its remaining native work is specified in the [request-time renewal contract plan](2026-10-31-codex-request-renewal-contracts.md), reflecting the owner's confirmed requirement to renew during long tasks.
 
 ## Global Constraints
 
@@ -17,6 +17,7 @@
 - “Standalone Pi and its auth/settings files are not touched.”
 - “No arbitrary credential commands, OAuth client IDs, redirect URIs, auth URLs, aliases or token-bearing proxy endpoints may come from YAML/browser input.”
 - “Preflight performs no refresh/network probe.”
+- Before **every native model API request**, including tool-loop continuations, check current access auth and refresh centrally only when needed. User-turn/session-start checks alone are insufficient; routine renewal requires no user re-login or manual restart.
 - “Local logout is not OpenAI-side revocation and cannot recall access tokens already used by an accepted native request.”
 - Canonical OAuth provider: `openai-codex`; wire API: `openai-codex-responses`; native endpoint: `https://chatgpt.com/backend-api`; reuse Pi AI **1.4.0** OAuth, not invented wire authentication.
 - Canonical private store: adjacent `oauth.json`; API-key secrets remain in adjacent `.env`. POSIX directory/file `0700`/`0600`; restrict Windows ACL before writing secret bytes.
@@ -29,7 +30,7 @@
 1. A rotated token response lost before commit must never cause another process to reuse the old refresh token (Tasks 2–3).
 2. A stale login/refresh/lock holder must not overwrite a newer generation or resurrect logout (Tasks 2–3).
 3. Native status/catalog/initialization must not secretly refresh, leak tokens, report wrong subscription semantics or consult standalone Pi (Task 1).
-4. A native access-token cache must not admit a new managed turn after account replacement/logout (Task 1 and mandatory integration supplement).
+4. Native caches must neither skip expiry checks for later model calls inside a turn nor admit requests after account replacement/logout (Task 1, request-time renewal contract supplement, and mandatory integration supplement).
 5. Disabled-provider bootstrap, malformed secret inputs, broken permissions and private artifacts must not turn into partial startup or secret-bearing output (Tasks 2–4).
 
 ---
@@ -61,9 +62,11 @@ Do not export an auth-token command as a user-facing CLI. A future Hermes helper
 
 ### Task 1: Prove native consumption and provider contract; freeze the integration Interfaces
 
-**Files:** Create `test/codex-native-contract.test.js`, `fixtures/codex-native-contract.mjs`, `docs/verification/2026-10-31-codex-native-contract.md`.
+**Current checkpoint:** The fixture, tests and report already exist; do not redo their missing-file RED. Seven enabled cases last ran with three passes and four failures. These expose rejected candidate paths, not impossibility of central refresh. Execute the linked request-time renewal contract plan for this task's remaining native work; retain the provider-use and stopped-owner gates below.
 
-**Interfaces:** A fixture-only `probeCodexContract({harness, mode, credential, signal}) -> {nativeProvider, nativeApi, model, refreshCalls, dispatchCalls, subscription, nativeTurnAccepted, cacheObservations}`. Modes are `catalog`, `request`, `after-generation-change`. This is a test helper, not a product abstraction. Fake `credential` contains no real account data. Actual provider calls are intercepted before dispatch; outbound network is forbidden in the child environment.
+**Files:** Modify `test/codex-native-contract.test.js`, `fixtures/codex-native-contract.mjs`, `fixtures/codex-hermes-client.py`, and `docs/verification/2026-10-31-codex-native-contract.md`.
+
+**Interfaces:** Existing fixture-only `probeCodexContract({harness, mode})`, with `reference`, `record`, `client`, and planned `renewal` modes. Use fixture-owned dummy credentials only, never caller-supplied tokens/endpoints. The supplement specifies measured counters and exact native signatures. Metadata may read an access-only committed snapshot, but may not call refresh-capable central `resolve` or a provider. Actual outbound network is intercepted/forbidden.
 
 - [ ] **Step 1: Write failing exact native contract assertions.**
 
@@ -155,6 +158,8 @@ assert.equal(afterFailedCommit.state, 'reauth-required')
 assert.equal(statusJson.includes(fakeRefreshToken), false)
 ```
 
+Also add `successive model calls in one turn renew under the same account and generation`: fake time crosses the 300000-ms validity margin between resolves; the first token and refreshed token differ but the verified account and adopted generation remain equal. Assert one central refresh, no native refresh and zero returned auth after publication failure. Account replacement is a separate generation-change refusal, not a normal refresh fixture.
+
 Also assert no automatic retry after network ambiguity or 429, no reuse after aborted request, preserved old grant on login failure, another process seeing the marker cannot return cached auth, lock loss cannot report success, signal cancellation before dispatch makes zero token calls, and SDK error bodies/codes cannot escape into user output. Choose fake generation IDs that satisfy the store schema.
 
 - [ ] **Step 2: Run RED.** Run `node --test packages/pshermes-hermes-adapter/test/codex-auth.test.js`; expect new Interface/state assertions to fail, without actual login/refresh.
@@ -198,7 +203,7 @@ Native device code/verified authorization URL may appear only in the explicitly 
 Once Task 1 produces exact working native signatures, write a separate plan using those signatures and reviewed contract artifacts. Do not replace this section with invented implementations now. It must implement all of the following before #20's OAuth journey can be accepted:
 
 1. **Registry/projection:** mutually exclusive API-key vs `{auth:{type:'oauth'}}` schema, central vault read as a stale-input guard, fixed native Codex protocol handling, per-Harness exclusions/defaults/reasoning and deliberate shadow refusal. Update every API-key env collection (`startup.js`, `index.js`, generator) to filter non-API-key providers; never introduce an `undefined` environment key. No OAuth token dotenv copies, no unsupported explicit dsh protocol, no forced Off. Enabled missing/uncertain OAuth refuses publication globally; disabled/not-yet-registered OAuth allows login/bootstrap. The canonical model catalog stays registry-owned, not silently synced from remote/native discovery.
-2. **Native consumers:** managed-only Pi extension coexists with change observer and native extensions; dsh verified metadata/request auth Seam; trusted private Hermes helper uses 12-second total deadline and emits only access auth/expiry to the captured pipe. Preserve verified native subscription/account metadata, absolute-path shell quoting, provider identity and direct transport. Clear/conflict-check only managed shadows, preserve unrelated credentials and standalone Pi.
+2. **Native consumers:** implement only the native extension/HTTP hooks proven by Task 1's request-time renewal supplement. Each model API call, including tool-loop continuation and supported auxiliary paths, obtains current central access auth before dispatch; native consumers never receive a refresh grant. A per-turn `submit` guard or rewriting native files without proving live adoption does not satisfy this. The managed-only Pi extension coexists with change observer/native extensions; dsh metadata reads are refresh-free; any private Hermes helper uses a 12-second total deadline and access-auth/expiry-only captured output. Preserve subscription/account metadata, trusted absolute-path quoting, provider identity and direct transport; no routine restart. Clear/conflict-check only managed shadows, preserve unrelated credentials and standalone Pi.
 3. **Admission:** a provider-scoped controller atomically checks busy status/takes a hold when starting a WebUI replacement/logout; no new Codex turns can start during the flow. Cancellation releases a hold only if generation is unchanged. Committed login/logout invalidates adopted native generations; cached credentials cannot admit new turns until explicit safe application/restart. Cover native dsh sends, owned followup, slash commands that may infer and background native request entry points—not only credential resolution. Do not intercept/replace another Agent Loop or promise to revoke already-dispatched requests. If the native seams cannot enforce this, stop for a design change.
 4. **Auth routes/card:** existing origin/owner authentication, exact Origin/CSRF validation, bounded bodies, no-store, one pending flow per provider/installation, owner-bound flow IDs, max ten minutes/provider expiry, cancellation/disposal and discarded late completion. CLI and Host coordinate mutation through the same store/generation; CLI refuses a live owner. Device-code and browser-PKCE are explicit user choices. Preserve SDK state validation and temporary registered loopback handling. Native manual-answer routes exist only with a real supported typed prompt; never persist sensitive answers in browser storage. No public credential-export endpoint or passwords/MFA collection.
 5. **Bootstrap and apply UX:** small global pshermes auth card only, not a second app/full Phase 3 dashboard. Initial login stores a grant without changing the registry/defaults. Model registration/application remains the explicit stopped workflow. Display stored vs apply-required vs reauth-required honestly; no inference entitlement claims, no restart/fallback automation.
@@ -210,5 +215,5 @@ The second-stage plan must name exact files/functions/tests after Gate 1; until 
 
 - Spec §§1–5: Tasks 1–3; §6 CLI: Task 4; §6 WebUI and grant admission: mandatory second stage; §7 native integration: Gate 1 plus second stage; §8: separate Hermes plan; §§9–10 review/provider gates retained.
 - Shared Interface check: `StoreState`, `tx.commit`, `store.withLogin`, `PublicAuthStatus`, generation semantics and CLI `runAuthCommand` agree across these tasks. Fixture Interfaces are test-only.
-- Five Review Focus classes each have a named first-stage test; native cache enforcement remains an explicit required second-stage acceptance, not a green first-stage claim.
+- Five Review Focus classes each have a named first-stage test. The request-time renewal supplement now requires native long-turn/cached-client proof before freezing production signatures; production admission and durable auth integration still require second-stage acceptance.
 - The owner selected Native inline execution. Task 1 produced a red contract gate; no real auth operation or product auth implementation has been performed. Recommended order: Hermes correction, then OAuth contract gate, then core and the frozen integration supplement if the gate passes.
