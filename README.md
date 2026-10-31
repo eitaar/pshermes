@@ -12,6 +12,15 @@ See [MVP implementation scope](docs/MVP.md), [ADR-0132](docs/adr/0132-prioritize
 
 The WebUI dropdown offers **pshermes** (model-first routing), **Hermes**, **Pi**, and **DeepSeek Harness** (explicit runtime choices). Configured dsh/Hermes/Pi models can start new conversations; an unmapped model never falls back to a guessed harness. The bounded local PoC also creates Hermes conversations, streams replies with thinking/tool history, resumes the same native conversation after a Host restart, supports Stop, and keeps ordinary dsh sessions working. See [verification and limits](docs/verification/2026-10-22-new-hermes-conversations.md). Hermes conversations show read-only native approval metadata rather than misleading dsh permission controls; this uses a pinned-UI CSS workaround, not permission enforcement ([verification](docs/verification/2026-10-23-hermes-settings.md)). Pi-owned chat is now available as a local preview over native Pi 1.4.0 RPC, with the stock model/effort selector, Stop, reasoning and tool history ([verification and limits](docs/verification/2026-10-23-pi-webui.md)). Cross-runtime history migration, permission editing, and Hermes delegation to Pi/dsh are **not yet complete**; this is not production-ready.
 
+## Central configuration (Phase 1)
+
+Opt in to the [central Model/Provider Registry startup workflow](docs/central-model-configuration.md)
+for one YAML inventory, adjacent `.env`, strict preflight and native Pi/Hermes/dsh
+projections. Use its `pshermes` startup entry point with stopped runtimes; a
+configuration defect refuses startup rather than falling back to native settings.
+Migration is explicit. Runtime generation/restart/recovery management (Phase 2)
+and the WebUI dashboard (Phase 3) are not included.
+
 ## Model-driven dropdown
 
 Set `modelRoutes` in the `pshermes-hermes-adapter` plugin configuration:
@@ -54,7 +63,9 @@ fallback. Existing conversations are not converted.
 
 Hermes receives a per-session model/provider override; its global config is not
 changed. dsh uses its native model-selection operation, which also saves the
-native default, just like its own model picker. The native `/model` UI uses the
+native default, just like its own model picker, **in legacy mode**. The optional
+central startup workflow suppresses that persistent-default side effect while
+retaining native session selection. The native `/model` UI uses the
 same pshermes selection path; direct model-selection RPCs are not intercepted.
 The client integration adapts pinned dsh model-directory, blank-restore and
 new-session methods, not the ModelSelect UI or the native inference factory. See

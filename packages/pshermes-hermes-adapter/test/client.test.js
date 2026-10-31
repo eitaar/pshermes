@@ -376,6 +376,31 @@ test('Pi opens its owned endpoint, shows its own label and retains the standard 
   routed.dispose()
 })
 
+test('explicit Pi uses its eligible catalog and keeps Pi when choosing River DeepSeek', async () => {
+  const id = 'session-pshermes-pi-manual'
+  const calls = []
+  const nativeCatalog = { load: async () => {}, reasoningFor() {}, store: { getSnapshot: () => ({ status: 'ready', value: {
+    groups: [{ id: 'dsh-only', models: [{ id: 'unavailable' }] }], failures: [],
+  } }) } }
+  const directory = { catalog: nativeCatalog, projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() } }
+  const models = ['glm', 'deepseek'].map(model => ({ model, harness: 'pi', provider: 'river', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }))
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-pi-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] }, async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) })
+    return Response.json(url.endsWith('/models') ? { models } : url.includes('/settings?')
+      ? { model: 'glm', reasoningEffort: 'off' } : { sessionId: 'session-pshermes-pi-deepseek' })
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  assert(calls.some(call => call.url === '/api/pshermes/pi/models'), 'manual Pi must not use the global dsh routing catalog')
+  assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['river'])
+  assert.equal((await directory.sessions.selectModel({ model: 'deepseek', provider: 'river', reasoningEffort: 'off' })).ok, true)
+  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/pi/sessions', body: { model: 'deepseek', workspaceId: 'work', reasoningEffort: 'off' } })
+  assert.deepEqual(h.opened, ['session-pshermes-pi-deepseek'])
+  h.dispose()
+})
+
 test('native model-load and selection failures surface without opening or falling back', async () => {
   const id = 'session-pshermes-model-failed'
   const state = {}

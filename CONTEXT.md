@@ -100,6 +100,10 @@ A failed relocation of the canonical configuration directory that leaves all psh
 
 Whether a registered model may be projected into a particular managed agent runtime. Every supported runtime is eligible by default unless explicitly excluded; pshermes assumes its supported runtimes are compatible rather than performing per-model cross-harness compatibility discovery. Eligibility is distinct from a routing decision and does not establish actual provider access.
 
+### Canonical Model Provider
+
+The provider of an API model offering and its associated credentials, independent of the Harness chosen to execute a model. Native provider aliases and Harness names do not create additional canonical providers.
+
 ### Canonical Model ID
 
 A stable pshermes identity for one model offered through a particular provider, distinct from its runtime-specific identifiers and from the runtime chosen to execute it. Offerings of the same upstream model through different providers have distinct Canonical Model IDs.

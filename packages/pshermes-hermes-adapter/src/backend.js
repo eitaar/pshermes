@@ -45,11 +45,11 @@ export async function discoverBackend() {
 }
 
 /** Start only when no live owner exists. Shutdown stops only our own process. */
-export async function startBackend(binary, token, log) {
+export async function startBackend(binary, token, log, environment = {}) {
   const attached = await discoverBackend()
   if (attached) return attached
   const child = spawn(binary, ['serve', '--host', '127.0.0.1', '--port', '0'], {
-    env: { ...process.env, HERMES_DASHBOARD_SESSION_TOKEN: token },
+    env: { ...process.env, ...environment, HERMES_DASHBOARD_SESSION_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   })
   let exited = false

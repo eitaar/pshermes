@@ -7,11 +7,11 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning,
-  harness = 'hermes', respondUI, discard }) {
+  harness = 'hermes', defaultModel, respondUI, discard }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   const defaultRoute = () => {
-    const entry = Object.entries(config.modelRoutes ?? {}).find(([, route]) => route.harness === harness)
+    const entry = Object.entries(config.modelRoutes ?? {}).find(([model, route]) => route.harness === harness && (defaultModel === undefined || model === defaultModel))
     if (!entry) throw new Error(`No model configured for ${harness}`)
     return { model: entry[0], provider: entry[1].provider, reasoningEffort: entry[1].reasoningEfforts?.[0] }
   }
@@ -35,18 +35,26 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       ctx.logger('pshermes').warn('Could not restore %s view %s: workspace is missing; history retained', harness, sessionId)
     }
   }
-  const create = async (workspaceId, modelRoute) => {
+  const create = async (workspaceId, modelRoute, manual = false) => {
     const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
     if (workspaceId !== undefined && !workspace) throw new Error('Workspace is no longer available')
     const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
     let mode = harness
-    if (modelRoute) mode = harness === 'pi' ? 'model-pi' : 'model'
+    if (modelRoute && !manual) mode = harness === 'pi' ? 'model-pi' : 'model'
     if (harness === 'pi') modelRoute ??= defaultRoute()
     const sessionId = `session-pshermes-${mode}-${randomUUID()}`
     await mappings.rememberView(sessionId, { cwd, ...(modelRoute ? { modelRoute } : {}) })
     await attach(sessionId, cwd, modelRoute)
     return { sessionId }
   }
+  const models = Object.entries(config.modelRoutes ?? {}).filter(([, route]) => route.harness === harness)
+    .map(([model, route]) => ({ model, harness, provider: route.provider,
+      reasoning: { efforts: (route.reasoningEfforts ?? []).map(id => ({ id, name: id === 'off' ? 'Off' : id })) },
+    }))
+  if (harness === 'pi') ctx.effect(() => ctx.connection.fetch.register({
+    path: `${basePath}/models`, methods: ['GET'], requestBody: 'buffered',
+    fetch: () => Response.json({ models }, { headers: { 'cache-control': 'no-store' } }),
+  }), 'pshermes-pi.models-route')
   ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/sessions`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
@@ -58,14 +66,25 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: 'Invalid JSON' }, { status: 400 })
       }
       if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => key !== 'workspaceId')
+        || Object.keys(input).some(key => !(harness === 'pi' ? ['workspaceId', 'model', 'reasoningEffort'] : ['workspaceId']).includes(key))
         || (input.workspaceId !== undefined && (typeof input.workspaceId !== 'string' || !input.workspaceId || input.workspaceId.length > 256))) {
         return Response.json({ error: 'Expected an optional workspaceId' }, { status: 400 })
       }
       if (input.workspaceId !== undefined && !ctx.workspaceRegistry.get(input.workspaceId)) {
         return Response.json({ error: 'Workspace is no longer available' }, { status: 400 })
       }
-      try { return Response.json(await create(input.workspaceId), { status: 201 }) }
+      let modelRoute
+      if (harness === 'pi' && input.model !== undefined) {
+        const selected = models.find(entry => entry.model === input.model)
+        if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
+          return Response.json({ error: 'Choose an eligible Pi model and reasoning effort' }, { status: 400 })
+        }
+        modelRoute = { model: selected.model, provider: selected.provider,
+          ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
+      } else if (input.reasoningEffort !== undefined) {
+        return Response.json({ error: 'Choose a model before its reasoning effort' }, { status: 400 })
+      }
+      try { return Response.json(await create(input.workspaceId, modelRoute, true), { status: 201 }) }
       catch (error) {
         ctx.logger('pshermes').error('Could not create %s conversation: %s', harness, error.message)
         return Response.json({ error: `Could not create ${harness} conversation; no prompt was sent` }, { status: 503 })

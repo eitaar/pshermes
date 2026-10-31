@@ -1,0 +1,44 @@
+# Copy to an installation-wide directory OUTSIDE Git as models.yml.
+# Replace every example value with verified native/provider configuration.
+# Put EXAMPLE_API_KEY only in the adjacent canonical .env (never here).
+version: 1
+providers:
+  example:
+    baseUrl: https://api.example.invalid/v1
+    api: openai-completions
+    apiKeyEnv: EXAMPLE_API_KEY
+    # native: {pi: example, hermes: example, dsh: example}
+models:
+  example/basic-v1:
+    provider: example
+    model: example-model
+    name: Example model
+    capabilities:
+      input: [text]
+      contextWindow: 64000
+      maxTokens: 4096
+      reasoning: []
+    # exclude: [hermes]
+    # For a reasoning model, list its actual provider values above and declare
+    # exact maps, e.g. native.pi.reasoning: {high: provider-high}.
+    # Unsupported native efforts stay unavailable.
+    # Hermes accepts identity maps only.
+defaults:
+  pi: example/basic-v1
+  hermes: example/basic-v1
+  dsh: example/basic-v1
+# Existing exact-native-ID routing; independent from distribution eligibility.
+modelRoutes:
+  example-model:
+    harness: pi
+    provider: example
+    reasoningEfforts: [off]
+runtimes:
+  # Windows paths: replace USER/profile with your existing native homes.
+  # On POSIX use absolute /home/... paths instead.
+  pi:
+    directory: C:/Users/USER/.pi/agent
+  hermes:
+    directory: C:/Users/USER/AppData/Local/hermes
+  dsh:
+    configFile: C:/Users/USER/.dsh/profiles/pshermes-poc/cordis.patch.yml

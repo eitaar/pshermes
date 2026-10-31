@@ -4,7 +4,49 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
-## Latest installed checkpoint: Pi Stop follow-up
+## Central model/provider configuration: Phase 1 preview (PR #19)
+
+The startup-only [Central Model Registry workflow](central-model-configuration.md)
+implements ADR-0137 preflight, adjacent canonical `.env` references, native
+Pi/Hermes/dsh projections and existing `modelRoutes` integration. Migration is
+explicit and requires stopped runtimes; invalid central configuration never
+falls back to old native settings. Unmanaged native configuration is preserved,
+and centrally managed dsh session selections no longer save the native default.
+
+The full package test run passes **330/340**, zero failures and ten opt-in
+browser skips. Installed Pi/dsh schema checks, check-only CLI success, real Pi
+RPC startup without inference, Cordis default-service isolation and Hermes'
+native provider normalizer pass. Failure cases verify refusal before publication
+or Host launch. See [verification evidence and limits](verification/central-model-phase1.md).
+
+Independent Standards/Spec review found three source defects, now corrected:
+empty Pi reasoning maps fail preflight; excluded managed credential references
+are removed from the Host's inherited environment; model withdrawal with unowned
+fields refuses before publication with explicit migration guidance. These review
+fixes are source-only, not installed in the running preview. Their failing tests
+now pass, including removal/exclusion and repair in Pi/Hermes/dsh; the revised
+diff has not yet had a second independent review.
+
+An authorized, unmerged PR #19 preview is installed in `pshermes-poc` from
+immutable adapter release `c5cd9e6`. The River migration now uses one canonical
+`river` provider and the owner-selected existing dsh credential across all three
+native projections. DeepSeek routes to dsh and GLM routes to Pi independently of
+that shared provider. Authenticated catalog checks and the rendered pshermes
+picker show one River group without legacy provider aliases; fresh dsh/Pi
+sessions work and native Pi reports `river` / GLM / Off / ready without inference.
+The explicit **Pi** mode now uses Pi distribution eligibility rather than the
+global routing preference: selecting River DeepSeek creates a fresh Pi-owned
+conversation and reaches `river` / DeepSeek / Off / ready. The real-browser check
+confirms the mode stays Pi, while pshermes mode still uses DeepSeek → dsh.
+Existing history prefixes and the standalone Pi configuration were preserved;
+old sessions pinned to removed provider aliases are not silently rebound.
+
+This preview is not generation-correlated Configuration Activation. **Phase 2**
+generation/state, live admission/drift, restart/recovery management and **Phase 3**
+WebUI dashboard/editing remain unimplemented. Use the documented stopped-runtime
+workflow rather than editing or rotating central settings during managed work.
+
+## Earlier installed checkpoint: Pi Stop follow-up
 
 PR #14 is merged as `f7b0fc1`; `pshermes-poc` now points at frozen release
 `main-f7b0fc1`, including the runtime cancellation repair and the command Stop

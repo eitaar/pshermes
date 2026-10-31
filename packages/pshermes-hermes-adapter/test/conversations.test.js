@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, modelRoutes,
-  harness = 'hermes', beforePublish, deleting = [] } = {}) {
+  harness = 'hermes', defaultModel, beforePublish, deleting = [] } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -27,7 +27,7 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default', modelRoutes }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, discard, harness,
+    readSettings, setReasoning, discard, harness, defaultModel,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -62,6 +62,38 @@ test('owner create endpoint publishes two independent Hermes views without touch
   assert.deepEqual([...h.views.keys()], [a.sessionId, b.sessionId])
   await h.disposeAll()
   assert.equal(h.routes.has(CREATE_PATH), false)
+})
+
+test('explicit Pi catalogs eligible models, validates selection and preserves Pi identity across restore', async () => {
+  const modelRoutes = { deepseek: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] },
+    glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] } }
+  const h = await host({ harness: 'pi', modelRoutes, defaultModel: 'glm' })
+  const catalogRoute = h.routes.get('/api/pshermes/pi/models')
+  assert(catalogRoute, 'explicit Pi needs a catalog independent of the global model-to-harness mapping')
+  const catalog = await catalogRoute.fetch()
+  assert.equal(catalog.headers.get('cache-control'), 'no-store')
+  assert.deepEqual((await catalog.json()).models.map(({ model, harness, provider }) => ({ model, harness, provider })), [
+    { model: 'deepseek', harness: 'pi', provider: 'river' }, { model: 'glm', harness: 'pi', provider: 'river' },
+  ])
+  const post = body => h.routes.get('/api/pshermes/pi/sessions').fetch(new Request('http://localhost/api/pshermes/pi/sessions', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  for (const body of [{ model: 'missing' }, { model: 'deepseek', reasoningEffort: 'max' }, { model: 'deepseek', provider: 'other' },
+    { model: 'deepseek', harness: 'dsh' }, { reasoningEffort: 'high' }, { model: 'deepseek', workspaceId: 'missing' }]) {
+    assert.equal((await post(body)).status, 400)
+  }
+  assert.equal(h.published.length, 0)
+  assert.equal((await post({})).status, 201)
+  assert.equal(h.mountedOptions[0].modelRoute.model, 'glm', 'configured Pi default must not become the first distributed model')
+  const response = await post({ model: 'deepseek', reasoningEffort: 'high' })
+  assert.equal(response.status, 201)
+  const { sessionId } = await response.json()
+  assert.match(sessionId, /^session-pshermes-pi-/)
+  assert.deepEqual(h.views.get(sessionId).modelRoute, { model: 'deepseek', provider: 'river', reasoningEffort: 'high' })
+  assert.equal(h.published.at(-1).agentPreset, 'pshermes-pi-owned')
+  const restored = await host({ harness: 'pi', modelRoutes, defaultModel: 'glm', saved: [[sessionId, h.views.get(sessionId)]] })
+  assert.deepEqual(restored.mountedOptions[0].modelRoute, h.views.get(sessionId).modelRoute)
+  await restored.disposeAll(); await h.disposeAll()
 })
 
 test('the brand mark is served read-only from the package asset', async () => {

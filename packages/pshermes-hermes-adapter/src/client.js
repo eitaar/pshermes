@@ -216,8 +216,8 @@ window.__ModuleLoader__.load({
 
     exports.inject = ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'modelDirectories']
     exports.apply = ctx => {
-      const createModelSession = async (selection, workspaceId) => {
-        const response = await fetch('/api/pshermes/sessions', {
+      const createModelSession = async (selection, workspaceId, manualPi = false) => {
+        const response = await fetch(manualPi ? '/api/pshermes/pi/sessions' : '/api/pshermes/sessions', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: selection.model, ...(workspaceId === undefined ? {} : { workspaceId }),
             ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
@@ -239,6 +239,7 @@ window.__ModuleLoader__.load({
         const directory = originalDirectoryFor.call(this, sessionId)
         if ((!sessionId.startsWith('session-pshermes-model-') && !sessionId.startsWith('session-pshermes-pi-')) || adapted.has(directory)) return directory
         adapted.add(directory)
+        const manualPi = sessionId.startsWith('session-pshermes-pi-')
         const nativeCatalog = directory.catalog
         const nativeProjected = directory.projected
         const nativeSessions = directory.sessions
@@ -255,7 +256,7 @@ window.__ModuleLoader__.load({
           store: { getSnapshot: () => {
             const state = nativeCatalog.store.getSnapshot()
             if (!state.value) return state
-            const groups = state.value.groups.map(group => ({ ...group, models: group.models.map(model => {
+            const groups = (manualPi ? [] : state.value.groups).map(group => ({ ...group, models: group.models.map(model => {
               const route = routes.find(route => route.harness !== 'dsh' && route.provider === group.id && route.model === model.id)
               return route ? { ...model, reasoning: route.reasoning } : model
             }) }))
@@ -269,7 +270,7 @@ window.__ModuleLoader__.load({
           async load() {
             try {
               await nativeCatalog.load()
-              const response = await fetch('/api/pshermes/models', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+              const response = await fetch(manualPi ? '/api/pshermes/pi/models' : '/api/pshermes/models', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
               if (!response.ok) throw new Error('モデル対応表を取得できませんでした')
               const result = await response.json()
               if (!Array.isArray(result.models)) throw new Error('モデル対応表を確認できませんでした')
@@ -317,7 +318,7 @@ window.__ModuleLoader__.load({
               return { ok: true, value: { selected: hermesSelection } }
             }
             const workspaces = ctx.workspaces.list.getSnapshot().items
-            await createModelSession(selection, currentWorkspace(workspaces, sessionId))
+            await createModelSession(selection, currentWorkspace(workspaces, sessionId), manualPi)
             return { ok: true, value: {} }
           } catch (error) {
             return { ok: false, error: { code: 'pshermes/model-selection', message: error.message } }

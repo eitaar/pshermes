@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 const CHANGE_EXTENSION = fileURLToPath(new URL('./pi-change-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
-export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot }) {
+export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir }) {
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
   const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
   if (version !== '1.4.0') throw new Error('Pi adapter requires the verified Pi 1.4.0 RPC protocol')
@@ -19,7 +19,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
     '--extension', CHANGE_EXTENSION,
     '--provider', modelRoute.provider, '--model', modelRoute.model]
   const child = spawn(process.execPath, args, { cwd, windowsHide: true,
-    env: { ...process.env, PI_MANAGED_INSTALL_ROOT: root }, stdio: ['pipe', 'pipe', 'pipe'] })
+    env: { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }, stdio: ['pipe', 'pipe', 'pipe'] })
   return connectPi(child, { onUI, onExit })
 }
 
