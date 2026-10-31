@@ -83,6 +83,15 @@ modelRoutes:
     reasoningEfforts: [off, low, medium, high, xhigh]
 ```
 
+The explicit **Pi** mode uses all models distributed to Pi, not only models whose
+model-first route prefers Pi. Its stock picker reads that Pi-eligible catalog;
+selecting DeepSeek creates a fresh **Pi-owned** conversation, with exact Pi
+reasoning options, instead of returning to DeepSeek's default dsh route. The
+configured Pi default still applies when starting Pi without selecting a model.
+Existing conversations are not rebound. In legacy mode without a central
+registry, explicit Pi choices remain limited to explicitly configured Pi routes.
+The **pshermes** mode still follows the global Model–Harness Lookup Table.
+
 Both models still project to all eligible runtimes under that one provider.
 Changing these routes does not change the provider, credentials, model inventory
 or per-runtime defaults. Omit provider `native` overrides when the common name

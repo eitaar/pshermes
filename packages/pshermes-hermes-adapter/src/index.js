@@ -60,7 +60,13 @@ export async function apply(ctx, config = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
+  // Explicit Pi choices use distribution eligibility, not the model-first routing preference.
+  const piConfig = central ? { ...config, modelRoutes: Object.fromEntries(central.entries.pi.map(entry => [entry.model, {
+    harness: 'pi', provider: entry.provider, reasoningEfforts: Object.keys(entry.reasoning).filter(level =>
+      entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null)),
+  }])) } : config
+  const pi = await installConversations(ctx, piConfig, { harness: 'pi', mappings: piMappings,
+    defaultModel: central?.entries.pi.find(entry => entry.id === central.registry.defaults.pi).model,
     mount: async options => {
       const handle = await mountAgent(ctx, options, { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
       piHandles.set(options.sessionId, handle)
