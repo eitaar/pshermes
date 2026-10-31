@@ -13,19 +13,23 @@ explicit and requires stopped runtimes; invalid central configuration never
 falls back to old native settings. Unmanaged native configuration is preserved,
 and centrally managed dsh session selections no longer save the native default.
 
-The full package test run passes **320/330**, zero failures and ten opt-in
+The full package test run passes **322/332**, zero failures and ten opt-in
 browser skips. Installed Pi/dsh schema checks, check-only CLI success, real Pi
 RPC startup without inference, Cordis default-service isolation and Hermes'
 native provider normalizer pass. Failure cases verify refusal before publication
 or Host launch. See [verification evidence and limits](verification/central-model-phase1.md).
 
 An authorized, unmerged PR #19 preview is installed in `pshermes-poc` from
-immutable adapter release `0137231`. The River migration now uses one canonical
+immutable adapter release `c5cd9e6`. The River migration now uses one canonical
 `river` provider and the owner-selected existing dsh credential across all three
 native projections. DeepSeek routes to dsh and GLM routes to Pi independently of
 that shared provider. Authenticated catalog checks and the rendered pshermes
 picker show one River group without legacy provider aliases; fresh dsh/Pi
 sessions work and native Pi reports `river` / GLM / Off / ready without inference.
+The explicit **Pi** mode now uses Pi distribution eligibility rather than the
+global routing preference: selecting River DeepSeek creates a fresh Pi-owned
+conversation and reaches `river` / DeepSeek / Off / ready. The real-browser check
+confirms the mode stays Pi, while pshermes mode still uses DeepSeek → dsh.
 Existing history prefixes and the standalone Pi configuration were preserved;
 old sessions pinned to removed provider aliases are not silently rebound.
 

@@ -142,6 +142,45 @@ require a new conversation for further sends. No history rewriting, implicit
 rebinding, paid inference, provider authentication check, full Hermes serve
 startup or generation-correlated Configuration Activation is established.
 
+## Explicit Pi model-selection correction
+
+Provider consolidation did not fix a separate existing routing bug: the explicit
+Pi mode still fetched the global model-to-Harness catalog and sent a DeepSeek
+selection to the model-first creation endpoint, which chose dsh. The owner
+reported that exact WebUI path. An installed-client reproduction and two new
+client/owner-endpoint regressions failed before the correction.
+
+The fix keeps the stock selector and separates its data/action path by mode:
+
+- Explicit Pi reads a Pi-eligible catalog derived from the central native Pi
+  projection, with exact native reasoning options. It does not inherit dsh-only
+  models from the native dsh catalog or require a global Pi routing preference.
+- Its validated existing Pi creation endpoint accepts the selected model and
+  effort, derives the provider server-side and creates a new `session-pshermes-pi-`
+  view. Unknown models, arbitrary providers/Harnesses and unsupported efforts
+  are refused before publication. Existing views/histories are never rebound.
+- Pi-owned mounts and effort changes use that same eligible model table. Starting
+  Pi without choosing a model still uses its central default GLM, not whichever
+  model happened to be first in the distributed inventory. Model-driven
+  pshermes routing remains unchanged: DeepSeek → dsh, GLM → Pi.
+
+The full installed-package suite passes **332 total, 322 passed, 0 failed,
+10 opt-in browser skips, 0 TODO**. Changed-path diagnostics retain style hints
+and inconclusive push-only checks; this is not a blanket clean-LSP claim.
+
+Authorized idle-only deployment uses immutable production commit `c5cd9e6`;
+all 37 installed adapter files match its source. Native preflight remains
+idempotent without modifying the central key/model definitions. Authenticated
+checks verify Pi catalog membership, DeepSeek native ready / River / Off,
+High → Off changes and invalid-selection refusal, without sending a prompt.
+The separate real-browser reproduction now succeeds: choose **Pi**, choose
+River DeepSeek in the stock selector, observe the mode still Pi and Pi RPC
+ready. The actual browser-selected session's settings report River / DeepSeek /
+Off / ready. All 95 pre-restart Pi display history prefixes remain preserved;
+all 99 current mapped display logs pass strict read-only validation. Standalone
+Pi configuration is unchanged. No inference, provider reachability test, history
+migration or generation-correlated Configuration Activation is claimed.
+
 ## Delivery limits
 
 - This is an explicit **stopped-runtime startup** workflow, not a live apply API.
