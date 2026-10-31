@@ -14,14 +14,55 @@ before every model API request, including within a tool loop. The
 now tests existing native extension candidates: dsh's `llm/stream` waterfall plus
 access-snapshot reference reads, Pi's metadata/request auth split without a dummy
 stored grant, and Hermes ProviderProfile client extras plus HTTP request hooks.
-These have public source declarations but have not been proved by this report.
+At that planning checkpoint these were source-supported candidates, not positive
+execution evidence. The follow-up measurements below supersede that checkpoint
+only for the paths explicitly exercised.
 The rejected paths below are not evidence that central token reuse is impossible.
 Also distinguish snapshot reads from refresh-capable resolution: metadata must
 not refresh, but merely reading a committed access snapshot is not itself a
 refresh. Routine-renewal tests will keep one account; account replacement has
 its own generation-refusal scenario.
 
-## Execution and safety
+## Request-time renewal follow-up: Pi
+
+The selected Pi candidate now passes **4/4** enabled Pi cases (including the
+older direct-transport case), zero failures and zero skips. Three new assertions
+were observed failing before the fixture implementation, then passing.
+
+A real native coding-agent `AgentSession` receives one `prompt`; its intercepted
+Codex SSE response calls the harmless `renewal_tick` tool. The native tool loop
+executes that tool, advances fixture time from 0 to 400000 ms, then makes its own
+second model request. The fake authority renews token A (expiry 600000) to token B
+before that request. Both tokens belong to the same fake account. The session ID
+is unchanged: **one prompt, one tool call, two request-auth checks, one central
+renewal, zero native refreshes/credential writes/process restarts**.
+
+Registration uses `createAgentSessionServices` with an inline
+`pi.registerProvider(Provider)` factory before model selection. The registered
+provider retains native Codex streams/models and OAuth subscription metadata;
+`auth.apiKey.check` returns metadata without resolving access auth, and
+`auth.apiKey.resolve` delegates to the central fixture. The native CredentialStore
+is empty; no synthetic stored OAuth grant is needed. `isUsingSubscription` stays
+true. The actual pshermes change-observer file is loaded beside this extension
+through the native resource loader, not reimplemented by the test.
+
+A subsequent direct `ModelRuntime.completeSimple` call also resolves current
+auth. A deliberately failed central renewal and a replaced grant generation both
+produce native error results without another intercepted HTTP request. Native
+login/refresh/store mutation callbacks are trapped. Transport is native Codex
+**SSE**; WebSocket coverage is not established. This does not implement durable
+central storage, private helper IPC, production admission or owner deployment.
+
+The installed-native default suite at this checkpoint passed **330/350**, zero
+failures and **20 skips** (ten contract opt-ins plus ten existing browser cases).
+That baseline does not prove the still-incomplete dsh/Hermes selected paths.
+Fixture startup issues were resolved without native patches: installed Pi uses
+`typebox`, not the older example's `@sinclair/typebox`; the existing observer must
+load through Pi's aliased extension loader; and installed `bindExtensions` needs
+an explicit `{}` bindings object. These were fixture/API-usage failures, not
+provider failures. SDK documentation and connected examples/declarations were read.
+
+## Historical execution and safety
 
 The exact opt-in command was run with explicit installed paths:
 

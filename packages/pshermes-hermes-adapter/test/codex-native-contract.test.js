@@ -24,6 +24,38 @@ test('native Pi preserves Codex subscription and direct transport', { skip: !ena
   assert.equal(value.nativeTurnAccepted, false, 'old adopted generation must refuse before another request')
 })
 
+test('Pi checks central auth for the next model call within one turn', { skip: !enabled }, async () => {
+  const result = await probe('pi', 'renewal')
+  assert.equal(result.promptSubmissions, 1)
+  assert.equal(result.toolCalls, 1)
+  assert.equal(result.loopRequests, 2)
+  assert.equal(result.loopRefreshCalls, 1)
+  assert.equal(result.loopRequestChecks, 2)
+  assert.equal(result.sameSession, true)
+  assert.equal(result.restartCalls, 0)
+  assert(result.requests.slice(0, 2).every(r => r.bearerMatches && r.accountMatches && r.model === 'gpt-6.1-sol' && r.reasoning === 'high'))
+  assert.equal(result.observerLoaded, true)
+})
+
+test('Pi metadata remains subscription auth without a copied grant', { skip: !enabled }, async () => {
+  const result = await probe('pi', 'renewal')
+  assert.equal(result.subscription, true)
+  assert.equal(result.storedCredentials, 0)
+  assert.equal(result.nativeRefreshCalls, 0)
+  assert.equal(result.metadataResolveCalls, 0)
+  assert.equal(result.offSupported, false)
+  assert.equal(result.registeredBeforeSelection, true)
+})
+
+test('Pi blocks a changed generation and failed renewal before transport', { skip: !enabled }, async () => {
+  const result = await probe('pi', 'renewal')
+  assert.equal(result.directRequestChecked, true)
+  assert.equal(result.refusedAfterGrantChange, true)
+  assert.equal(result.refusedAfterRefreshFailure, true)
+  assert.equal(result.nativeRefreshCalls, 0)
+  assert.equal(result.restartCalls, 0)
+})
+
 test('native dsh consumes central request auth without an explicit protocol override', { skip: !enabled }, async () => {
   const value = await probe('dsh')
   assert.equal(value.nativeProvider, 'openai-codex')
