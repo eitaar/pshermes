@@ -181,6 +181,50 @@ all 99 current mapped display logs pass strict read-only validation. Standalone
 Pi configuration is unchanged. No inference, provider reachability test, history
 migration or generation-correlated Configuration Activation is claimed.
 
+## Independent review corrections (source only)
+
+Independent Standards and Spec reviews of `a9ae1d1...4cc47fd` reported three
+unique P1 findings. Parent-run disposable proofs reproduced all three without
+owner-file changes or inference. The correction scope and evidence are:
+
+1. **Empty Pi reasoning map:** preflight previously accepted a Pi-eligible
+   default with `native.pi.reasoning: {}` when its model-first route used dsh;
+   native schemas accepted it, but Pi startup had no allowed effort. Every
+   enabled Pi-eligible model now requires a nonempty map. An omitted map still
+   gives the explicit off default. Excluded Pi projections need no usable map.
+   The startup-boundary regression failed before the fix and now verifies
+   refusal before publication or Host launch.
+2. **Inherited excluded credentials:** the Host previously retained registered
+   providers' excluded/disabled credential references from its inherited shell
+   environment. Launch now removes those references first and supplies only
+   eligible dsh values, preserving unrelated variables and the parent object.
+   Windows comparison is case-insensitive. The regression failed before the fix
+   and now covers excluded, disabled, stale, mixed-case and shared references.
+   This is scoped removal of registered variables, not a claim that every
+   arbitrary or formerly registered shell secret is filtered.
+3. **Withdrawal with unowned fields:** removing owned fields such as Pi's model
+   `id` could leave an invalid metadata-only entry. The owner chose explicit
+   conflict refusal rather than automatic deletion or archival of manual data.
+   Preparation now detects retained unowned fields for removed/excluded models
+   and returns redacted migration guidance before any native publication.
+   Six cases cover Pi/Hermes/dsh and removal/exclusion. Native files and the
+   ownership manifest stay byte-identical on refusal; explicit manual migration
+   permits schema-valid withdrawal and idempotent publication. Clean withdrawals
+   and preservation of metadata on models that remain managed still pass.
+
+The fresh full installed-package suite passes **340 total, 330 passed,
+0 failed, 10 opt-in browser skips, 0 TODO** on Windows. Installed Pi/dsh schemas,
+Pi RPC without inference, Cordis composition and Hermes normalization remain
+covered. `git diff --check` passes. Active changed-path diagnostics retain an
+existing prototype-pollution scanner warning in the guarded `set` helper and
+inconclusive push-only results; no blanket clean-LSP claim is made.
+
+These fixes have not been deployed over the working immutable `c5cd9e6` preview.
+No live restart, owner-configuration changes, browser acceptance rerun or
+provider inference was performed for this correction. The revised diff has not
+yet had a second independent review; the previous review's merge block is not
+silently converted into independent approval.
+
 ## Delivery limits
 
 - This is an explicit **stopped-runtime startup** workflow, not a live apply API.

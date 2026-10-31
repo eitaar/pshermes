@@ -24,8 +24,12 @@ export async function runStartup(options, deps = {}) {
   if (!options.stopped) defect('startup', 'stop all affected runtimes and pass --stopped explicitly; live application is not supported in Phase 1')
   if (await (deps.discover ?? discoverBackend)()) defect('startup', 'Hermes is already running; stop it explicitly before projecting configuration')
   await (deps.publish ?? publishModelConfiguration)(plan)
+  const launchEnvironment = { ...env }
+  const environmentKey = key => process.platform === 'win32' ? key.toUpperCase() : key
+  const managedKeys = new Set(Object.values(plan.registry.providers).map(provider => environmentKey(provider.apiKeyEnv)))
+  for (const key of Object.keys(launchEnvironment)) if (managedKeys.has(environmentKey(key))) delete launchEnvironment[key]
   return (deps.launch ?? launch)({ entry: options.dshEntry, profile: options.profile, args: options.args ?? [],
-    env: { ...env, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory },
+    env: { ...launchEnvironment, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory },
   })
 }
 function launch({ entry, profile, args, env }) {

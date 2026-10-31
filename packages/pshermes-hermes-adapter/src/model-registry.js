@@ -82,6 +82,7 @@ export function validateRegistry(registry, secrets) {
       if (Object.entries(reasoning).some(([level, value]) => value === null ? !['off', 'none'].includes(level) : !capabilities.reasoning.includes(value))) defect(location, 'reasoning mapping must name a declared provider value')
       if (harness === 'hermes' && Object.entries(reasoning).some(([level, value]) => level !== value && !(level === 'none' && value === null))) defect(location, 'Hermes session reasoning supports only exact native/wire spellings')
       if (provider.enabled === false || model.exclude?.includes(harness)) continue
+      if (harness === 'pi' && !Object.keys(reasoning).length) defect(`${location}.native.pi.reasoning`, 'Pi requires at least one representable reasoning effort')
       const namespace = provider.native?.[harness] ?? model.provider
       const nativeProvider = harness === 'hermes' ? `custom:${namespace}` : namespace
       if (entries[harness].some(entry => entry.provider === nativeProvider && entry.model === model.model)) defect(`${location}.native.${harness}`, 'native model identity collision; configure a distinct provider namespace')

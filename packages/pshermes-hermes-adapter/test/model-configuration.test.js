@@ -114,6 +114,51 @@ test('withdrawal removes prior managed fields and scoped secrets, not unmanaged 
   assert.equal(parse(output(plan, 'config.yaml')).providers.local.models['local-model'] !== undefined, true)
 })
 
+for (const harness of ['pi', 'hermes', 'dsh']) for (const withdrawal of ['remove', 'exclude']) {
+  test(`${harness} ${withdrawal} with unowned model metadata refuses before publication until explicitly migrated`, async t => {
+    const f = await fixture(t)
+    f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra' }
+    f.registry.modelRoutes.extra = { harness: 'dsh', provider: 'river' }
+    await f.save()
+    const initial = await prepareModelConfiguration(f.directory)
+    await publishModelConfiguration(initial)
+    const file = harness === 'pi' ? join(f.pi, 'models.json') : harness === 'hermes' ? join(f.hermes, 'config.yaml') : f.dsh
+    const native = harness === 'pi' ? JSON.parse(await readFile(file, 'utf8')) : parse(await readFile(file, 'utf8'))
+    const provider = harness === 'dsh' ? native.find(row => row.id === 'llm-pi-ai').config.providers.river : native.providers.river
+    const model = harness === 'hermes' ? provider.models.extra : provider.models.find(model => model.id === 'extra')
+    model.headers = { 'X-Unmanaged': 'private-metadata-do-not-log' }
+    const saveNative = () => writeFile(file, harness === 'pi' ? JSON.stringify(native) + '\n' : stringify(native))
+    await saveNative()
+    const originals = await Promise.all(initial.writes.map(async ({ file }) => [file, await readFile(file, 'utf8')]))
+    if (withdrawal === 'remove') {
+      delete f.registry.models['river/extra']; delete f.registry.modelRoutes.extra
+    } else {
+      f.registry.models['river/extra'].exclude = [harness]
+      if (harness === 'dsh') f.registry.modelRoutes.extra = { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] }
+    }
+    await f.save()
+    let calls = 0
+    await assert.rejects(runStartup(f.options, { ...f.deps, publish: () => { calls++ }, launch: () => { calls++ } }), error =>
+      error.message.includes(`native.${harness}`) && /withdrawn model retains unmanaged fields; explicitly migrate/.test(error.message)
+      && !error.message.includes('private-metadata-do-not-log'))
+    assert.equal(calls, 0)
+    for (const [file, before] of originals) assert.equal(await readFile(file, 'utf8'), before)
+    // The operator, not preflight, migrates these values before explicitly retrying.
+    delete model.headers
+    await saveNative()
+    const repaired = await prepareModelConfiguration(f.directory)
+    if (process.env.PSHERMES_DSH_ENTRY) await validateNativeConfiguration(repaired, process.env.PSHERMES_DSH_ENTRY)
+    const pi = JSON.parse(output(repaired, 'models.json'))
+    const hermes = parse(output(repaired, 'config.yaml'))
+    const dsh = parse(output(repaired, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config
+    if (withdrawal === 'remove' || harness === 'pi') assert(!pi.providers.river.models.some(model => model.id === 'extra'))
+    if (withdrawal === 'remove' || harness === 'hermes') assert.equal(hermes.providers.river.models.extra, undefined)
+    if (withdrawal === 'remove' || harness === 'dsh') assert(!dsh.providers.river.models.some(model => model.id === 'extra'))
+    await publishModelConfiguration(repaired)
+    assert((await prepareModelConfiguration(f.directory)).writes.every(write => write.before === write.content))
+  })
+}
+
 test('one provider projects both models to every harness independently of their routes', async t => {
   const f = await fixture(t)
   f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra' }
@@ -189,6 +234,28 @@ for (const [name, change] of badEdits) test(`${name} refuses initialization befo
   assert.equal(await readFile(f.dsh, 'utf8'), original)
 })
 
+test('empty Pi reasoning maps fail before publication even when the model-first route uses dsh', async t => {
+  const f = await fixture(t)
+  f.registry.modelRoutes.basic = { harness: 'dsh', provider: 'river' }
+  f.registry.models['river/basic'].native = { pi: { reasoning: {} } }
+  await f.save()
+  const original = await readFile(f.dsh, 'utf8')
+  let calls = 0
+  await assert.rejects(runStartup(f.options, { ...f.deps,
+    publish: () => { calls++ }, launch: () => { calls++ },
+  }), /Pi requires at least one representable reasoning effort/)
+  assert.equal(calls, 0)
+  assert.equal(await readFile(f.dsh, 'utf8'), original)
+  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
+  // An excluded Pi projection needs no usable Pi effort; its replacement default does.
+  f.registry.models['river/basic'].exclude = ['pi']
+  f.registry.models['river/pi-default'] = { ...structuredClone(f.registry.models['river/basic']), model: 'pi-default', exclude: [], native: {} }
+  f.registry.defaults.pi = 'river/pi-default'
+  f.registry.modelRoutes['pi-default'] = { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] }
+  await f.save()
+  assert.equal((await prepareModelConfiguration(f.directory)).entries.pi.length, 1)
+})
+
 test('missing/empty adjacent keys reject despite matching shell credentials; disabled providers need no key', async t => {
   const f = await fixture(t)
   const before = process.env.RIVER_API_KEY
@@ -248,6 +315,33 @@ test('check-only is read-only; successful startup publishes before handing scope
   assert.equal(calls[0].env.PSHERMES_MODEL_CONFIG_DIR, f.directory)
   const plan = await prepareModelConfiguration(f.directory)
   assert.equal(plan.writes.every(write => write.content === write.before), true)
+})
+
+test('Host launch removes inherited managed secrets before supplying only eligible dsh credentials', async t => {
+  const f = await fixture(t)
+  f.registry.providers.second = { ...f.registry.providers.river, apiKeyEnv: 'SECOND_KEY' }
+  f.registry.providers.disabled = { ...f.registry.providers.river, apiKeyEnv: 'DISABLED_KEY', enabled: false }
+  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other', exclude: ['dsh'] }
+  f.registry.modelRoutes.other = { harness: 'pi', provider: 'second', reasoningEfforts: ['off'] }
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nSECOND_KEY=second-canonical-secret\n', { mode: 0o600 })
+  const env = { ...f.deps.env, RIVER_API_KEY: 'stale-key', SECOND_KEY: 'excluded-shell-key', DISABLED_KEY: 'disabled-shell-key', UNMANAGED: 'keep' }
+  if (process.platform === 'win32') env.second_key = 'case-variant-shell-key'
+  const before = { ...env }
+  let captured
+  await runStartup(f.options, { ...f.deps, env, launch: async request => { captured = request.env; return { exitCode: 0 } } })
+  assert.equal(captured.RIVER_API_KEY, 'canonical-test-secret')
+  assert.equal(Object.hasOwn(captured, 'SECOND_KEY'), false)
+  assert.equal(Object.hasOwn(captured, 'DISABLED_KEY'), false)
+  if (process.platform === 'win32') assert.equal(Object.hasOwn(captured, 'second_key'), false)
+  assert.equal(captured.UNMANAGED, 'keep')
+  assert.deepEqual(env, before, 'scoping must not mutate the parent environment')
+  assert.doesNotMatch(output(await prepareModelConfiguration(f.directory), join('generated', 'dsh.env')), /SECOND_KEY|DISABLED_KEY|second-canonical-secret/)
+  // A shared reference stays available when another eligible provider needs it.
+  f.registry.providers.river.apiKeyEnv = 'SECOND_KEY'
+  await f.save()
+  await runStartup(f.options, { ...f.deps, env, launch: async request => { captured = request.env; return { exitCode: 0 } } })
+  assert.equal(captured.SECOND_KEY, 'second-canonical-secret')
 })
 
 test('live native owner, missing stopped acknowledgement, wrong home/profile or native schema failure prevents all writes', async t => {

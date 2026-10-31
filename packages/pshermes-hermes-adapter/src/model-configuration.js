@@ -90,6 +90,14 @@ function remove(tree, path) {
 function projection(tree, assignments, oldPaths, location, conflicts) {
   const current = new Set(assignments.map(([path]) => JSON.stringify(path)))
   for (const path of oldPaths) if (!current.has(JSON.stringify(path))) remove(tree, path)
+  const currentModels = new Set(assignments.filter(([path]) => path[0] === 'providers' && path[2] === 'models').map(([path]) => JSON.stringify(path.slice(0, 4))))
+  for (const path of oldPaths) {
+    if (path[0] !== 'providers' || path[2] !== 'models') continue
+    const modelPath = path.slice(0, 4)
+    if (!currentModels.has(JSON.stringify(modelPath)) && get(tree, modelPath) !== undefined) {
+      defect(location, 'withdrawn model retains unmanaged fields; explicitly migrate those fields before retrying startup')
+    }
+  }
   for (const [path, value] of assignments) {
     const before = get(tree, path)
     if (before !== undefined && !isDeepStrictEqual(before, value)) conflicts.add(location)
