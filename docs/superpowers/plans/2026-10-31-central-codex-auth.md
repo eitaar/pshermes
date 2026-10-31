@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node ESM, existing `node:test`/native fixture infrastructure, pinned Pi AI 1.4.0 OAuth, protected files and cross-process exclusion, existing dsh WebUI/Gateway, native Pi Provider extension and Hermes credential-helper candidate.
 
-**Spec:** [Approved-for-planning design](../specs/2026-10-31-central-codex-auth-design.md), [source research](../../research/2026-10-31-central-codex-auth.md), [canonical tracker #20](https://github.com/eitaar/pshermes/issues/20). Design approval is recorded; execution, real login and rollout are not authorized.
+**Spec:** [Approved-for-planning design](../specs/2026-10-31-central-codex-auth-design.md), [source research](../../research/2026-10-31-central-codex-auth.md), [canonical tracker #20](https://github.com/eitaar/pshermes/issues/20). The owner subsequently authorized Native inline implementation. Real login and rollout remain separately gated. Task 1 is now [BLOCKED by native/provider contracts](../../verification/2026-10-31-codex-native-contract.md); Tasks 2–4 have not started.
 
 ## Global Constraints
 
@@ -211,4 +211,4 @@ The second-stage plan must name exact files/functions/tests after Gate 1; until 
 - Spec §§1–5: Tasks 1–3; §6 CLI: Task 4; §6 WebUI and grant admission: mandatory second stage; §7 native integration: Gate 1 plus second stage; §8: separate Hermes plan; §§9–10 review/provider gates retained.
 - Shared Interface check: `StoreState`, `tx.commit`, `store.withLogin`, `PublicAuthStatus`, generation semantics and CLI `runAuthCommand` agree across these tasks. Fixture Interfaces are test-only.
 - Five Review Focus classes each have a named first-stage test; native cache enforcement remains an explicit required second-stage acceptance, not a green first-stage claim.
-- No execution method selected, no real auth operation or product implementation performed. Review both plans before choosing execution. Recommended order: Hermes correction, then OAuth contract gate, then core and the frozen integration supplement if the gate passes.
+- The owner selected Native inline execution. Task 1 produced a red contract gate; no real auth operation or product auth implementation has been performed. Recommended order: Hermes correction, then OAuth contract gate, then core and the frozen integration supplement if the gate passes.
