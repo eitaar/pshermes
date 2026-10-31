@@ -59,6 +59,23 @@ test('choosing a mapped model selects its runtime and model before opening a new
   assert.deepEqual(h.calls.at(-1), ['hermes', 'work', { model: 'solar-test', provider: 'nous' }])
 })
 
+test('models sharing River keep one provider while selecting different harnesses', async () => {
+  const h = host({
+    deepseek: { harness: 'dsh', provider: 'river' },
+    glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] },
+  })
+  const catalog = await (await h.routes.get('/api/pshermes/models').fetch()).json()
+  assert.deepEqual(catalog.models.map(({ model, harness, provider }) => ({ model, harness, provider })), [
+    { model: 'deepseek', harness: 'dsh', provider: 'river' },
+    { model: 'glm', harness: 'pi', provider: 'river' },
+  ])
+  assert.equal((await h.post({ model: 'deepseek' })).status, 201)
+  assert.equal(h.calls.at(-1)[0], 'select')
+  assert.equal(h.calls.at(-1)[1].provider, 'river')
+  assert.equal((await h.post({ model: 'glm', reasoningEffort: 'off' })).status, 201)
+  assert.deepEqual(h.calls.at(-1), ['pi', undefined, { model: 'glm', provider: 'river', reasoningEffort: 'off' }])
+})
+
 test('unmapped models, client-selected harnesses, paths, sessions and invalid workspaces never create anything', async () => {
   const h = host()
   for (const input of [null, [], {}, { model: 'unknown' }, { model: 'solar-test', harness: 'dsh' },

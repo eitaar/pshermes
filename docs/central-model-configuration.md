@@ -64,6 +64,41 @@ Existing installations remain unchanged until they explicitly adopt central mode
 - Existing conflicting managed fields are reported by section in check-only, without values. Backups are operator-managed. Outputs are fully prepared first; each is staged on the same filesystem, synced and atomically renamed. POSIX mode is `0600`; Windows staging ACLs are restricted to the current user's SID **before secret bytes are written**. Unmanaged directory ACLs are not rewritten.
 - Publication is **not a cross-file transaction**. If staging fails, no target is replaced; an OS failure during the rename sequence can leave some targets updated. Startup is refused, temporary files are cleaned up, and the operator must inspect/repair and explicitly retry while stopped. No automatic restoration/fallback is claimed. External writers racing after preflight are not made transactional.
 
+## One provider, independent model routing
+
+Do not split a provider into Harness-specific registrations such as `river-dsh`
+and `river-pi` merely because the selected models run on different Harnesses.
+With one chosen River account/key, declare one `providers.river`, use canonical
+model identities such as `river/deepseek` and `river/glm`, and choose execution
+independently:
+
+```yaml
+modelRoutes:
+  deepseek-ai/DeepSeek-V4.1-Flash-1017:
+    harness: dsh
+    provider: river
+  zai-org/GLM-5.3-Flash:
+    harness: pi
+    provider: river
+    reasoningEfforts: [off, low, medium, high, xhigh]
+```
+
+Both models still project to all eligible runtimes under that one provider.
+Changing these routes does not change the provider, credentials, model inventory
+or per-runtime defaults. Omit provider `native` overrides when the common name
+works; Hermes' `custom:river` spelling is native syntax, not a second provider.
+Legacy native names must not be presented as additional canonical providers.
+
+If existing native River keys differ, explicitly choose the common credential
+with the owner before consolidating; do not silently choose a billing account.
+Back up native settings and preserve relevant unowned compatibility fields during
+the stopped migration. The ownership manifest removes only previously owned
+fields: explicitly migrate obsolete unowned alias settings too, rather than
+leaving an incomplete shadow provider. Never rewrite stored native session
+identities or histories to make a rename appear transparent. Sessions pinned to
+a removed native provider may require a new conversation for further sends;
+automatic history/session migration is not part of Phase 1.
+
 ## Editing after migration / failure recovery
 
 Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, run `--check`, repair all errors, then explicitly start with `--stopped`. Removed/excluded owned fields and scoped secret copies are withdrawn on that startup. Histories are not rewritten or deleted.
@@ -74,7 +109,7 @@ If preflight fails, no native targets are changed and no Host is launched. Do no
 
 - **Phase 2:** Active/Pending/Failed/Drift records, exact generation/startup association, safe explicit restart orchestration, runtime admission gates for live registry edits or credential rotation, retiring/historical model policy, drift checks, last-known-good recovery and directory migration management. No automatic restart, hot reload, automatic fallback or cross-runtime recovery transaction.
 - **Phase 3:** the pshermes WebUI dashboard, registry/secret editor, diffs, status and restart controls. No standalone/recovery WebUI or second application.
-- No paid inference, provider credential-validity/reachability/entitlement test, live owner-profile rollout, automatic native import or native session/history migration.
+- No paid inference, provider credential-validity/reachability/entitlement test, automated owner-profile rollout, automatic native import or native session/history migration.
 
 This bounded startup implementation does not claim all Q1–Q66 behavior. In particular, running-instance invalidation/rotation is not enforced until Phase 2; operators must use the stopped workflow above.
 

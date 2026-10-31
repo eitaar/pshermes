@@ -114,6 +114,35 @@ test('withdrawal removes prior managed fields and scoped secrets, not unmanaged 
   assert.equal(parse(output(plan, 'config.yaml')).providers.local.models['local-model'] !== undefined, true)
 })
 
+test('one provider projects both models to every harness independently of their routes', async t => {
+  const f = await fixture(t)
+  f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra' }
+  f.registry.modelRoutes.extra = { harness: 'dsh', provider: 'river' }
+  f.registry.defaults.dsh = 'river/extra'
+  await f.save()
+  const first = await prepareModelConfiguration(f.directory)
+  for (const harness of ['pi', 'hermes', 'dsh']) {
+    assert.deepEqual(first.entries[harness].map(entry => [entry.providerId, entry.provider, entry.model]),
+      ['basic', 'extra'].map(model => ['river', harness === 'hermes' ? 'custom:river' : 'river', model]))
+    assert.deepEqual(first.environments[harness], { RIVER_API_KEY: 'canonical-test-secret' })
+  }
+  for (const provider of [
+    JSON.parse(output(first, 'models.json')).providers.river,
+    parse(output(first, 'config.yaml')).providers.river,
+    parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers.river,
+  ]) assert.deepEqual(Array.isArray(provider.models) ? provider.models.map(model => model.id) : Object.keys(provider.models), ['basic', 'extra'])
+  f.registry.modelRoutes.basic = { harness: 'dsh', provider: 'river' }
+  f.registry.modelRoutes.extra = { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] }
+  await f.save()
+  const swapped = await prepareModelConfiguration(f.directory)
+  assert.deepEqual(swapped.entries, first.entries)
+  assert.deepEqual(swapped.environments, first.environments)
+  for (const suffix of ['models.json', 'settings.json', 'config.yaml']) assert.equal(output(swapped, suffix), output(first, suffix))
+  const dsh = parse(output(swapped, 'cordis.patch.yml'))
+  assert.deepEqual(dsh.find(row => row.id === 'llm-pi-ai'), parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai'))
+  assert.deepEqual(dsh.find(row => row.id === 'pshermes-hermes-adapter').config.modelRoutes, f.registry.modelRoutes)
+})
+
 test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {
   const f = await fixture(t)
   f.registry.models['river/basic'].capabilities.reasoning = ['low', 'high', 'provider-max']

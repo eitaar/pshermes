@@ -88,6 +88,60 @@ Live rollout must additionally verify actual service activation, authenticated
 routes and rendered UI before being reported ready; composition alone is not
 that evidence.
 
+## River identity consolidation follow-up
+
+The initial owner migration incorrectly split one River provider into canonical
+`river-dsh` and `river-pi` entries and exposed native names `river`,
+`pshermes-river-pi` and `custom-river-ai` in the stock picker. The different
+existing keys explained the migration choice but did not justify making Harness
+selection part of provider identity. The owner explicitly selected the existing
+dsh River key as the shared credential.
+
+The correction is configuration-only: existing registry projection and routing
+already support one `river` provider, two provider-scoped models and independent
+DeepSeek → dsh / GLM → Pi routes. No production module, replacement picker,
+dependency or new service was needed. Added regressions verify both models
+project to all three runtimes with one credential, changing only routes leaves
+the provider/model projections unchanged, and model selection chooses different
+Harnesses without changing provider identity.
+
+The latest full installed-package run passes **330 total, 320 passed, 0 failed,
+10 browser skips, 0 TODO**. An explicit real-browser check was performed separately
+against the owner's authorized PR #19 preview; those ten opt-in tests remain skips.
+
+Owner-preview evidence:
+
+- Protected backups of 15 configuration/input files before any owner edits.
+  Isolated copies passed installed native-schema validation and idempotent
+  publication before stopping the Host.
+- Fresh authenticated session listing confirmed no running work before the one
+  explicit stop/restart. Windows task-tree termination reported already-exited
+  descendants; target process absence and port 3080 closure were checked before
+  publication, rather than treating its exit status as proof of a safe stop.
+- All three managed projections use `river` (Hermes route spelling
+  `custom:river`) and one adjacent credential reference. Old managed aliases
+  were removed; Pi's legacy compatibility metadata was retained under `river`.
+  Unrelated native models/providers/settings remain preserved.
+- After restart, authenticated native catalog and pshermes routes show one River
+  group and `provider: river` for both model routes, without catalog failures.
+- Fresh dsh and Pi sessions were created without changing the managed default.
+  The actual native Pi child reached ready with River / GLM / Off; no prompt or
+  provider-inference request was submitted.
+- In the rendered pshermes picker, one `river` group contains both models.
+  Selecting GLM opens a Pi-owned conversation and displays GLM / Off, without
+  requiring a separate provider or manual Harness selection.
+- All 91 pre-migration Pi display history prefixes were preserved. Strict
+  read-only validation also passed after the rollout. Standalone Pi
+  `models.json`, `settings.json` and `auth.json` remained byte-identical.
+
+Private backup, credential-comparison and browser evidence stays outside Git.
+The installed production code remains immutable `0137231`; this follow-up adds
+tests, terminology and migration guidance. PR #19 remains unmerged. Existing
+sessions retain their historical native provider identity; a removed alias can
+require a new conversation for further sends. No history rewriting, implicit
+rebinding, paid inference, provider authentication check, full Hermes serve
+startup or generation-correlated Configuration Activation is established.
+
 ## Delivery limits
 
 - This is an explicit **stopped-runtime startup** workflow, not a live apply API.
@@ -103,5 +157,6 @@ that evidence.
 - Outputs are staged first and individually atomically replaced; failure during
   the multi-file rename sequence can require manual reconciliation. There is no
   last-known-good transaction/recovery or automatic restart/retry.
-- No Phase 3 dashboard/editor, browser acceptance, real Hermes startup, provider
-  authentication/entitlement check, paid inference or live installation claim.
+- No Phase 3 dashboard/editor, full browser acceptance matrix, real Hermes
+  startup, provider authentication/entitlement check or paid inference. The
+  bounded owner-preview checks above are not generation-correlated activation.
