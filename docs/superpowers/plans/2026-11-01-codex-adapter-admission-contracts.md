@@ -10,7 +10,7 @@
 
 **Spec:** [Current owner amendment](../specs/2026-10-31-central-codex-auth-design.md#current-owner-amendment--2026-11-01). Previous mechanism checkpoint: `506b244`.
 
-**Executed checkpoint:** Task 1 is BLOCKED by a real native history-count/projection mismatch after same-model credential adoption (raw count 5, projected messages 4). The strict production fingerprint is unchanged; do not weaken it or patch Hermes to pass. Task 2's actual Pi RPC composition passes, including warm renewal and persisted-session reconnect. Combined opt-in result: 1 pass, 1 fail; default suite: 330 pass, 38 skip, zero fail. See the [transport checkpoint](../../verification/2026-10-31-codex-native-contract.md#actual-adapter-transport-checkpoint--2026-11-01). No final completion or review is claimed.
+**Executed follow-up:** Actual Hermes/Pi Adapter cases pass 2/2 (zero skip); unchanged-native mechanism cases pass 3/3; default installed-native-enabled suite passes 334/372 with zero fail and 38 opt-in/browser skips. The original count-5/messages-4 failure is preserved as red evidence. pshermes now verifies a mismatched display count against the existing authenticated, read-only native HTTP export, without changing `historyFingerprint` or native code. The raw fallback refuses ancestry, incomplete/invalid snapshots and HTTP/size failures; normal legacy hashes are unchanged. See the [raw-export follow-up](../../verification/2026-10-31-codex-native-contract.md#native-raw-export-follow-up--2026-11-01). Final review/checkpoint confirmation remains pending; this is not production OAuth acceptance.
 
 ## Global Constraints
 
@@ -33,7 +33,7 @@
 
 **Files:** Add `fixtures/codex-adapter-contract.mjs`, `fixtures/codex-hermes-gateway.py`, `test/codex-adapter-contract.test.js`; dispatch a fixture-only gateway mode from `fixtures/codex-hermes-client.py` to reuse its audit guard.
 
-**Interfaces:** `probeCodexAdapter(harness) -> sanitized measurements`; existing `createRuntime(ctx, config, deps, emit)` and `connectGateway({host,port,token})`; native `tui_gateway.ws.handle_ws`, `session.create/resume/history`, `config.set/get`, `prompt.submit`.
+**Interfaces:** `probeCodexAdapter(harness) -> sanitized measurements`; existing `createRuntime(ctx, config, deps, emit)` and `connectGateway({host,port,token})`; native `tui_gateway.ws.handle_ws`, `session.create/resume/history`, `config.set/get`, `prompt.submit` and read-only `GET /api/sessions/{stored_id}/export`. The latter is needed because the native display projection hides model-switch markers; `GatewayClient.readCanonicalHistory` checks raw row identity/completeness and runtime rechecks projection stability. Only pshermes client/runtime code changes; no auth coordinator or Hermes patch is introduced.
 
 - [ ] Write opt-in failing assertions for real adapter create, same-session renewal through `config.set model`, actual socket reconnect/resume, matching native transport bearer/account, unchanged route/effort/history, and pre-dispatch refusals.
 - [ ] Run `PSHERMES_CODEX_CONTRACT=1 node --test --test-concurrency=1 --test-name-pattern=Hermes packages/pshermes-hermes-adapter/test/codex-adapter-contract.test.js`; confirm RED.
@@ -59,4 +59,4 @@
 
 ## Self-review
 
-All five Review Focus items belong to the transport assertions or explicit report limits above. No product auth/store/CLI or native patch adoption is planned. Existing user approval permits this offline verification; real login/rollout remains excluded.
+All five Review Focus items belong to the transport assertions or explicit report limits above. Ruling: use existing native raw HTTP export only for mismatched display counts, retaining strict fingerprint checks — avoids trusting a partial display transcript or adopting native modifications — older endpoints, lineage or unverifiable snapshots fail closed. Native close/resume was rejected because close can end child work. No product auth/store/CLI or native patch adoption is planned. Existing user approval permits this offline verification; real login/rollout remains excluded.

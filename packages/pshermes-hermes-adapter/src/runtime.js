@@ -19,6 +19,7 @@ export function createRuntime(ctx, config, deps, emit) {
   let client
   let connecting
   let nativeSessionId
+  let nativeStoredId
   let nativePreparing
   let lastTurn
   let revision = 0
@@ -55,6 +56,7 @@ export function createRuntime(ctx, config, deps, emit) {
       client = await deps.connectGateway({ host: backend.host, port: backend.port, token: backend.token ?? token })
       if (disposed) { client.close(); backend.stop(); throw new Error('Hermes adapter disposed') }
       nativeSessionId = undefined
+      nativeStoredId = undefined
       nativePreparing = undefined
       settings = undefined
       stopInfo?.()
@@ -78,7 +80,20 @@ export function createRuntime(ctx, config, deps, emit) {
     if (actual?.value !== effort) throw new Error('Hermes did not preserve the selected reasoning effort; no prompt was sent')
     if (settings) settings.reasoningEffort = actual.value
   }
-  const history = gateway => gateway.request('session.history', { session_id: nativeSessionId })
+  const history = async gateway => {
+    const params = { session_id: nativeSessionId }
+    const projected = await gateway.request('session.history', params)
+    if (Array.isArray(projected?.messages) && Number.isSafeInteger(projected.count)
+      && projected.count > projected.messages.length && gateway.readCanonicalHistory) {
+      const canonical = await gateway.readCanonicalHistory(nativeStoredId, projected.count)
+      const after = await gateway.request('session.history', params)
+      if (JSON.stringify(after) !== JSON.stringify(projected)) {
+        throw new Error('Hermes canonical history changed during export; recovery required')
+      }
+      return canonical
+    }
+    return projected
+  }
   const prepare = async gateway => {
     nativePreparing ??= (async () => {
       const { events } = await ctx.sessionQuery.readSession(sessionId)
@@ -92,6 +107,7 @@ export function createRuntime(ctx, config, deps, emit) {
           throw new Error('Hermes resume identity or idle state was not verified; recovery required')
         }
         nativeSessionId = resumed.session_id
+        nativeStoredId = storedId
         rememberSettings(resumed.info)
         verifyModel(resumed.info)
         if (historyFingerprint(await history(gateway)) !== saved.fingerprint) {
@@ -107,6 +123,7 @@ export function createRuntime(ctx, config, deps, emit) {
           ...(route?.reasoningEffort === undefined ? {} : { reasoning_effort: route.reasoningEffort }),
         })
         nativeSessionId = created?.session_id
+        nativeStoredId = created?.stored_session_id
         if (typeof nativeSessionId !== 'string') throw new Error('Hermes returned no native session id')
         rememberSettings(created.info)
         verifyModel(created.info)
@@ -302,6 +319,7 @@ export function createRuntime(ctx, config, deps, emit) {
           throw new Error('Hermes native session identity changed or is not idle; cannot discard')
         }
         nativeSessionId = resumed.session_id
+        nativeStoredId = storedId
         rememberSettings(resumed.info)
         await closeUnfinishedTurn(ctx, session, sessionId)
         // Adopt the current native history as the baseline so this view can continue; any

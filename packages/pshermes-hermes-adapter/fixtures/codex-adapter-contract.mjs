@@ -115,6 +115,7 @@ async function hermesProbe(root) {
       const raw = await connectGateway({ port: ready.port, token: 'fixture-gateway-access' })
       clients.push(raw)
       return { get closed() { return raw.closed }, onEvent: raw.onEvent.bind(raw), close: raw.close.bind(raw),
+        readCanonicalHistory: raw.readCanonicalHistory.bind(raw),
         async request(method, params) {
           if (['session.create', 'session.resume', 'prompt.submit'].includes(method)) {
             await auth.admit()
@@ -127,9 +128,6 @@ async function hermesProbe(root) {
           }
           calls.push(method)
           const result = await raw.request(method, params)
-          if (method === 'session.history' && result.count !== result.messages?.length) {
-            console.error(JSON.stringify({ historyCount: result.count, projectedCount: result.messages?.length }))
-          }
           if (method === 'session.create' || method === 'session.resume') adopted = published
           if (method === 'session.resume') nativeResumes++
           if (method === 'prompt.submit') { adopted = published; promptSubmissions++ }
@@ -141,7 +139,10 @@ async function hermesProbe(root) {
       mappings: shared.mappings, connectGateway: open,
       startBackend: async () => ({ port: ready.port, owned: false, stop() {} }),
     }, () => {})
-    const submit = text => runtime.submit({ requestId: text, content: [{ type: 'text', text }] })
+    const submit = async text => {
+      await auth.admit()
+      return runtime.submit({ requestId: text, content: [{ type: 'text', text }] })
+    }
     runtime = makeRuntime()
     await submit('First adapter input.')
     const stored = shared.mappings.get().storedId
@@ -153,12 +154,15 @@ async function hermesProbe(root) {
     const resumed = await runtime.readSettings()
     await submit('Third adapter input after reconnect.')
     const prior = await readFile(join(root, 'gateway-stats.json'), 'utf8')
+    const beforeRefusal = JSON.stringify({ mapping: shared.mappings.get(), events: shared.events })
     auth.fail()
     let refusedRefresh = false, refusedGeneration = false
     try { await submit('Must not dispatch failed renewal.') } catch { refusedRefresh = promptSubmissions === 3 }
     auth.replace()
     try { await submit('Must not dispatch another grant.') } catch { refusedGeneration = promptSubmissions === 3 }
     const stats = JSON.parse(await readFile(join(root, 'gateway-stats.json'), 'utf8'))
+    assert.equal(JSON.stringify({ mapping: shared.mappings.get(), events: shared.events }), beforeRefusal,
+      'refusal before submit must not mutate history or pending state')
     assert.equal(JSON.stringify(stats), JSON.stringify(JSON.parse(prior)), 'refusal must not change native requests')
     const primary = stats.requests.filter(request => request.primary)
     return { promptSubmissions, renewals: auth.renewals, nativeResumes, refusedRefresh, refusedGeneration,

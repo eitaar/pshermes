@@ -18,6 +18,7 @@ import requests
 uvicorn = import_module('uvicorn')
 fastapi = import_module('fastapi')
 WebSocket = fastapi.WebSocket
+Request = fastapi.Request
 
 # Supplied by the audit-guarded codex-hermes-client.py runner, not product code.
 fixture: SimpleNamespace = globals()['fixture']
@@ -101,7 +102,15 @@ auth = import_module('hermes_cli.auth')
 codex_auth = import_module('hermes_cli.auth_codex')
 server = import_module('tui_gateway.server')
 ws_module = import_module('tui_gateway.ws')
+session_routes = import_module('hermes_cli.web_routers.sessions')
 app = fastapi.FastAPI()
+
+
+@app.get('/api/sessions/{session_id}/export')
+async def history_export(session_id: str, request: Request):
+    if request.headers.get('X-Hermes-Session-Token') != 'fixture-gateway-access':
+        raise fastapi.HTTPException(status_code=401)
+    return await session_routes.export_session_endpoint(session_id, profile=None)
 
 
 @app.websocket('/api/ws')

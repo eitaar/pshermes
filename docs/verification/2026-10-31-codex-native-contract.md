@@ -8,7 +8,83 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
-## Actual Adapter transport checkpoint — 2026-11-01
+## Native raw-export follow-up — 2026-11-01
+
+The actual Adapter/Gateway/RPC cases now pass **2/2, zero skips** on unchanged
+installed Hermes/Pi. The earlier blocked checkpoint below is retained as the
+red regression record, not the current verdict. `canonical-transport-red.log`
+reproduces the count-5/messages-4 failure before the fix; the new authenticated
+export client test also failed before implementation.
+
+The smallest supported fix is in pshermes `src/gateway.js` and `src/runtime.js`,
+not Hermes and not its canonical history. When and only when native
+`session.history` reports more raw rows than projected messages, the Gateway
+client reads native `GET /api/sessions/{stored_id}/export`. It sends the same
+process token in `X-Hermes-Session-Token`, forbids redirects, limits the read to
+five seconds/16 MiB, and never includes response contents in parser errors.
+Native exports stream **all stored rows**, including the hidden switch marker
+and full tool/API content. The reader verifies exact stored ID, row ownership,
+positive ordered unique IDs, explicit active flags and full active-row count
+against the native RPC count. The runtime re-reads the display projection after
+export and refuses a changed snapshot, then passes the complete active raw rows
+to the **unchanged strict `historyFingerprint`**. A partial export is not accepted
+and no native response is replaced with a fabricated transcript.
+
+Normal equal-count histories retain the existing projection fingerprint verbatim;
+there is no mapping migration or silent re-baseline of an established view.
+The pre-existing projection-only/tool-output limitation on that normal path is
+unchanged. Raw fallback does not convert every legacy checkpoint into a full
+canonical digest.
+
+The fixture exposes the **unchanged native REST export handler** alongside the
+unchanged native WebSocket handlers, with private fixture-header authentication;
+it does not simulate exported rows or claim full dashboard authentication.
+Same-model reselect still uses native `config.set`, including its hidden marker.
+It now settles and resumes the same stored session for a third input, retaining
+model/provider/High and first-input context. Both harnesses refuse refresh failure
+and replaced grants **before `runtime.submit`**, with unchanged native requests,
+mapping/pending state and display events. There is no native refresh or native process restart for
+routine renewal (the separate Pi transport-reconnect test deliberately replaces
+its RPC child). The prior-input auto-title/cached-auxiliary observation
+below remains a limit, not an all-request token-adoption proof.
+
+**Explicit limits:** a single-session export does not prove compression ancestry,
+so a nonempty `parent_session_id` refuses this fallback. Missing endpoints,
+malformed/truncated exports, wrong IDs, missing active flags, count disagreement,
+redirects and oversized bodies also fail closed. Compressed/branched sessions,
+named-profile multiplex, export consistency under concurrent out-of-band writes,
+and background/auxiliary-cache invalidation are not qualified by this slice.
+These refusals do not delete/repair history or fall back to stale auth. No actual
+OAuth store/helper/publication/admission coordinator has been delivered.
+
+A proposed `session.close`/`resume` credential reset was rejected on source
+inspection: native close runs end hooks, commits memory and can interrupt child
+work. It was **not** adopted as routine OAuth renewal.
+
+Fresh evidence after the fix:
+
+- Actual Adapter cases: **2/2 pass**, zero skip.
+- Unchanged-native mechanism cases: **3/3 pass**, zero skip.
+- Default installed-native-enabled combined-package suite: **334/372 pass**, zero
+  fail, **38 skip** (28 opt-in contracts plus ten browser cases); this is not a
+  substitute for enabled acceptance. The adapter's own `npm test --
+  --test-concurrency=1` also passes **314/352**, zero fail/38 skip; the combined
+  command additionally runs the bridge package's 20 tests.
+- New boundary regressions: wrong identity, incomplete rows, lineage, duplicate
+  IDs, absent active flag, HTTP failure, redirect, redacted parse failure and size
+  limit are refused. Public Agent tests show same-count hidden-row edits and
+  projection changes during export block dispatch without pending/event mutation.
+
+Package dry-run has 37 files and excludes fixture/private artifacts. Installed
+Hermes source remains clean and exact fixture-runner checks found zero children.
+Active LSP probes on six changed source/test paths report no findings but all
+are **inconclusive**, not certified clean. Independent review and the final
+checkpoint commit are pending. Real authentication and owner WebUI rollout remain unauthorized and
+untouched; provider/client registration, reliable stopped-Host ownership,
+production snapshot publication/concurrency and complete dsh controller integration
+remain separate gates.
+
+## Actual Adapter transport checkpoint — 2026-11-01 (historical: b4129eb)
 
 The owner authorized the [Adapter/Gateway supplement](../superpowers/plans/2026-11-01-codex-adapter-admission-contracts.md).
 Its enabled `test/codex-adapter-contract.test.js` is **1/2 pass, 1 fail, zero
