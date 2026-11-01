@@ -2,7 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. The owner already selected Native inline execution; do not ask again.
 
-**Goal:** Prove that each existing Harness can obtain current central access auth before every model API request, including calls after tool execution, without native refresh ownership or manual restart.
+**Status — superseded 2026-11-01:** The owner chose Adapter checks at session start/resume and before each input, without native source modifications. This document preserves the earlier experiment and its results only; its per-model-request requirement and native-patch delivery are no longer the active plan. Do not execute further patch adoption from it. See the [current design amendment](../specs/2026-10-31-central-codex-auth-design.md#current-owner-amendment--2026-11-01) and [admission checkpoint](../../verification/2026-10-31-codex-native-contract.md#adapter-admission-amendment--2026-11-01).
+
+**Historical goal:** Prove that each existing Harness can obtain current central access auth before every model API request, including calls after tool execution, without native refresh ownership or manual restart.
 
 **Architecture:** Keep one central refresh authority and each Harness's native transport/Agent Loop. Probe installed native extension points with a disposable fake authority before implementing the durable core. This plan finishes the blocked Task 1 of the [central auth plan](2026-10-31-central-codex-auth.md); it is not a claim that its production integration is ready.
 

@@ -52,7 +52,7 @@ export async function probeCodexContract({ harness, mode = 'reference' }) {
   try {
     const command = harness === 'hermes' ? env.PSHERMES_HERMES_PYTHON : process.execPath
     assert(command, 'installed Hermes Python must be explicitly configured')
-    const args = harness === 'hermes' ? ['client', 'renewal', 'loop', 'initialization'].includes(mode)
+    const args = harness === 'hermes' ? ['client', 'renewal', 'loop', 'initialization', 'admission'].includes(mode)
       ? ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE, mode]
       : ['-I', '-B', '-c', hermesProbe, env.PSHERMES_HERMES_SOURCE]
       : [fileURLToPath(import.meta.url), '--codex-child', harness, mode]
@@ -95,8 +95,8 @@ async function nodeProbe(harness, mode) {
   const cp = (await import('node:child_process')).default
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[name] = deny
   syncBuiltinESMExports()
-  if (mode === 'renewal') {
-    const result = harness === 'pi' ? await probePiRenewal() : await probeDshRenewal()
+  if (mode === 'renewal' || mode === 'admission') {
+    const result = harness === 'pi' ? await probePiRenewal(mode === 'admission') : await probeDshRenewal(mode === 'admission')
     assert.equal(forbiddenCalls, 0)
     assert.equal(forbiddenReads, 0)
     return { ...result, restartCalls: forbiddenCalls }
@@ -212,7 +212,7 @@ async function nodeProbe(harness, mode) {
     nativeTurnAccepted: requests.length !== 2 }
 }
 
-async function probePiRenewal() {
+async function probePiRenewal(admissionOnly = false) {
   const { zstdDecompressSync } = await import('node:zlib')
   const { createRequire } = await import('node:module')
   const piRoot = dirname(dirname(dirname(process.env.PSHERMES_PI_CLI)))
@@ -236,6 +236,13 @@ async function probePiRenewal() {
     return { apiKey: jwt('fixture-account', 1), expiresAt: clock + 600000 }
   } })
   const generation = (await authority.status()).generation
+  let snapshot
+  const admissions = { sessionChecks: 0, inputChecks: 0 }
+  const admit = async kind => {
+    snapshot = await authority.resolve({ expectedGeneration: generation })
+    admissions[kind]++
+  }
+  if (admissionOnly) await admit('sessionChecks')
   const base = openaiCodexProvider()
   const nativeForbidden = async () => { nativeRefreshCalls++; throw new Error('native auth mutation forbidden') }
   const emptyStore = { read: async () => undefined, list: async () => [],
@@ -247,7 +254,7 @@ async function probePiRenewal() {
     let body
     try { body = JSON.parse(headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(options.body).toString() : options.body) }
     catch { throw new Error('native request body invalid') }
-    requests.push({ url: String(url), bearerMatches: headers.get('authorization') === `Bearer ${jwt('fixture-account', clock ? 1 : 0)}`,
+    requests.push({ url: String(url), bearerMatches: headers.get('authorization') === `Bearer ${admissionOnly ? authority.readAccessSnapshot().apiKey : jwt('fixture-account', clock ? 1 : 0)}`,
       accountMatches: headers.get('chatgpt-account-id') === 'fixture-account', model: body.model, reasoning: body.reasoning?.effort })
     const item = requests.length === 1
       ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: 'renewal_tick', arguments: '{}' }
@@ -268,7 +275,7 @@ async function probePiRenewal() {
       extensionFactories: [ { name: 'central-auth-fixture', factory: pi => {
         pi.registerProvider({ ...base, auth: { oauth: { ...base.auth.oauth, login: nativeForbidden, refresh: nativeForbidden },
           apiKey: { name: 'pshermes', check: async () => (await authority.status()).state === 'stored' ? { type: 'oauth', source: 'pshermes' } : undefined,
-            resolve: async ({ signal }) => ({ source: 'pshermes', auth: { apiKey: (await authority.resolve({ expectedGeneration: generation, signal })).apiKey } }) } },
+            resolve: async ({ signal }) => ({ source: 'pshermes', auth: { apiKey: admissionOnly ? snapshot.apiKey : (await authority.resolve({ expectedGeneration: generation, signal })).apiKey } }) } },
           streamSimple: (model, context, options) => base.streamSimple(model, context, { ...options, transport: 'sse', maxRetries: 0 }) })
         pi.registerTool({ name: 'renewal_tick', label: 'Renewal tick', description: 'Advance the offline fixture clock.', parameters: Type.Object({}),
           execute: async () => { toolCalls++; clock = 400000; return { content: [{ type: 'text', text: 'clock advanced' }], details: {} } } })
@@ -284,11 +291,31 @@ async function probePiRenewal() {
   const { session } = await createAgentSessionFromServices({ services, sessionManager: manager, tools: ['renewal_tick'], thinkingLevel: 'high' })
   try {
     await session.bindExtensions({})
+    if (admissionOnly) await admit('inputChecks')
     promptSubmissions++
     await session.prompt('Run the fixture tool once, then finish.')
     const loopRequests = requests.length
     const loopRequestChecks = authority.stats.requestChecks
     const loopRefreshCalls = authority.stats.centralRefreshCalls
+    if (admissionOnly) {
+      const internalRefreshChecks = loopRequestChecks - admissions.sessionChecks - admissions.inputChecks
+      await admit('sessionChecks')
+      await admit('inputChecks')
+      promptSubmissions++
+      await session.prompt('Continue the same offline conversation.')
+      const refreshCalls = authority.stats.centralRefreshCalls
+      const beforeRefusal = requests.length
+      clock = 800000
+      failRefresh = true
+      let refusedAfterRefreshFailure = false
+      try { await admit('inputChecks') } catch { refusedAfterRefreshFailure = requests.length === beforeRefusal }
+      authority.replaceGrant()
+      let refusedAfterGrantChange = false
+      try { await admit('sessionChecks') } catch { refusedAfterGrantChange = requests.length === beforeRefusal }
+      return { ...admissions, promptSubmissions, refreshCalls, requests,
+        internalRefreshChecks, sameSession: manager.getSessionId() === originalSession,
+        refusedAfterRefreshFailure, refusedAfterGrantChange, nativeRefreshCalls }
+    }
     const directBefore = authority.stats.requestChecks
     await modelRuntime.completeSimple(model, { messages: [{ role: 'user', content: 'offline direct', timestamp: 0 }] }, { reasoning: 'high' })
     const directRequestChecked = authority.stats.requestChecks === directBefore + 1
@@ -308,7 +335,7 @@ async function probePiRenewal() {
   } finally { session.dispose() }
 }
 
-async function probeDshRenewal() {
+async function probeDshRenewal(admissionOnly = false) {
   const { createRequire } = await import('node:module')
   const { zstdDecompressSync } = await import('node:zlib')
   const require = createRequire(process.env.PSHERMES_DSH_ENTRY)
@@ -331,6 +358,11 @@ async function probeDshRenewal() {
     return { apiKey: jwt('fixture-account', 1), expiresAt: clock + 600000 }
   } })
   const generation = (await authority.status()).generation
+  const admissions = { sessionChecks: 0, inputChecks: 0 }
+  const admit = async kind => {
+    snapshot = await authority.resolve({ expectedGeneration: generation })
+    admissions[kind]++
+  }
   let metadataSnapshotReads = 0
   const credentials = {
     resolve: async ref => {
@@ -349,7 +381,7 @@ async function probeDshRenewal() {
     assert.equal(String(url), 'https://chatgpt.com/backend-api/codex/responses')
     const headers = new Headers(options.headers)
     const body = readBody(options)
-    requests.push({ bearerMatches: headers.get('authorization') === `Bearer ${jwt('fixture-account', clock >= 400000 ? 1 : 0)}`,
+    requests.push({ bearerMatches: headers.get('authorization') === `Bearer ${admissionOnly ? authority.readAccessSnapshot().apiKey : jwt('fixture-account', clock >= 400000 ? 1 : 0)}`,
       accountMatches: headers.get('chatgpt-account-id') === 'fixture-account', reasoning: body.reasoning?.effort })
     const item = requests.length === 1
       ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: 'renewal_tick', arguments: '{}' }
@@ -372,7 +404,7 @@ async function probeDshRenewal() {
     } })
     await mount({ name: 'fixture-central-waterfall', apply(child) {
       child.on('llm/stream', async function* (options, next) {
-        if (options.provider === providerId) {
+        if (!admissionOnly && options.provider === providerId) {
           const access = await authority.resolve({ expectedGeneration: generation, signal: options.signal })
           if (!snapshot || access.expiresAt >= snapshot.expiresAt) snapshot = access
         }
@@ -393,14 +425,36 @@ async function probeDshRenewal() {
         execute: async () => { toolCalls++; clock = 400000; return null } })
     } })
     await mount((await native('dsh-agent-loop')).default)
+    if (admissionOnly) await admit('sessionChecks')
     const agent = await ctx.agentLoop.create('codex-renewal-fixture', { provider: providerId, model: modelId, reasoningEffort: 'high' }, { cwd: process.env.CODEX_CONTRACT_ROOT })
     const input = () => llmModule.createUserMessage({ source: { kind: 'user', rpcId: 'fixture' }, content: [{ type: 'text', text: 'offline' }] })
+    if (admissionOnly) await admit('inputChecks')
     promptSubmissions++
     agent.followup(input())
     await agent.whenIdle()
     const loopRequests = requests.length
     const loopRequestChecks = authority.stats.requestChecks
     const loopRefreshCalls = authority.stats.centralRefreshCalls
+    if (admissionOnly) {
+      const internalRefreshChecks = loopRequestChecks - admissions.sessionChecks - admissions.inputChecks
+      await admit('sessionChecks')
+      await admit('inputChecks')
+      promptSubmissions++
+      agent.followup(input())
+      await agent.whenIdle()
+      const refreshCalls = authority.stats.centralRefreshCalls
+      const beforeRefusal = requests.length
+      clock = 800000
+      failRefresh = true
+      let refusedAfterRefreshFailure = false
+      try { await admit('inputChecks') } catch { refusedAfterRefreshFailure = requests.length === beforeRefusal }
+      authority.replaceGrant()
+      let refusedAfterGrantChange = false
+      try { await admit('sessionChecks') } catch { refusedAfterGrantChange = requests.length === beforeRefusal }
+      return { ...admissions, promptSubmissions, refreshCalls, requests, internalRefreshChecks,
+        sameSession: agent.session.id === 'codex-renewal-fixture', refusedAfterRefreshFailure,
+        refusedAfterGrantChange, nativeRefreshCalls }
+    }
     const directOptions = { provider: providerId, model: modelId, reasoningEffort: 'high', messages: [input()] }
     Object.freeze(directOptions.messages)
     Object.freeze(directOptions)

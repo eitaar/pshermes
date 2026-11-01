@@ -27,6 +27,7 @@ def audit(event, args):
         if event == 'socket.connect' and socketpair_code is not None and sys._getframe(1).f_code is socketpair_code:
             return
         forbidden += 1
+        print('forbidden native event: ' + event, file=sys.stderr)
         raise RuntimeError('native network/children forbidden')
     if event == 'open' and isinstance(args[0], (str, bytes)):
         path = Path(os.fsdecode(args[0]))
@@ -372,6 +373,167 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
             for client in clients:
                 if not isinstance(client, httpx.AsyncClient):
                     client.close()
+
+
+def run_admission_probe():
+    """Throwaway admission spike: native model reselection, no provider plugin/HTTP auth hook."""
+    target = 'https://chatgpt.com/backend-api/codex'
+    route = 'custom:pshermes-codex-admission'
+    model = 'gpt-6.1-sol'
+    state = {'now': 0, 'expiry': 600000, 'epoch': 0, 'generation': 1, 'fail': False,
+             'sessionChecks': 0, 'inputChecks': 0, 'refreshes': 0}
+    records, clients = [], []
+    native_refresh_calls = 0
+
+    def access():
+        claim = {'https://api.openai.com/auth': {'chatgpt_account_id': 'fixture-account'}, 'jti': state['epoch']}
+        return 'e30.' + base64.urlsafe_b64encode(json.dumps(claim).encode()).decode().rstrip('=') + '.fixture'
+
+    config = {'model': {'default': model, 'provider': route, 'context_length': 500000},
+              'compression': {'enabled': False}, 'tools': {'tool_search': {'enabled': 'off'}},
+              'agent': {'environment_probe': False, 'reasoning_effort': 'high'},
+              'providers': {'pshermes-codex-admission': {'base_url': target, 'api_mode': 'codex_responses',
+                                                       'models': [model]}}}
+
+    def admit(kind):
+        if state['generation'] != 1:
+            raise RuntimeError('adoption required')
+        if state['expiry'] - state['now'] <= 300000:
+            if state['fail']:
+                raise RuntimeError('fixture central refresh refused')
+            state['epoch'] += 1
+            state['refreshes'] += 1
+            state['expiry'] = state['now'] + 600000
+        state[kind] += 1
+        config['providers']['pshermes-codex-admission']['api_key'] = access()
+        (root / 'config.yaml').write_text(json.dumps(config))
+
+    def capture(request):
+        assert str(request.url) == target + '/responses'
+        body = json.loads(request.content)
+        records.append({'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + access(),
+                        'accountMatches': request.headers.get('ChatGPT-Account-ID') == 'fixture-account'})
+        item = {'type': 'message', 'id': 'msg_fixture', 'role': 'assistant', 'status': 'completed',
+                'content': [{'type': 'output_text', 'text': 'offline complete', 'annotations': []}]}
+        response = {'id': 'resp_fixture', 'object': 'response', 'model': model, 'status': 'completed',
+                    'output': [item], 'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}}
+        if not body.get('stream'):
+            return httpx.Response(200, json=response)
+        events = [{'type': 'response.created', 'response': {**response, 'status': 'in_progress', 'output': []}},
+                  {'type': 'response.output_item.added', 'output_index': 0, 'item': item},
+                  {'type': 'response.output_item.done', 'output_index': 0, 'item': item},
+                  {'type': 'response.completed', 'response': response}]
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                              content=''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode())
+
+    def transport_only(*_args, **_kwargs):
+        client = httpx.Client(transport=httpx.MockTransport(capture))
+        clients.append(client)
+        return client
+
+    def offline_metadata(_transport, request):
+        assert request.method == 'GET' and str(request.url) == target + '/models'
+        return httpx.Response(200, request=request, json={'data': [
+            {'id': model, 'context_length': 500000, 'pricing': {'prompt': '0', 'completion': '0'}}]})
+
+    def native_refresh(*_args, **_kwargs):
+        nonlocal native_refresh_calls
+        native_refresh_calls += 1
+        raise RuntimeError('native refresh forbidden')
+
+    admit('sessionChecks')
+    run_agent = import_module('run_agent')
+    runtime_provider = import_module('hermes_cli.runtime_provider')
+    switching = import_module('hermes_cli.model_switch')
+    auxiliary = import_module('agent.auxiliary_client')
+    auth = import_module('hermes_cli.auth')
+    codex_auth = import_module('hermes_cli.auth_codex')
+    catalog = import_module('hermes_cli.models')
+    requests_module = import_module('requests')
+
+    def offline_registry(_adapter, request, **_kwargs):
+        assert request.method == 'GET' and request.url == 'https://models.dev/api.json'
+        response = requests_module.Response()
+        response.status_code = 200
+        response._content = b'{}'
+        return response
+
+    def offline_catalog(request, **_kwargs):
+        from email.message import Message
+        from io import BytesIO
+        from urllib.response import addinfourl
+        assert request.get_method() == 'GET' and request.full_url == target + '/models'
+        return addinfourl(BytesIO(json.dumps({'data': [{'id': model}]}).encode()), Message(), request.full_url, 200)
+
+    agent = None
+    with redirect_stdout(sys.stderr), \
+            patch.object(requests_module.adapters.HTTPAdapter, 'send', offline_registry), \
+            patch.object(catalog, '_urlopen_model_catalog_request', offline_catalog), \
+            patch.object(httpx.HTTPTransport, 'handle_request', offline_metadata), \
+            patch.object(run_agent.AIAgent, '_build_keepalive_http_client', transport_only), \
+            patch.object(auxiliary, '_openai_http_client_kwargs', lambda *_args, **_kwargs: {'http_client': transport_only()}), \
+            patch.object(auth, 'refresh_codex_oauth_pure', native_refresh), \
+            patch.object(codex_auth, 'refresh_codex_oauth_pure', native_refresh):
+        try:
+            runtime = runtime_provider.resolve_runtime_provider(requested=route, target_model=model)
+            assert runtime['api_key'] == access()
+            agent = run_agent.AIAgent(provider=route, model=model, api_mode='codex_responses',
+                api_key=runtime['api_key'], base_url=target, max_iterations=2, enabled_toolsets=[],
+                quiet_mode=True, skip_context_files=True, skip_memory=True, skip_background_review=True,
+                reasoning_config={'enabled': True, 'effort': 'high'}, session_id='fixture-admission-session', cwd=str(root))
+            session_id = agent.session_id
+            admit('inputChecks')
+            first = agent.run_conversation('First offline input.', system_message='Offline contract.')
+            assert first.get('completed'), first.get('final_response')
+            state['now'] = 400000
+            admit('sessionChecks')
+            result = switching.switch_model(raw_input=model, current_provider=route, current_model=model,
+                current_base_url=target, current_api_key=agent.api_key, explicit_provider=route,
+                user_providers=config['providers'],
+                custom_providers=import_module('hermes_cli.config').get_compatible_custom_providers(config))
+            assert result.success, result.error_message
+            assert result.api_key == access(), 'same-model selection did not reacquire the access snapshot'
+            agent.switch_model(new_model=result.new_model, new_provider=result.target_provider,
+                api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode)
+            assert agent.provider == route and agent.model == model, 'native route identity changed during renewal'
+            assert agent.reasoning_config == {'enabled': True, 'effort': 'high'}, 'reasoning changed during renewal'
+            admit('inputChecks')
+            second = agent.run_conversation('Second offline input.', system_message='Offline contract.',
+                conversation_history=first['messages'])
+            assert second.get('completed'), second.get('final_response')
+            assert any(message.get('role') == 'user' and message.get('content') == 'First offline input.'
+                       for message in second['messages']), 'native conversation history was lost'
+            client, _model = auxiliary.resolve_provider_client(route, model, raw_codex=True,
+                explicit_api_key=agent.api_key, explicit_base_url=target, api_mode='codex_responses')
+            client.chat.completions.create(model=model, messages=[{'role': 'user', 'content': 'offline auxiliary'}])
+            before = len(records)
+            state['now'], state['fail'] = 800000, True
+            refused_refresh = refused_generation = False
+            try:
+                admit('inputChecks')
+            except RuntimeError:
+                refused_refresh = len(records) == before
+            state['generation'] = 2
+            try:
+                admit('sessionChecks')
+            except RuntimeError:
+                refused_generation = len(records) == before
+            return {'sessionChecks': state['sessionChecks'], 'inputChecks': state['inputChecks'],
+                    'promptSubmissions': 2, 'refreshCalls': state['refreshes'], 'requests': records,
+                    'sameSession': agent.session_id == session_id, 'refusedAfterRefreshFailure': refused_refresh,
+                    'refusedAfterGrantChange': refused_generation, 'nativeRefreshCalls': native_refresh_calls,
+                    'internalRefreshChecks': 0, 'restartCalls': forbidden}
+        finally:
+            if agent is not None:
+                agent.close()
+            for client in clients:
+                client.close()
+            assert forbidden == 0
+
+
+if len(sys.argv) > 2 and sys.argv[2] == 'admission':
+    print(json.dumps(run_admission_probe()))
+    sys.exit(0)
 
 
 if len(sys.argv) > 2 and sys.argv[2] in ('renewal', 'loop', 'initialization'):

@@ -8,7 +8,79 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
-**Latest executed checkpoint:** an owner-authorized **disposable patched Hermes
+## Adapter admission amendment — 2026-11-01
+
+**Current owner direction:** check centrally at native session start/resume and
+immediately before every user input in the pshermes Adapters. Do not adopt Hermes
+source modifications. This supersedes the previous every-internal-model-request
+requirement; renewal during an already-admitted long tool loop is not guaranteed.
+A failure must not trigger automatic prompt replay, a new conversation, history
+rebinding, or a runtime restart. The earlier source patch remains an unadopted
+experiment, not a delivery prerequisite.
+
+New `test/codex-admission-contract.test.js` runs fixture mode `admission` against
+**unchanged installed** Pi 1.4.0, dsh rc.3 and Hermes d923a5e. The three tests first
+failed before admission mode existed, then passed **3/3, zero failures/skips**.
+Each fixture simulates two session admission checks (start/resume), two input
+checks and one successful same-account renewal; failed refresh and changed grant
+refuse before additional dispatch. Native OAuth refresh is trapped. Only the
+fixture's explicit admission checks can refresh, not metadata or model reads.
+
+- Pi uses the real AgentSession/Provider extension and the existing change
+  observer. The Provider reads an admitted in-memory access snapshot, not central
+  resolve; one native tool continuation uses that same snapshot, followed by a
+  second admitted prompt with the renewed token and matching account header.
+- dsh uses the real built-in provider/AgentLoop and access-only credential
+  reference. The per-model waterfall does not resolve in admission mode. Two
+  admitted prompts retain the session; a tool continuation consumes the snapshot.
+- Hermes uses the installed runtime resolver, native model-selection function
+  and `AIAgent.switch_model`/`run_conversation`, **without a ProviderProfile plugin
+  or auth HTTP hook**. It publishes a synthetic string access token to temporary
+  provider config and explicitly reselects the same native provider/model to
+  reacquire credentials and rebuild the client. Two native prompts preserve
+  session ID and prior conversation history. Main requests and an auxiliary
+  request carry matching bearer/account headers; native provider/model and high
+  reasoning remain unchanged. Pass both the keyed provider map and native
+  `get_compatible_custom_providers(config)` as the Gateway does: passing only the
+  bare provider name had changed native identity, caught by a new assertion.
+
+The offline harness intercepts only final inference and model-metadata HTTP
+transports, denying real sockets/children and owner-secret reads. Model selection
+also consults models.dev and the provider `/models`; fake metadata responses keep
+those lookups offline without replacing selection or client construction. The
+fixture's plaintext temporary access-only config is **not** a production secret
+publication/permission/atomicity implementation.
+
+**Limits and next work:** these are mechanism spikes, not production Adapter
+integration. `sessionChecks` simulate admission; no actual Gateway `session.resume`
+or Pi RPC reconnect was executed. Hermes model selection was invoked directly,
+not through the complete `config.set` handler/transport. Verify that round trip,
+protected access-only publication and cache invalidation, Pi child-process IPC,
+exact identities/efforts/history, stale auxiliary caches, concurrent sessions and
+busy admission before adopting these Interfaces in product code. Do not call
+session resumption, crash safety, production logout, provider entitlement or the
+whole OAuth gate verified. Durable store/core/CLI work remains unstarted; provider
+client-registration and reliable stopped-Host ownership gates remain unresolved.
+
+Regression checkpoints: installed-native default suite **330/366 passed, zero
+failures, 36 skips** (26 opt-in contracts and ten browser cases). The combined
+old/new native suite passed **26/26** with `--test-concurrency=1` against the
+historical patched replay; that is fixture compatibility evidence only. An
+oversubscribed run alongside the default and unchanged-source suites hit the
+existing 30-second child deadline and then Windows temporary-directory cleanup
+`EPERM` (**25/26 pass**). No fixture Python process remained. Keep that failed
+log and run these heavyweight native suites serially; this does not establish
+concurrent-session readiness. The new **3/3 unchanged-source** run, not the
+patched replay, is evidence for this admission approach.
+
+`git diff --check` passed; package dry-run includes 37 files and excludes test,
+fixture and private artifacts. Active changed-path diagnostics confirmed Python
+clean; the two JavaScript checks were inconclusive (push-only server), not a
+blanket clean result. No independent review or live authentication was performed.
+
+## Historical request-time experiment (superseded)
+
+**Historical latest checkpoint:** an owner-authorized **disposable patched Hermes
 copy** passes **23/23 contracts, zero failures/skips**; the full suite against
 that copy passes **353/363, zero failures, 10 existing browser skips**. The
 unchanged installed Hermes still fails **5/12 Hermes cases** (7 pass), including
