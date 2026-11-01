@@ -534,6 +534,15 @@ def run_admission_probe():
             assert forbidden == 0
 
 
+if len(sys.argv) > 2 and sys.argv[2] in ('siwc', 'siwc-adapter', 'siwc-loop', 'siwc-loop-failed', 'siwc-loop-incomplete', 'siwc-loop-truncated'):
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name('siwc-hermes-client.py')),
+                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden),
+                                'use_adapter': sys.argv[2] != 'siwc', 'run_loop': sys.argv[2].startswith('siwc-loop'),
+                                'outcome': sys.argv[2][len('siwc-loop-'):] or 'completed'})
+    sys.exit(0)
+
+
 if len(sys.argv) > 2 and sys.argv[2] == 'gateway':
     import runpy
     runpy.run_path(str(Path(__file__).with_name('codex-hermes-gateway.py')),

@@ -4,6 +4,50 @@ Date: 2026-10-31. **Owner approved the central OAuth design and creation of impl
 
 [Primary-source research](../../research/2026-10-31-central-codex-auth.md) distinguishes documented contracts, installed behavior and remaining verification gates. Source baseline: merged main `a4e4823461edb081ad8a09e9239845645a74cb57`. This checkout is older and contains unrelated owner changes; these new documents do not update or deploy product code.
 
+## Approved supported-flow amendment — 2026-11-01
+
+The owner selected the documented OSS **Sign in with ChatGPT (SIWC)** flow after
+[provider research](../../research/2026-11-01-chatgpt-plan-supported-flow.md),
+authorizing design and dummy compatibility verification. This supersedes the
+fixed Pi/Codex client-registration, backend-api, device-code-first and local-only
+logout candidates in the older sections below. Those sections retain history;
+where they conflict, this amendment is authoritative. Real auth/rollout remains
+separately gated.
+
+- pshermes registers as itself with initial `dynamic_agent_client`, an opaque
+  persistent host ID and its own app name. Store the returned issued client ID
+  bound to verified account/workspace identity; never reuse another app's ID.
+- Browser PKCE uses fresh state/nonce and an exact `127.0.0.1` callback URI.
+  Verify the ID token's JWKS signature, issuer, audience, expiry and nonce and
+  the granted `chatgpt.tokens.use.direct` scope before activation. No OSS device
+  flow was established in the reviewed official sources. Native SDK reuse must
+  satisfy these checks rather than bypass them.
+- Managed inference is direct to `https://api.openai.com/v1/responses`, with
+  `store:false`, `stream:true`, full HTTP context and the documented restricted
+  body/tool representation. No ChatGPT backend-api, inference proxy, Codex
+  app-server, native source patch, account pooling or API-key billing fallback.
+- Native provider/model mappings stay separate from canonical identity. Use
+  account-specific catalog data without making catalog reads refresh-capable or
+  startup preflight networked. Do not silently migrate old native session routes
+  or adopt standalone Pi credentials. New route compatibility needs new tests.
+- pshermes alone serializes refresh using this registration's issued client ID
+  and resource. Update rotating refresh/access/scopes/expiry together. Access
+  metadata is opaque; no dependency on legacy Codex account-header claims.
+- Attempt documented renewable-session revocation at explicit logout; preserve
+  registration/host identity. Report unconfirmed remote revocation honestly.
+- Keep one active pshermes account for this slice; do not build pooling or a new
+  multi-account UX during feasibility tests. Resolve any official saved-account
+  UX requirement before production sign-in delivery.
+- SIWC use stays within the connected user-controlled pshermes application;
+  background activity requires explicit consent, and plan access is not gated
+  behind payment to this app. Terms/privacy/UI compliance remain release gates.
+
+The central authority, native Harness/history ownership, start/resume/pre-input
+checks and fail-closed/no-replay semantics from the amendment below remain
+unchanged. Internal-loop expiry/auxiliary-cache guarantees remain outside this
+slice. Product store/CLI stays gated on the new native contracts and reliable
+stopped-Host ownership.
+
 ## Current owner amendment — 2026-11-01
 
 The owner selected **pshermes Adapter admission at session start/resume and immediately before each user input**, instead of checking every internal model request. This supersedes the earlier request-time-renewal interview and its experimental native patch path. Do not adopt or require Hermes source modifications. Only pshermes owns refresh; native consumers receive access auth only. Failed renewal refuses the pending input; no automatic prompt replay, new conversation, or runtime restart. A token can expire during a long native tool loop: uninterrupted renewal inside that already-admitted work is explicitly outside this slice's guarantee.

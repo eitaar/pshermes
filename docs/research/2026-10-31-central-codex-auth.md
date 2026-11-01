@@ -16,9 +16,10 @@ A background researcher was started, but its async status file became unreadable
 OpenAI's documented OSS Sign in with ChatGPT registration and public Responses
 API path. It supersedes the inference below that no third-party registration
 path was established, but does **not** approve reuse of Pi/Codex's fixed client
-ID or the previously tested backend-api endpoint. The current design needs an
-owner-approved candidate amendment and fresh native wire contracts before
-production auth work. Retain the older source observations as historical.
+ID or the previously tested backend-api endpoint. The owner approved the
+[SIWC candidate amendment](../superpowers/specs/2026-10-31-central-codex-auth-design.md#approved-supported-flow-amendment--2026-11-01)
+for design and dummy verification. Fresh native wire contracts remain required
+before production auth work. Retain the older source observations as historical.
 
 ## Conclusions (original research)
 

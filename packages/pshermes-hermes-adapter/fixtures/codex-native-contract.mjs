@@ -52,7 +52,7 @@ export async function probeCodexContract({ harness, mode = 'reference' }) {
   try {
     const command = harness === 'hermes' ? env.PSHERMES_HERMES_PYTHON : process.execPath
     assert(command, 'installed Hermes Python must be explicitly configured')
-    const args = harness === 'hermes' ? ['client', 'renewal', 'loop', 'initialization', 'admission'].includes(mode)
+    const args = harness === 'hermes' ? ['client', 'renewal', 'loop', 'initialization', 'admission', 'siwc', 'siwc-adapter', 'siwc-loop', 'siwc-loop-failed', 'siwc-loop-incomplete', 'siwc-loop-truncated'].includes(mode)
       ? ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE, mode]
       : ['-I', '-B', '-c', hermesProbe, env.PSHERMES_HERMES_SOURCE]
       : [fileURLToPath(import.meta.url), '--codex-child', harness, mode]
@@ -95,6 +95,14 @@ async function nodeProbe(harness, mode) {
   const cp = (await import('node:child_process')).default
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[name] = deny
   syncBuiltinESMExports()
+  if (mode === 'siwc' || mode.startsWith('siwc-loop')) {
+    const result = mode === 'siwc'
+      ? await (await import('./siwc-native-contract.mjs')).probeSiwcNode(harness)
+      : await (await import('./siwc-node-loop.mjs')).probeSiwcNodeLoop(harness, mode.slice('siwc-loop-'.length) || 'completed')
+    assert.equal(forbiddenCalls, 0)
+    assert.equal(forbiddenReads, 0)
+    return result
+  }
   if (mode === 'renewal' || mode === 'admission') {
     const result = harness === 'pi' ? await probePiRenewal(mode === 'admission') : await probeDshRenewal(mode === 'admission')
     assert.equal(forbiddenCalls, 0)

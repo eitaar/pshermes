@@ -8,18 +8,94 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
-## Newly documented provider flow — candidate amendment pending
+## Official SIWC candidate — offline wire/continuation slice passes
 
-[Official SIWC research](../research/2026-11-01-chatgpt-plan-supported-flow.md)
-identifies a supported OSS application-registration route. Its public Responses
-endpoint and constrained request bodies differ from this report's fixed-client
-Codex/backend-api fixtures. The green measurements below remain valid for the
-route actually tested; they do **not** qualify SIWC compatibility or entitlement.
-The prior claim that registration support was not established is superseded by
-that research, not by permission to reuse Codex's client ID. Native wire/controller
-contracts and the owner-approved candidate amendment must precede product auth
-work; stopped-Host ownership remains unresolved. No new tests or real auth were
-performed for this research checkpoint.
+The owner approved design/dummy verification of the documented OSS SIWC flow;
+see the [design amendment](../superpowers/specs/2026-10-31-central-codex-auth-design.md#approved-supported-flow-amendment--2026-11-01),
+[primary research](../research/2026-11-01-chatgpt-plan-supported-flow.md) and
+[native compatibility plan](../superpowers/plans/2026-11-01-siwc-native-compatibility.md).
+The older fixed-Codex-client/backend-api measurements below remain route-specific
+historical evidence, not SIWC or account-entitlement acceptance.
+
+### Construction and native continuation
+
+Opt-in `test/siwc-native-contract.test.js` now passes **16/16, zero skips**.
+The initial stock construction gate was **2/3**, with Hermes correctly failing
+for `max_output_tokens` and flat function tools. That stock limitation remains
+a separate characterization test; it has not been reclassified as compatible.
+
+- **Pi:** installed 1.4.0 `openai` provider uses public Responses and native SIWC
+  filtering. `ModelRuntime.completeSimple` constructs a compliant request even
+  when maxTokens/temperature/long cache are requested. A real `AgentSession`
+  then executes the local tool and continues without a replacement agent loop.
+- **dsh:** installed native llm-pi-ai + `ctx.llm.stream` constructs the same
+  checked representation. A real native `AgentLoop` executes the tool and
+  continues; this is **not** SessionController/composer admission evidence.
+- **Hermes:** unchanged d923a5e loads a fixture external model-provider plugin
+  through existing `ProviderProfile.create_client`. Its small client adapter
+  removes unsupported token/temperature/cache controls and moves function/custom
+  declarations into developer `additional_tools` input. Native kwargs remain
+  unmodified; Hermes' `extra_body` bulk SDK-transform bypass is preserved.
+  `AIAgent.run_conversation` builds, sends, executes the tool and continues.
+  This qualifies that external extension path, **not stock Hermes compatibility
+  or an installed/production plugin**. No native source patch or inference
+  proxy is used. Final HTTP capture never rewrites the outgoing request.
+
+Each loop first completes a synthetic prior exchange, then admits a second
+input which calls `fixture_tick` once and finishes after its result. All three
+HTTP requests assert exact public endpoint/bearer, `gpt-6.1-sol`/High,
+`store:false`/`stream:true`, omitted forbidden fields and supported local-tool
+declarations. Both second-turn requests retain ordered prior user/assistant/
+current-user context; the continuation also retains the matching function call
+and tool output. Construction-only cases still return synthetic HTTP 400;
+loop cases instead supply synthetic SSE. Neither contacts a real provider.
+
+### Terminal-response handling
+
+Nine negative cases exercise `response.failed` (synthetic plan usage limit),
+`response.incomplete` and EOF after an output item but before a terminal event.
+All must report a non-successful native turn and execute no tool. Partial text
+may remain in native history; the assertion is about completion, not erasing
+canonical output.
+
+A regression exposed Hermes' native assembler treating EOF with usable output
+as status `completed`. The external Provider's raw-stream wrapper now refuses
+EOF without a terminal frame; native failed/incomplete handling remains intact.
+This is separately observed RED→GREEN evidence, not a rewritten terminal SSE.
+Hermes retains its own retry policy: the synthetic truncated case makes three
+failed attempts before returning failure. This is not an OAuth renewal-refusal
+or no-replay proof, and it does not change the approved session/input boundary.
+
+### Verification and remaining gates
+
+- Selected SIWC + historical admission/actual-Adapter tests:
+  **21/21 pass, zero skips** (16 SIWC, 3 admission, 2 actual Adapter).
+- Default full project suite with installed paths and OAuth opt-in disabled:
+  **334 pass / 388 total, 54 skips, zero failures**.
+- Seven changed-path LSP probes were inconclusive, not confirmed clean.
+  Repository-Python missing-import findings for the external provider are
+  environment false positives: the explicitly configured Hermes interpreter/
+  source executes those imports in all enabled Hermes probes.
+- Evidence: `.superpowers/sdd/2026-11-01-siwc-native-compatibility/`, including
+  `adapter-green.log`, `loop-first.log`, `loop-green.log`, `stream-first.log`,
+  `truncated-green.log`, `enabled-final.log` and `default-final.log`.
+
+The slice does **not** establish actual dsh controller admission, SIWC Adapter
+warm-renewal/reconnect adoption, durable cross-process publication, production
+plugin registration/setup-failure admission, auxiliary cache adoption, model
+entitlement/catalog shape or truthful subscription readback. Existing backend-api
+Adapter successes do not automatically transfer to SIWC.
+
+Installed Pi AI already contains `auth/oauth/openai-chatgpt.js`, but its
+exchange checks ID-token presence rather than signature/issuer/audience/nonce,
+returns neither ID token nor verified identity, and starts dynamic registration
+on every login. Secure OAuth/returning-registration integration remains open.
+
+Stopped-Host absence remains independently unproven: current startup relies on
+`--stopped` and Hermes discovery, not installation-wide dsh lifetime exclusion.
+Production auth/store/CLI, real sign-in, terms/privacy/background-consent
+qualification and rollout remain gated. Installed native sources and the
+running owner configuration are unchanged.
 
 ## Native raw-export follow-up — 2026-11-01
 

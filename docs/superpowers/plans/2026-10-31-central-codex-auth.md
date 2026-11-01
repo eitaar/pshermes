@@ -17,10 +17,17 @@ now documents application-owned dynamic registration and requires public
 `api.openai.com/v1/responses`, not the fixed Codex client/backend-api route
 assumed in this plan. Existing native tests retain their measured boundaries;
 actual Hermes/Pi Adapter cases also pass after `e252aa9`, but do not prove SIWC
-compatibility. Do not execute Tasks 2–4 against the old candidate. Approval to
-amend the candidate and a fresh offline native-body/controller/publication plan
-are needed; this annotation is not that approval. Stopped-Host ownership remains
-independently unresolved.
+compatibility. The owner approved the
+[SIWC amendment](../specs/2026-10-31-central-codex-auth-design.md#approved-supported-flow-amendment--2026-11-01)
+for design/dummy verification. The [native compatibility supplement](2026-11-01-siwc-native-compatibility.md)
+is authoritative for that stage; older fixed-Codex client/endpoint/device-flow
+instructions below are historical where conflicting. The offline SIWC slice now
+passes 16/16: Pi/dsh use existing native support; Hermes uses an external Provider
+for body shaping and missing-terminal refusal, without source patches. Native
+tool continuation passes, but actual dsh controller admission, SIWC warm-token
+adoption, secure cross-process publication and production plugin admission remain
+open. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
+and secure login/ID-token verification remain independently unresolved.
 
 ## Global Constraints
 

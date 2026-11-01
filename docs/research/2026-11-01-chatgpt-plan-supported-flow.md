@@ -1,10 +1,14 @@
 # Supported ChatGPT-plan flow: provider-contract discovery
 
-Date: 2026-11-01. **Research/proposed next gate, not an approved architecture amendment.**
+Date: 2026-11-01. **Owner subsequently approved the official SIWC design and dummy verification.**
 The owner authorized investigation of actual dsh admission, concurrent token
 publication, provider use and stopped-Host ownership after `e252aa9`.
 No login, token exchange, refresh, inference, native modification, owner-file read
-or deployment was performed. No new native acceptance tests ran in this step.
+or deployment was performed. The initial research checkpoint ran no tests;
+the subsequent [native compatibility plan](../superpowers/plans/2026-11-01-siwc-native-compatibility.md)
+now has offline construction, native tool-continuation and terminal-response
+results: Pi/dsh use existing support; Hermes uses a fixture external Provider.
+The stock Hermes incompatibility remains characterized. This is not live acceptance.
 
 ## Finding
 
@@ -67,7 +71,7 @@ terms. Do not automatically accept terms or sign in on the owner's behalf.
    OAuth client-registration material: MCP registration is a different grant
    and is not evidence for SIWC provider registration.
 
-## Required design delta (proposal only)
+## Design delta (owner-approved for design and dummy verification)
 
 | Approved older candidate | Documented SIWC candidate |
 | --- | --- |
@@ -110,17 +114,24 @@ native mechanism exists elsewhere. Private rollout owner records remain
 non-product evidence. Any new lifetime marker/exclusion design needs explicit
 approval and race/crash tests before repair CLI mutation is allowed.
 
-## Next decision and test boundary
+## Next test boundary
 
-**Recommend owner approval to amend the login/transport candidate to documented
-SIWC, then make the smallest offline compatibility plan** for all three native
-Harnesses using installed ordinary Responses transports. First prove complete
+**The owner approved amending the login/transport candidate to documented SIWC.**
+The [design amendment](../superpowers/specs/2026-10-31-central-codex-auth-design.md#approved-supported-flow-amendment--2026-11-01)
+and native compatibility plan use installed ordinary Responses transports. First prove complete
 outgoing body/tool-loop compatibility and truthful subscription metadata; then
 actual dsh controller admission and safe concurrent access-only publication.
 Keep stopped-owner exclusion as a separate gate. Do not implement or publish the
 old-route auth store/CLI while this conflict is unresolved.
 
-Acceptance for the next slice: no provider sockets or real credentials; exact
+The offline native wire/continuation slice now passes 16/16; see the
+[verification checkpoint](../verification/2026-10-31-codex-native-contract.md#official-siwc-candidate--offline-wirecontinuation-slice-passes).
+Pi/dsh use existing native support; Hermes requires an external Provider's
+request shaping and missing-terminal guard, not native source modifications.
+Actual controller admission, SIWC renewal/reconnect, durable publication and
+secure production plugin admission remain unproven.
+
+Acceptance for this offline slice: no provider sockets or real credentials; exact
 supported endpoint, `store:false`/`stream:true`, forbidden fields absent, full
 history on each HTTP turn, supported local tool representation and terminal
 success/failure handling. Failures must not silently fall back to API-key
