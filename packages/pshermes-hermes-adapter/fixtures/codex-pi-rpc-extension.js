@@ -42,11 +42,15 @@ export default async function (pi) {
     catch { throw new Error('native Codex request body invalid') }
     stats.requests.push({ bearerMatches: headers.get('authorization') === 'Bearer ' + readAccess(),
       accountMatches: headers.get('chatgpt-account-id') === 'fixture-account',
-      inputIncludesFirst: JSON.stringify(body.input).includes('First adapter input.') })
+      model: body.model, reasoning: body.reasoning?.effort,
+      messages: body.input.filter(item => ['user', 'assistant'].includes(item.role)).map(item => ({
+        role: item.role, text: typeof item.content === 'string' ? item.content
+          : item.content.filter(part => typeof part.text === 'string').map(part => part.text).join(''),
+      })) })
     save()
-    const item = { type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
-      content: [{ type: 'output_text', text: 'offline RPC complete', annotations: [] }] }
-    const response = { id: 'resp_fixture', status: 'completed', output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }
+    const item = { type: 'message', id: `msg_fixture_${stats.requests.length}`, role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: `offline RPC complete ${stats.requests.length}`, annotations: [] }] }
+    const response = { id: `resp_fixture_${stats.requests.length}`, status: 'completed', output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }
     const events = [{ type: 'response.created', response: { id: response.id } },
       { type: 'response.output_item.added', output_index: 0, item },
       { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }]

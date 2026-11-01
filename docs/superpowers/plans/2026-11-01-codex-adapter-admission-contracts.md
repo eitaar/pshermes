@@ -10,7 +10,7 @@
 
 **Spec:** [Current owner amendment](../specs/2026-10-31-central-codex-auth-design.md#current-owner-amendment--2026-11-01). Previous mechanism checkpoint: `506b244`.
 
-**Executed follow-up:** Actual Hermes/Pi Adapter cases pass 2/2 (zero skip); unchanged-native mechanism cases pass 3/3; default installed-native-enabled suite passes 334/372 with zero fail and 38 opt-in/browser skips. The original count-5/messages-4 failure is preserved as red evidence. pshermes now verifies a mismatched display count against the existing authenticated, read-only native HTTP export, without changing `historyFingerprint` or native code. The raw fallback refuses ancestry, incomplete/invalid snapshots and HTTP/size failures; normal legacy hashes are unchanged. See the [raw-export follow-up](../../verification/2026-10-31-codex-native-contract.md#native-raw-export-follow-up--2026-11-01). Final review/checkpoint confirmation remains pending; this is not production OAuth acceptance.
+**Executed follow-up:** Actual Hermes/Pi Adapter cases pass 2/2 (zero skip); unchanged-native mechanism cases pass 3/3; default installed-native-enabled suite passes 334/372 with zero fail and 38 opt-in/browser skips. The original count-5/messages-4 failure is preserved as red evidence. pshermes now verifies a mismatched display count against the existing authenticated, read-only native HTTP export, without changing `historyFingerprint` or native code. The raw fallback refuses ancestry, incomplete/invalid snapshots and HTTP/size failures; normal legacy hashes are unchanged. See the [raw-export follow-up](../../verification/2026-10-31-codex-native-contract.md#native-raw-export-follow-up--2026-11-01). Independent review found one P1 transport-assertion gap, fixed in one parent-led RED→GREEN pass: all outgoing model/effort values and the full prior user/numbered-assistant exchange are now asserted on warm renewal and reconnect. Five mutation checks reject wrong route/effort or missing context. Fresh Adapter 2/2, mechanism 3/3 and combined suite 334/372 (38 skips) pass after that fix; no second independent review was run. This is not production OAuth acceptance.
 
 ## Global Constraints
 
@@ -35,10 +35,10 @@
 
 **Interfaces:** `probeCodexAdapter(harness) -> sanitized measurements`; existing `createRuntime(ctx, config, deps, emit)` and `connectGateway({host,port,token})`; native `tui_gateway.ws.handle_ws`, `session.create/resume/history`, `config.set/get`, `prompt.submit` and read-only `GET /api/sessions/{stored_id}/export`. The latter is needed because the native display projection hides model-switch markers; `GatewayClient.readCanonicalHistory` checks raw row identity/completeness and runtime rechecks projection stability. Only pshermes client/runtime code changes; no auth coordinator or Hermes patch is introduced.
 
-- [ ] Write opt-in failing assertions for real adapter create, same-session renewal through `config.set model`, actual socket reconnect/resume, matching native transport bearer/account, unchanged route/effort/history, and pre-dispatch refusals.
-- [ ] Run `PSHERMES_CODEX_CONTRACT=1 node --test --test-concurrency=1 --test-name-pattern=Hermes packages/pshermes-hermes-adapter/test/codex-adapter-contract.test.js`; confirm RED.
-- [ ] Launch an isolated authenticated loopback app around the installed native Gateway handler. Use real native session/agent construction and intercepted external transport, not fake RPC responses. Reuse production runtime/client with fixture-only admission wrapping of requests; record its explicit limits.
-- [ ] Run the same command GREEN, record any concrete failed seam without patching native code, and commit evidence.
+- [x] Write opt-in failing assertions for real adapter create, same-session renewal through `config.set model`, actual socket reconnect/resume, matching native transport bearer/account, unchanged route/effort/history, and pre-dispatch refusals.
+- [x] Run `PSHERMES_CODEX_CONTRACT=1 node --test --test-concurrency=1 --test-name-pattern=Hermes packages/pshermes-hermes-adapter/test/codex-adapter-contract.test.js`; confirm RED.
+- [x] Launch an isolated authenticated loopback app around the installed native Gateway handler. Use real native session/agent construction and intercepted external transport, not fake RPC responses. Reuse production runtime/client with fixture-only admission wrapping of requests; record its explicit limits.
+- [x] Run the same command GREEN, record any concrete failed seam without patching native code, and commit evidence.
 
 ## Task 2: Verify Pi Adapter and real RPC
 
@@ -46,16 +46,16 @@
 
 **Interfaces:** Existing `createPiRuntime`, `startPi`/`connectPi`; managed private extension reads an access-only snapshot. No new native RPC auth method or native auth store.
 
-- [ ] Add failing Pi assertions for real child RPC/Adapter submission, snapshot renewal without restarting a warm child, actual persisted-session reconnect, unchanged provider/model/high effort, and pre-dispatch failure.
-- [ ] Run the Pi test RED before implementing its runner.
-- [ ] Launch a scrubbed fixture child using installed native Pi and the real production Adapter/RPC. Use native provider/model transport with only final HTTP intercepted. Snapshot publication/guard lives in the fixture; protect owner files and report subscription/native-refresh behavior.
-- [ ] Run GREEN and the default package suite, preserve the evidence and commit.
+- [x] Add failing Pi assertions for real child RPC/Adapter submission, snapshot renewal without restarting a warm child, actual persisted-session reconnect, unchanged provider/model/high effort, and pre-dispatch failure.
+- [x] Run the Pi test RED before implementing its runner.
+- [x] Launch a scrubbed fixture child using installed native Pi and the real production Adapter/RPC. Use native provider/model transport with only final HTTP intercepted. Snapshot publication/guard lives in the fixture; protect owner files and report subscription/native-refresh behavior.
+- [x] Run GREEN and the default package suite, preserve the evidence and commit.
 
 ## Task 3: Reconcile results
 
-- [ ] Run new native Adapter cases serially, the existing unchanged-native admission cases, and the default full suite. Keep old patched-Hermes request-time cases historical, not a current prerequisite.
-- [ ] Check installed Hermes source remains clean, fixture children are gone, package dry-run excludes private artifacts, and changed-path diagnostics/diff checks.
-- [ ] Update the report with exact evidence and remaining production gates. dsh's prior real AgentLoop mechanism is retained; its complete composer/session-controller path is not newly claimed by this Hermes/Pi transport supplement.
+- [x] Run new native Adapter cases serially, the existing unchanged-native admission cases, and the default full suite. Keep old patched-Hermes request-time cases historical, not a current prerequisite.
+- [x] Check installed Hermes source remains clean, fixture children are gone, package dry-run excludes private artifacts, and changed-path diagnostics/diff checks.
+- [x] Update the report with exact evidence and remaining production gates. dsh's prior real AgentLoop mechanism is retained; its complete composer/session-controller path is not newly claimed by this Hermes/Pi transport supplement.
 
 ## Self-review
 

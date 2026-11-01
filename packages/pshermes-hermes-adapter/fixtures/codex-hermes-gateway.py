@@ -47,11 +47,16 @@ def capture(request):
                     'primary': any(frame.name == 'run_codex_stream' for frame in traceback.extract_stack(limit=22)),
                     'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + access,
                     'accountMatches': request.headers.get('ChatGPT-Account-ID') == 'fixture-account',
-                    'inputIncludesFirst': 'First adapter input.' in json.dumps(body.get('input'))})
+                    'model': body.get('model'), 'reasoning': body.get('reasoning', {}).get('effort'),
+                    'messages': [{'role': item['role'], 'text': item.get('content') if isinstance(item.get('content'), str)
+                                  else ''.join(part.get('text', '') for part in item.get('content', []) if isinstance(part, dict))}
+                                 for item in body.get('input', []) if item.get('role') in ('user', 'assistant')]})
     save_stats()
-    item = {'type': 'message', 'id': 'msg_fixture', 'role': 'assistant', 'status': 'completed',
-            'content': [{'type': 'output_text', 'text': 'offline gateway complete', 'annotations': []}]}
-    response = {'id': 'resp_fixture', 'object': 'response', 'model': model, 'status': 'completed',
+    text = ('offline gateway complete ' + str(sum(row['primary'] for row in records))
+            if records[-1]['primary'] else 'offline auxiliary complete')
+    item = {'type': 'message', 'id': f'msg_fixture_{len(records)}', 'role': 'assistant', 'status': 'completed',
+            'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+    response = {'id': f'resp_fixture_{len(records)}', 'object': 'response', 'model': model, 'status': 'completed',
                 'output': [item], 'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}}
     if not body.get('stream'):
         return httpx.Response(200, json=response)

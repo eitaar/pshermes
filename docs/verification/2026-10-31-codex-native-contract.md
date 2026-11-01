@@ -41,7 +41,11 @@ unchanged native WebSocket handlers, with private fixture-header authentication;
 it does not simulate exported rows or claim full dashboard authentication.
 Same-model reselect still uses native `config.set`, including its hidden marker.
 It now settles and resumes the same stored session for a third input, retaining
-model/provider/High and first-input context. Both harnesses refuse refresh failure
+model/provider/High and conversation context. Following independent review, every
+foreground HTTP request now independently asserts its outgoing model and High
+reasoning. The second (warm renewal) and third (reconnected) requests must retain
+all prior user messages and distinct numbered assistant replies in order, not
+merely contain the first input substring. Both harnesses refuse refresh failure
 and replaced grants **before `runtime.submit`**, with unchanged native requests,
 mapping/pending state and display events. There is no native refresh or native process restart for
 routine renewal (the separate Pi transport-reconnect test deliberately replaces
@@ -78,8 +82,26 @@ Fresh evidence after the fix:
 Package dry-run has 37 files and excludes fixture/private artifacts. Installed
 Hermes source remains clean and exact fixture-runner checks found zero children.
 Active LSP probes on six changed source/test paths report no findings but all
-are **inconclusive**, not certified clean. Independent review and the final
-checkpoint commit are pending. Real authentication and owner WebUI rollout remain unauthorized and
+are **inconclusive**, not certified clean; the four fixture/test probes after the
+review fix are also inconclusive with no findings. Independent review of
+`506b244..bb7d6b6` found no established product correctness/security defect, but
+blocked acceptance on one Important/P1 test gap: outgoing model/effort and full
+prior context were not asserted. That finding is fixed in one parent-led pass:
+stronger assertions fail **2/2** with the old capture records, then pass **2/2**
+with actual wire model/effort/messages recorded. Five deliberate corruptions
+(wrong model, wrong effort, missing warm-input user context, missing warm-input
+assistant context, and missing the second assistant reply after reconnect) each
+make the same acceptance oracle fail. No second independent review was run.
+Fresh post-fix mechanism tests pass **3/3** and the combined suite remains
+**334/372**, zero failure/38 skip. No qualifying minor findings were deferred.
+
+The review's declined areas remain explicit exclusions, not accepted production
+support: OAuth core/store/CLI/publication and complete dsh controller; real
+operations/owner config; full dashboard auth/WebUI; named profiles, concurrent
+external edits and full lineage; internal-loop renewal/auxiliary adoption; older
+native-patch experiments; independent process/source/diagnostic certification.
+Parent source/process checks were rerun, but do not turn inconclusive LSP probes
+into a clean certification. Real authentication and owner WebUI rollout remain unauthorized and
 untouched; provider/client registration, reliable stopped-Host ownership,
 production snapshot publication/concurrency and complete dsh controller integration
 remain separate gates.

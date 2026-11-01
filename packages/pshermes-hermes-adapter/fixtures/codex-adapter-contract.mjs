@@ -168,7 +168,6 @@ async function hermesProbe(root) {
     return { promptSubmissions, renewals: auth.renewals, nativeResumes, refusedRefresh, refusedGeneration,
       sameStoredSession: shared.mappings.get().storedId === stored,
       identityPreserved: [warm, resumed].every(s => s.model === model && s.provider === provider && s.reasoningEffort === 'high'),
-      historyPreserved: primary.length === 3 && primary[2].inputIncludesFirst,
       requests: primary, auxiliaryRequests: stats.requests.filter(request => !request.primary),
       nativeRefreshes: stats.nativeRefreshes, forbidden: stats.forbidden, calls }
   } catch (error) {
@@ -242,7 +241,6 @@ async function piProbe(root) {
     assert.deepEqual(stats, JSON.parse(before), 'refusal must not change native requests')
     return { promptSubmissions, renewals: auth.renewals, nativeResumes: opens - 1,
       sameStoredSession: shared.mappings.get().storedId === stored,
-      historyPreserved: stats.requests.length === 3 && stats.requests[2].inputIncludesFirst,
       identityPreserved: [warm, resumed].every(s => s.model === model && s.provider === nativeProvider && s.reasoningEffort === 'high'),
       refusedRefresh, refusedGeneration, requests: stats.requests, nativeRefreshes: stats.nativeRefreshes, forbidden: stats.forbidden }
   } finally {
