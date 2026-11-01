@@ -10,7 +10,17 @@ This report inspects pshermes `a4e4823461edb081ad8a09e9239845645a74cb57`, instal
 
 A background researcher was started, but its async status file became unreadable with NUL bytes. Status and stop both failed; completion and termination are **unconfirmed**. Under renewed owner authorization this report continues in the original checkout, not that researcher's worktree. Its independent output is not relied upon.
 
-## Conclusions
+## Provider-contract follow-up — 2026-11-01
+
+[New primary-source research](2026-11-01-chatgpt-plan-supported-flow.md) identifies
+OpenAI's documented OSS Sign in with ChatGPT registration and public Responses
+API path. It supersedes the inference below that no third-party registration
+path was established, but does **not** approve reuse of Pi/Codex's fixed client
+ID or the previously tested backend-api endpoint. The current design needs an
+owner-approved candidate amendment and fresh native wire contracts before
+production auth work. Retain the older source observations as historical.
+
+## Conclusions (original research)
 
 1. A pshermes-owned login and central refresh authority are technically plausible using the installed Pi 1.4.0 OAuth implementation; there is no need to implement OAuth cryptography or replace native inference.
 2. A central `.env` access-token snapshot is not enough. OAuth has expiry, refresh, grant replacement and logout semantics. Refresh credentials must have one canonical store and serialized updates.

@@ -8,6 +8,19 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
+## Newly documented provider flow — candidate amendment pending
+
+[Official SIWC research](../research/2026-11-01-chatgpt-plan-supported-flow.md)
+identifies a supported OSS application-registration route. Its public Responses
+endpoint and constrained request bodies differ from this report's fixed-client
+Codex/backend-api fixtures. The green measurements below remain valid for the
+route actually tested; they do **not** qualify SIWC compatibility or entitlement.
+The prior claim that registration support was not established is superseded by
+that research, not by permission to reuse Codex's client ID. Native wire/controller
+contracts and the owner-approved candidate amendment must precede product auth
+work; stopped-Host ownership remains unresolved. No new tests or real auth were
+performed for this research checkpoint.
+
 ## Native raw-export follow-up — 2026-11-01
 
 The actual Adapter/Gateway/RPC cases now pass **2/2, zero skips** on unchanged

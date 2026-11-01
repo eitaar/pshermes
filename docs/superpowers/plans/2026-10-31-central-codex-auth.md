@@ -10,6 +10,18 @@
 
 **Spec:** [Approved-for-planning design](../specs/2026-10-31-central-codex-auth-design.md), [source research](../../research/2026-10-31-central-codex-auth.md), [canonical tracker #20](https://github.com/eitaar/pshermes/issues/20). The owner subsequently authorized Native inline implementation. Real login and rollout remain separately gated. Task 1 is now [BLOCKED by native/provider contracts](../../verification/2026-10-31-codex-native-contract.md); Tasks 2–4 have not started. The owner superseded the earlier [request-time experiment](2026-10-31-codex-request-renewal-contracts.md) on 2026-11-01: use Adapter admission at session start/resume and before each input, without native source changes. The new offline admission mechanism passes on unchanged native sources; real Adapter/Gateway integration and the independent provider/stopped-owner gates remain unresolved. Historical per-request/native-patch requirements below are superseded by this amendment, not delivery prerequisites.
 
+## Provider-contract discovery — implementation hold
+
+[Official SIWC research](../../research/2026-11-01-chatgpt-plan-supported-flow.md)
+now documents application-owned dynamic registration and requires public
+`api.openai.com/v1/responses`, not the fixed Codex client/backend-api route
+assumed in this plan. Existing native tests retain their measured boundaries;
+actual Hermes/Pi Adapter cases also pass after `e252aa9`, but do not prove SIWC
+compatibility. Do not execute Tasks 2–4 against the old candidate. Approval to
+amend the candidate and a fresh offline native-body/controller/publication plan
+are needed; this annotation is not that approval. Stopped-Host ownership remains
+independently unresolved.
+
 ## Global Constraints
 
 - “Codex is a provider/model offering, **not** another Harness or Codex CLI Agent Loop.”
