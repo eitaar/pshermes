@@ -8,6 +8,78 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
+## Actual Adapter transport checkpoint — 2026-11-01
+
+The owner authorized the [Adapter/Gateway supplement](../superpowers/plans/2026-11-01-codex-adapter-admission-contracts.md).
+Its enabled `test/codex-adapter-contract.test.js` is **1/2 pass, 1 fail, zero
+skips**. Keep the Hermes failure enabled and visible; the earlier 3/3 mechanism
+spike below is not actual Adapter acceptance.
+
+**Pi — PASS for the tested RPC composition.** The real `createPiRuntime`,
+`startPi` and `connectPi` launch installed Pi 1.4.0 with the existing production
+change observer and a managed-only fixture Codex Provider. A scrubbed child
+environment isolates native auth/settings/sessions. The Provider reads a synthetic
+access-only snapshot and retains native Codex SSE transport; only final HTTP is
+intercepted. Two inputs use one warm process across one central renewal. The
+fixture then closes/awaits that child and recreates the actual Adapter; native RPC
+restores the same stored session and its history for a third input. Model/provider
+and high effort survive; all three captured requests have matching access/account
+headers. Failed renewal and grant replacement are checked **before `runtime.submit`**:
+zero additional prompts, unchanged mapping/pending state and unchanged display
+history. A guard inside the RPC `prompt` request alone would run too late, after
+pending-state mutation. There are zero native refreshes/forbidden network attempts.
+This is fixture-only admission orchestration, not product OAuth integration.
+
+**Hermes — BLOCKED at history checkpoint after renewal.** The real production
+`createRuntime` and `connectGateway` communicate over an authenticated loopback
+WebSocket with installed `tui_gateway.ws.handle_ws`/`server.dispatch`. The fixture
+app mounts the native Gateway handler; it is not a full dashboard-server/auth or
+WebUI test. Session/agent creation, `config.set model`, reasoning, prompt and
+history handlers are native, not fake RPC responses. A real same-provider/model
+reselection adopts the new synthetic string access token; two native model
+requests are captured with matching bearer/account headers. However, that
+reselection also appends the native hidden model-switch marker. After the second
+prompt, `session.history` returns **`count: 5` but four projected `messages`**.
+`src/mapping.js:historyFingerprint` requires equal counts, so the actual Adapter
+refuses settlement with `Hermes returned incomplete history; recovery required`.
+Hermes reconnect and the later refusal assertions are therefore **not verified**.
+One run also captured an overlapping `auto-title` request from the prior input
+using the previous access snapshot after publication of the new one. Native
+call-stack instrumentation identifies it separately from the two foreground
+`run_codex_stream` calls; it does not control authentication. The fixture retains
+that measurement rather than disabling title generation. Thus foreground adoption
+does not establish that cached background/auxiliary clients immediately adopt a
+published token, nor provider acceptance of the previous token. No per-request
+renewal/background-cache guarantee is implied by session/input-only checks.
+
+The mismatch is source-confirmed: native `methods_session.py` counts the raw
+history while `_history_to_messages` hides the model-switch marker. Do **not**
+patch Hermes, strip/rewrite the marker, replace native history responses in the
+fixture, bypass pending guards, or merely ignore count differences to pass this
+case. A safe pshermes-side history verification contract must be settled first;
+the production fingerprint and its strict tests remain unchanged in this commit.
+
+Isolation: only a private loopback test listener is allowed; external inference
+and catalog HTTP are intercepted and native children/outbound sockets are denied.
+The child-only `PYTEST_CURRENT_TEST` disables Hermes' native banner update
+prefetch, whose background git spawn was correctly caught on the first attempt.
+No installed source or owner environment is modified. Both fixture transports
+are torn down by their exact handles; no fixture Python process remained. Package
+dry-run has 37 files with fixture/private artifacts excluded; `git diff --check`
+passes. Active diagnostics confirm the two Python files clean; three JavaScript
+checks are inconclusive. One prior fixture JSON-parser finding was explicitly
+marked false-positive because malformed synthetic transport input should fail
+that test; it is not a claim that the full workspace is diagnostic-clean.
+
+Regression evidence: unchanged-native mechanism tests still pass **3/3**.
+The default full suite passes **330/368**, zero failures, **38 skips** (the 28
+opt-in contracts, including this failed Hermes case, plus ten browser tests).
+That default green run does **not** clear the enabled transport gate. Durable
+core/CLI/UI, complete dsh composer/controller admission, secure atomic snapshot
+publication, concurrency, independent review, real authentication and deployment
+remain unverified/unstarted as applicable. The dsh native AgentLoop mechanism
+from the preceding checkpoint is retained, not promoted to full composer coverage.
+
 ## Adapter admission amendment — 2026-11-01
 
 **Current owner direction:** check centrally at native session start/resume and

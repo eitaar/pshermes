@@ -28,6 +28,9 @@ def audit(event, args):
             return
         forbidden += 1
         print('forbidden native event: ' + event, file=sys.stderr)
+        if len(sys.argv) > 2 and sys.argv[2] == 'gateway':
+            import traceback
+            traceback.print_stack(limit=16, file=sys.stderr)
         raise RuntimeError('native network/children forbidden')
     if event == 'open' and isinstance(args[0], (str, bytes)):
         path = Path(os.fsdecode(args[0]))
@@ -529,6 +532,13 @@ def run_admission_probe():
             for client in clients:
                 client.close()
             assert forbidden == 0
+
+
+if len(sys.argv) > 2 and sys.argv[2] == 'gateway':
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name('codex-hermes-gateway.py')),
+                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden)})
+    sys.exit(0)
 
 
 if len(sys.argv) > 2 and sys.argv[2] == 'admission':
