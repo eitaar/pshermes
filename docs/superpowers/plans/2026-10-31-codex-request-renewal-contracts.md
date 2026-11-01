@@ -10,6 +10,13 @@
 
 **Spec:** [Owner-confirmed design §§5–7](../specs/2026-10-31-central-codex-auth-design.md), including the per-request renewal interview. [Prior negative evidence](../../verification/2026-10-31-codex-native-contract.md) remains historical and must not be erased.
 
+**Execution scope amendment:** after the selected Hermes auxiliary path failed,
+the owner approved a correction experiment in a disposable source copy only.
+See the [verification report](../../verification/2026-10-31-codex-native-contract.md#disposable-hermes-correction--verified-not-installed)
+and its replayable patch. This does not authorize editing the installed native
+package, adopting a production fork, real authentication or rollout. Copy-only
+passing tests do not clear the installed-native gate.
+
 ## Global Constraints
 
 - “Codex is a provider/model offering, **not** another Harness or Codex CLI Agent Loop.”

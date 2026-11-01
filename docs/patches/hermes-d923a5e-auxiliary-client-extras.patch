@@ -1,0 +1,59 @@
+diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
+index 4df052c..f5b1d1e 100644
+--- a/agent/auxiliary_client.py
++++ b/agent/auxiliary_client.py
+@@ -5152,15 +5151,0 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
+-def _named_custom_openai_wire_client(custom_base: str, custom_key: Any, extra_headers: Optional[dict[str, str]] = None):
+-    """Plain OpenAI client on the /v1 equivalent of a named custom entry's base URL.
+-
+-    ``extra_headers`` is the entry's own header block (gateway routing tags, proxy auth): the main
+-    runtime lifts it onto every request, so aux must too (#109595). SECURITY: never log the values."""
+-    _clean_base, _dq = _extract_url_query_params(_to_openai_base_url(custom_base))
+-    _extra = {"default_query": _dq} if _dq else {}
+-    _headers = _apply_user_default_headers(None)
+-    if extra_headers:
+-        _headers = {**(_headers or {}), **extra_headers}
+-    if _headers:
+-        _extra["default_headers"] = _headers
+-    return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
+-
+-
+@@ -5169,0 +5155 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
++    from agent.auxiliary_named_custom import named_custom_openai_wire_client
+@@ -5232 +5218 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
+-            return _route_client(req, _named_custom_openai_wire_client(custom_base, custom_key, entry_headers), final_model)
++            return _route_client(req, named_custom_openai_wire_client(custom_base, custom_key, entry_headers, provider=provider), final_model)
+@@ -5236 +5222 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
+-    client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
++    client = named_custom_openai_wire_client(custom_base, custom_key, entry_headers, provider=provider)
+diff --git a/agent/auxiliary_named_custom.py b/agent/auxiliary_named_custom.py
+new file mode 100644
+index 0000000..807e7ba
+--- /dev/null
++++ b/agent/auxiliary_named_custom.py
+@@ -0,0 +1,25 @@
++"""OpenAI client construction for named custom auxiliary providers."""
++
++from typing import Any
++
++
++def named_custom_openai_wire_client(
++    custom_base: str, custom_key: Any, extra_headers: dict[str, str] | None = None,
++    *, provider: str,
++):
++    """Preserve provider client defaults beneath explicit named-entry settings."""
++    from agent import auxiliary_client as origin
++    from providers import get_provider_profile
++
++    clean_base, query = origin._extract_url_query_params(origin._to_openai_base_url(custom_base))
++    profile = get_provider_profile(provider)
++    # Required auth hooks must not silently fall back to an unprotected client.
++    extra = dict(profile.build_client_kwargs_extras(base_url=clean_base)) if profile is not None else {}
++    if query:
++        extra["default_query"] = query
++    headers = origin._apply_user_default_headers(None)
++    if extra_headers:
++        headers = {**(headers or {}), **extra_headers}
++    if headers:
++        extra["default_headers"] = headers
++    return origin._create_openai_client(**{**extra, "api_key": custom_key, "base_url": clean_base})

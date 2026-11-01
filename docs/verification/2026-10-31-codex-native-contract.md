@@ -8,12 +8,15 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
-**Latest executed checkpoint:** enabled contracts **17/19 pass, 2 fail, zero
-skips**; full installed-native suite with contracts enabled **347/359 pass,
-2 fail, 10 existing browser skips**. The remaining failures are Hermes auxiliary
-sync and async request-hook coverage. Pi and dsh native tool loops are verified;
-Hermes primary client construction passes, but its full Agent Loop and all
-auxiliary paths are not established. Durable core/CLI work has not started.
+**Latest executed checkpoint:** an owner-authorized **disposable patched Hermes
+copy** passes **21/21 contracts, zero failures/skips**; the full suite against
+that copy passes **351/361, zero failures, 10 existing browser skips**. The
+unchanged installed Hermes still fails **4/10 Hermes cases** (6 pass), including
+two added refusal regressions. The earlier unmodified-source full checkpoint was
+347/359 pass, 2 fail, 10 skips before those two new cases existed.
+**Patched-copy success is not installed support or delivery.** Pi/dsh native tool
+loops are verified; full Hermes Agent Loop and primary construction-fallback
+coverage remain unproved. Durable core/CLI work has not started.
 
 **Subsequent planning update (not a new test run):** the owner confirmed renewal
 before every model API request, including within a tool loop. The
@@ -30,7 +33,91 @@ not refresh, but merely reading a committed access snapshot is not itself a
 refresh. Routine-renewal tests will keep one account; account replacement has
 its own generation-refusal scenario.
 
-## Request-time renewal follow-up: Hermes partial result
+## Disposable Hermes correction — verified, not installed
+
+The owner explicitly approved testing a small Hermes correction on an isolated
+copy only. Both test copies are tracked-file archives of installed source commit
+`d923a5eb487a17c0a68801bba9ef0f56c81040a8`; no installed source, standalone Pi,
+real credentials, running Host or owner configuration was changed. The replayable
+[Hermes patch](../patches/hermes-d923a5e-auxiliary-client-extras.patch) is evidence,
+not an automatically applied runtime patch or an approved production fork.
+
+The patch moves the named-custom wire builder into
+`agent/auxiliary_named_custom.py` and passes provider identity from both callers.
+It obtains `ProviderProfile.build_client_kwargs_extras` before the ordinary
+OpenAI client is constructed. Existing native URL/query/header handling and
+Codex wrappers stay in place; explicit credentials/endpoint/entry headers win
+over profile defaults. The helper move keeps the already oversized native facade
+from growing, following the upstream agent instructions. No LLM/Agent Loop is
+replaced, no new dependency is introduced, and no auth is injected into the
+transport-only capture.
+
+Regression-first observations:
+
+- Pristine archive: **6/10 Hermes cases pass, 4 fail**. The original sync/async
+  hook tests measure zero checks; new cached-client and hook-construction refusal
+  assertions also fail. A final run against unchanged installed source reproduces
+  exactly those four failures.
+- Patched copy: **10/10 Hermes cases pass**. Each sync/async Codex auxiliary
+  request performs central validation, carries current matching bearer/account
+  headers plus the explicit routing header, and preserves model/high reasoning.
+  Cached auxiliary clients refuse failed renewal and grant replacement before
+  transport. A profile kwargs-construction RuntimeError refuses resolution rather
+  than returning an unprotected named-custom auxiliary client.
+- Profile defaults deliberately supply a foreign base URL and a different fake
+  API key. An initial candidate duplicated those keyword arguments and failed;
+  explicit settings now merge last. Existing request assertions catch wrong
+  destination/auth, not source shape.
+- The exported patch was applied to a second pristine archive with
+  `git apply --unidiff-zero --check`; both changed files byte-match the tested correction.
+  The zero-context format avoids whitespace-only patch context in this repository.
+  This replay copy passed **21/21** native contracts and the full **351/361**
+  suite with ten existing browser skips, no failures.
+
+The fixture uses the actual Codex shim's `extra_body.reasoning` input, not the
+ignored chat-style `reasoning_effort` argument. Refusal tests advance time relative
+to the latest renewed expiry rather than an obsolete fixed timestamp. Separate
+refusal lanes record unprotected transport attempts without an invalid SSE reply
+masking the original missing-hook assertion.
+
+### Reproduce without altering an installation
+
+From this worktree in Git Bash, choose a **new, empty** destination. `source` and
+`copy` must be native absolute paths accepted by the configured Windows Python:
+
+```bash
+source='C:/path/to/hermes-agent'
+copy='C:/path/to/new-disposable-hermes-copy'
+patch_file="$(pwd -W)/docs/patches/hermes-d923a5e-auxiliary-client-extras.patch"
+test ! -e "$copy" || exit 1
+mkdir -p "$copy"
+git -C "$source" archive d923a5eb487a17c0a68801bba9ef0f56c81040a8 | tar -xf - -C "$copy"
+git -C "$copy" init -q
+git -C "$copy" apply --unidiff-zero --check "$patch_file"
+git -C "$copy" apply --unidiff-zero "$patch_file"
+# Also configure the explicit native Python, Pi CLI and dsh entry paths.
+export PSHERMES_CODEX_CONTRACT=1 PSHERMES_HERMES_SOURCE="$copy"
+node --test packages/pshermes-hermes-adapter/test/codex-native-contract.test.js
+node --test packages/*/test/*.test.js
+```
+
+No upstream Hermes pytest suite was run: the installed dependency-bearing venv
+has no pytest, and nothing was installed into it. Source diff checks and package
+dry-run pass; the adapter package still has 37 files and ships neither fixture
+nor patch/private artifacts. Active diagnostics do not establish a blanket clean
+upstream tree: the 8k-line facade exceeds the 5k LSP probe limit and initial editor
+checks include existing upstream/dependency-resolution findings. The small new
+helper has no reported active errors; remaining inconclusive diagnostics are not
+a clean result.
+
+**Task 3 and overall Gate 1 remain BLOCKED.** A supported adoption/delivery path
+for this native correction, full Hermes native tool-loop proof and primary-client
+construction-fallback proof are still required. Generic AsyncOpenAI rebuilds,
+production helper IPC, provider/client-registration acceptance and reliable
+managed-Host absence are not established by this experiment. No core/store/CLI,
+login, push, merge or rollout follows automatically.
+
+## Historical request-time renewal follow-up: Hermes partial result
 
 Five new Hermes cases were observed RED before the selected fixture path existed.
 The resulting Hermes group passes **6/8** with two genuine acceptance failures,

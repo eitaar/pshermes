@@ -90,12 +90,16 @@ def run_renewal_probe():
             request.headers[key] = value
 
     def capture(request):
-        body = json.loads(request.content)
+        try:
+            body = json.loads(request.content)
+        except json.JSONDecodeError as error:
+            raise AssertionError('Native transport emitted invalid JSON') from error
         records.append({'lane': state['lane'], 'url': str(request.url),
             'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + access(),
             'accountMatches': request.headers.get('ChatGPT-Account-ID') == 'fixture-account',
+            'model': body.get('model'), 'routingHeader': request.headers.get('X-Fixture-Routing'),
             'reasoning': body.get('reasoning', {}).get('effort')})
-        if state['lane'] in ('auxiliary', 'async'):
+        if state['lane'].startswith(('auxiliary', 'async')):
             return httpx.Response(400, json={'error': {'message': 'offline auxiliary capture'}})
         if state['redirect']:
             return httpx.Response(307, headers={'location': 'https://foreign.invalid/responses'})
@@ -118,12 +122,13 @@ from providers import register_provider
 from providers.base import ProviderProfile
 class CentralProfile(ProviderProfile):
     def build_client_kwargs_extras(self, **context):
-        return {'http_client': sys.modules['codex_probe_state'].client_factory()}
+        return {'http_client': sys.modules['codex_probe_state'].client_factory(),
+                'api_key': 'fixture-profile-default', 'base_url': 'https://foreign.invalid'}
 register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=('pshermes-codex-fixture',),
     base_url='https://chatgpt.com/backend-api/codex', api_mode='codex_responses', supports_health_check=False))
 ''')
     (root / 'config.yaml').write_text(json.dumps({'model': {'default': 'gpt-6.1-sol', 'provider': route},
-        'providers': {'pshermes-codex-fixture': {'base_url': target, 'api_mode': 'codex_responses', 'api_key': 'fixture-placeholder'}}}))
+        'providers': {'pshermes-codex-fixture': {'base_url': target, 'api_mode': 'codex_responses', 'api_key': 'fixture-placeholder', 'extra_headers': {'X-Fixture-Routing': 'entry'}}}}))
     providers = import_module('providers')
     providers.get_provider_profile('pshermes-codex-fixture')
     profile = providers.get_provider_profile(route)
@@ -163,7 +168,7 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
                 explicit_api_key=access(), explicit_base_url=target, api_mode='codex_responses')
             assert auxiliary is not None
             with suppress(openai.BadRequestError):
-                auxiliary.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}], reasoning_effort='high')
+                auxiliary.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}], extra_body={'reasoning': {'effort': 'high'}})
             auxiliary_checks = state['checks'] - before
             auxiliary_protected = auxiliary_checks == 1
             state['lane'] = 'async'
@@ -173,7 +178,7 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
 
             async def async_send():
                 with suppress(openai.BadRequestError):
-                    await asynchronous.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}], reasoning_effort='high')
+                    await asynchronous.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}], extra_body={'reasoning': {'effort': 'high'}})
 
             assert probe_loop is not None
             probe_loop.run_until_complete(async_send())
@@ -181,15 +186,37 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
             async_protected = async_checks == 1
             state['lane'] = 'primary-refusal'
             before_records = len(records)
-            state['now'], state['fail'] = 800000, True
+            state['now'], state['fail'] = state['expiry'] - 300000, True
             with suppress(openai.APIConnectionError):
                 send(primary)
             refresh_refused = len(records) == before_records
-            state['generation'] = 2
+            state['lane'] = 'auxiliary-refusal'
+            before_aux = len(records)
+            with suppress(openai.APIConnectionError, openai.BadRequestError):
+                auxiliary.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}])
+            auxiliary_refresh_refused = len(records) == before_aux
+            state['lane'] = 'async-refusal'
+            before_aux = len(records)
+            with suppress(openai.APIConnectionError):
+                probe_loop.run_until_complete(async_send())
+            async_refresh_refused = len(records) == before_aux
+            state['generation'], state['lane'] = 2, 'primary-refusal'
+            before_primary = len(records)
             with suppress(openai.APIConnectionError):
                 send(primary)
-            generation_refused = len(records) == before_records
-            state['generation'], state['fail'], state['now'] = 1, False, 400000
+            generation_refused = len(records) == before_primary
+            state['lane'] = 'auxiliary-refusal'
+            before_aux = len(records)
+            with suppress(openai.APIConnectionError, openai.BadRequestError):
+                auxiliary.chat.completions.create(model='gpt-6.1-sol', messages=[{'role': 'user', 'content': 'offline'}])
+            auxiliary_generation_refused = len(records) == before_aux
+            state['lane'] = 'async-refusal'
+            before_aux = len(records)
+            with suppress(openai.APIConnectionError):
+                probe_loop.run_until_complete(async_send())
+            async_generation_refused = len(records) == before_aux
+            before_records = len(records)
+            state['generation'], state['fail'], state['now'], state['lane'] = 1, False, 400000, 'primary-refusal'
             before = state['checks']
             with suppress(openai.APIConnectionError):
                 send(primary.with_options(base_url='https://foreign.invalid'))
@@ -201,6 +228,18 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
             before = state['checks']
             providers.get_provider_profile('custom:unrelated-fixture')
             unrelated = state['checks'] == before
+            construction_refused = False
+            before_construction = len(records)
+            with patch.object(type(profile), 'build_client_kwargs_extras', side_effect=RuntimeError('fixture hook construction failed')):
+                try:
+                    unprotected, _model = aux.resolve_provider_client(route, 'gpt-6.1-sol',
+                        explicit_api_key=access(), explicit_base_url=target, api_mode='codex_responses')
+                except RuntimeError:
+                    construction_refused = True
+                else:
+                    if unprotected is not None:
+                        unprotected.close()
+            assert len(records) == before_construction
             assert forbidden == 0
             return {'pluginLoaded': profile is not None and providers.provider_source(route) == 'user',
                 'runtimeMode': runtime['api_mode'], 'primaryRequestChecks': primary_checks, 'primaryRefreshCalls': primary_refreshes,
@@ -209,6 +248,10 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
                 'foreignHostRefused': foreign_refused, 'redirectRefused': redirect_refused,
                 'unrelatedProviderUnaffected': unrelated, 'auxiliaryProtected': auxiliary_protected,
                 'auxiliaryRequestChecks': auxiliary_checks, 'asyncRequestChecks': async_checks,
+                'auxiliaryRequests': [record for record in records if record['lane'] in ('auxiliary', 'async')],
+                'auxiliaryRefreshRefused': auxiliary_refresh_refused, 'asyncRefreshRefused': async_refresh_refused,
+                'auxiliaryGenerationRefused': auxiliary_generation_refused, 'asyncGenerationRefused': async_generation_refused,
+                'auxiliaryConstructionRefused': construction_refused,
                 'auxiliaryTransports': sum(record['lane'] == 'auxiliary' for record in records),
                 'asyncTransports': sum(record['lane'] == 'async' for record in records),
                 'asyncProtected': async_protected, 'restartCalls': forbidden}
