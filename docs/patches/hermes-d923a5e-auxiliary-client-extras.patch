@@ -1,3 +1,29 @@
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index 15cd862..f079691 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -1896,2 +1896 @@ def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
+-    A profile that raises is logged and skipped: a third-party plugin must not be able to take
+-    the turn down, it can only fail to provide a client."""
++    Optional profile failures fall back; required auth setup failures propagate."""
+@@ -1917,0 +1917,2 @@ def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
++        if profile.client_setup_required:
++            raise
+@@ -1987,8 +1988 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
+-    # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
+-    # leaks into later requests (a torn-down httpx transport got reused).
+-    # Callers pass agent._client_kwargs (or shallow copies of it) in; any in-place mutation leaks back into
+-    # the stored dict and is reused on subsequent requests. #10933 hit this by injecting an httpx.Client
+-    # transport that was torn down after the first request, so the next request wrapped a closed transport
+-    # and raised "Cannot send a request, as the client has been closed" on every retry. The revert resolved
+-    # that specific path; this copy locks the contract so future transport/keepalive work can't reintroduce
+-    # the same class of bug.
++    # Callers reuse this snapshot after interrupts; never retain a torn-down HTTP client in it (#10933).
+@@ -1997,0 +1992 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
++    profile = None
+@@ -2007,0 +2003,2 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
++        if profile is not None and profile.client_setup_required:
++            raise
 diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
 index 4df052c..f5b1d1e 100644
 --- a/agent/auxiliary_client.py
@@ -57,3 +83,13 @@ index 0000000..807e7ba
 +    if headers:
 +        extra["default_headers"] = headers
 +    return origin._create_openai_client(**{**extra, "api_key": custom_key, "base_url": clean_base})
+diff --git a/providers/base.py b/providers/base.py
+index 9183cf3..a2e3a4f 100644
+--- a/providers/base.py
++++ b/providers/base.py
+@@ -16 +16 @@ from dataclasses import dataclass, field
+-from typing import TYPE_CHECKING, Any, Callable
++from typing import TYPE_CHECKING, Any, Callable, ClassVar
+@@ -134,0 +135,2 @@ class ProviderProfile:
++    # Auth-enforcing profiles opt out of fallback when client setup fails.
++    client_setup_required: ClassVar[bool] = False

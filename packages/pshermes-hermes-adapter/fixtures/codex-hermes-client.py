@@ -5,8 +5,9 @@ import base64
 import json
 import logging
 import os
+import socket
 import sys
-from contextlib import suppress
+from contextlib import redirect_stdout, suppress
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -16,16 +17,23 @@ root = Path(os.environ['CODEX_CONTRACT_ROOT']).resolve()
 # Windows asyncio creates a private loopback socketpair for its own wakeups.
 probe_loop = asyncio.new_event_loop() if len(sys.argv) > 2 and sys.argv[2] == 'renewal' else None
 forbidden = 0
+fallback_socketpair = getattr(socket, '_fallback_socketpair', None)
+socketpair_code = fallback_socketpair.__code__ if fallback_socketpair is not None else None
 
 def audit(event, args):
     global forbidden
     if event in ('socket.connect', 'socket.getaddrinfo', 'subprocess.Popen', 'os.system'):
+        # Windows asyncio wakeup pairs are stdlib-local, never provider connections.
+        if event == 'socket.connect' and socketpair_code is not None and sys._getframe(1).f_code is socketpair_code:
+            return
         forbidden += 1
         raise RuntimeError('native network/children forbidden')
     if event == 'open' and isinstance(args[0], (str, bytes)):
         path = Path(os.fsdecode(args[0]))
         writing = (isinstance(args[1], str) and any(c in args[1] for c in 'wax+')) or (
             isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+        if writing and str(path).casefold() == os.devnull.casefold():
+            return
         if writing and not path.resolve().is_relative_to(root):
             forbidden += 1
             raise RuntimeError('write outside disposable home forbidden')
@@ -49,7 +57,7 @@ except ModuleNotFoundError as error:
     print(json.dumps({'clientBuilderExecuted': False, 'blockedReason': 'Missing installed dependency: ' + str(error.name)}))
     sys.exit(0)
 
-def run_renewal_probe():
+def run_renewal_probe(mode='renewal'):
     target = 'https://chatgpt.com/backend-api/codex'
     route = 'custom:pshermes-codex-fixture'
     state = {'now': 0, 'epoch': 0, 'expiry': 600000, 'generation': 1, 'fail': False,
@@ -57,6 +65,8 @@ def run_renewal_probe():
     records = []
     clients = []
     native_refresh_calls = 0
+    loop_bodies = []
+    tool_calls = 0
 
     def native_refresh(*_args, **_kwargs):
         nonlocal native_refresh_calls
@@ -99,6 +109,24 @@ def run_renewal_probe():
             'accountMatches': request.headers.get('ChatGPT-Account-ID') == 'fixture-account',
             'model': body.get('model'), 'routingHeader': request.headers.get('X-Fixture-Routing'),
             'reasoning': body.get('reasoning', {}).get('effort')})
+        if state['lane'] == 'loop':
+            loop_bodies.append(body)
+            if len(loop_bodies) == 1:
+                assert any(tool.get('name') == 'renewal_tick' for tool in body.get('tools', []))
+                item = {'type': 'function_call', 'id': 'fc_fixture', 'call_id': 'call_fixture',
+                        'name': 'renewal_tick', 'arguments': '{}', 'status': 'completed'}
+            else:
+                assert len(loop_bodies) == 2, 'unexpected native replay'
+                item = {'type': 'message', 'id': 'msg_fixture', 'role': 'assistant', 'status': 'completed',
+                        'content': [{'type': 'output_text', 'text': 'offline complete', 'annotations': []}]}
+            response = {'id': 'resp_fixture', 'object': 'response', 'model': 'gpt-6.1-sol', 'status': 'completed',
+                        'output': [item], 'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}}
+            events = [{'type': 'response.created', 'response': {**response, 'status': 'in_progress', 'output': []}},
+                      {'type': 'response.output_item.added', 'output_index': 0, 'item': item},
+                      {'type': 'response.output_item.done', 'output_index': 0, 'item': item},
+                      {'type': 'response.completed', 'response': response}]
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                                  content=''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode())
         if state['lane'].startswith(('auxiliary', 'async')):
             return httpx.Response(400, json={'error': {'message': 'offline auxiliary capture'}})
         if state['redirect']:
@@ -121,13 +149,17 @@ def run_renewal_probe():
 from providers import register_provider
 from providers.base import ProviderProfile
 class CentralProfile(ProviderProfile):
+    client_setup_required = True
+
     def build_client_kwargs_extras(self, **context):
         return {'http_client': sys.modules['codex_probe_state'].client_factory(),
                 'api_key': 'fixture-profile-default', 'base_url': 'https://foreign.invalid'}
 register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=('pshermes-codex-fixture',),
     base_url='https://chatgpt.com/backend-api/codex', api_mode='codex_responses', supports_health_check=False))
 ''')
-    (root / 'config.yaml').write_text(json.dumps({'model': {'default': 'gpt-6.1-sol', 'provider': route},
+    (root / 'config.yaml').write_text(json.dumps({'model': {'default': 'gpt-6.1-sol', 'provider': route, 'context_length': 500000},
+        'compression': {'enabled': False}, 'tools': {'tool_search': {'enabled': 'off'}},
+        'agent': {'environment_probe': False},
         'providers': {'pshermes-codex-fixture': {'base_url': target, 'api_mode': 'codex_responses', 'api_key': 'fixture-placeholder', 'extra_headers': {'X-Fixture-Routing': 'entry'}}}}))
     providers = import_module('providers')
     providers.get_provider_profile('pshermes-codex-fixture')
@@ -150,10 +182,90 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
     def send(client):
         return client.responses.create(model='gpt-6.1-sol', input='offline', reasoning={'effort': 'high'})
 
-    with patch.object(helpers, '_ra', lambda: SimpleNamespace(logger=logging.getLogger('offline'))), \
+    def native_loop():
+        nonlocal tool_calls
+        prompt_submissions = 0
+        run_agent = import_module('run_agent')
+        registry = import_module('tools.registry').registry
+
+        def renewal_tick(_args, **_kwargs):
+            nonlocal tool_calls
+            tool_calls += 1
+            state['now'] = 400000
+            return json.dumps({'advanced': True})
+
+        registry.register(name='renewal_tick', toolset='renewal-fixture',
+            schema={'name': 'renewal_tick', 'description': 'Advance the offline fixture clock',
+                    'parameters': {'type': 'object', 'properties': {}}}, handler=renewal_tick)
+        state['lane'] = 'loop'
+        agent = run_agent.AIAgent(provider=route, model='gpt-6.1-sol', api_mode='codex_responses',
+            api_key='fixture-placeholder', base_url=target, max_iterations=3, enabled_toolsets=['renewal-fixture'],
+            quiet_mode=True, skip_context_files=True, skip_memory=True, skip_background_review=True,
+            reasoning_config={'enabled': True, 'effort': 'high'}, session_id='fixture-renewal-session', cwd=str(root))
+        try:
+            session_id = agent.session_id
+            prompt_submissions += 1
+            result = agent.run_conversation('Run renewal_tick once, then answer.', system_message='Offline contract.')
+            return {'promptSubmissions': prompt_submissions, 'toolCalls': tool_calls, 'loopRequests': len(loop_bodies),
+                    'loopRequestChecks': state['checks'], 'loopRefreshCalls': state['refreshes'],
+                    'nativeRefreshCalls': native_refresh_calls, 'restartCalls': forbidden,
+                    'sameSession': agent.session_id == session_id, 'completed': result.get('completed', False),
+                    'finalResponse': result.get('final_response'), 'requests': records,
+                    'toolResultReplayed': any(item.get('type') == 'function_call_output'
+                        and item.get('call_id') == 'call_fixture' and 'advanced' in str(item.get('output'))
+                        for body in loop_bodies[1:] for item in body.get('input', []) if isinstance(item, dict))}
+        finally:
+            agent.close()
+            assert forbidden == 0
+
+    with patch.object(helpers, '_ra', lambda: import_module('run_agent') if mode == 'loop' else SimpleNamespace(logger=logging.getLogger('offline'))), \
             patch.object(aux, '_openai_http_client_kwargs', transport_only), \
             patch.object(auth, 'refresh_codex_oauth_pure', native_refresh), \
             patch.object(codex_auth, 'refresh_codex_oauth_pure', native_refresh):
+        if mode == 'initialization':
+            failures = []
+            state['now'] = 800000
+            primary_agent._build_keepalive_http_client = lambda *_args, **_kwargs: transport_only(target)['http_client']
+            for stage, method in [('extras', 'build_client_kwargs_extras'), ('client', 'create_client')]:
+                before = len(records)
+                refused = False
+                with patch.object(type(profile), method, side_effect=RuntimeError('fixture required setup failed')):
+                    client = None
+                    try:
+                        client = helpers.create_openai_client(primary_agent,
+                            {'api_key': access(), 'base_url': target}, reason='fault', shared=False)
+                        send(client)
+                    except (RuntimeError, openai.APIConnectionError):
+                        refused = True
+                    finally:
+                        if client is not None:
+                            client.close()
+                failures.append({'stage': stage, 'refused': refused, 'transports': len(records) - before})
+            optional_fallbacks = []
+            for method in ('build_client_kwargs_extras', 'create_client'):
+                with patch.object(type(profile), 'client_setup_required', False), \
+                        patch.object(type(profile), method, side_effect=RuntimeError('optional setup failed')):
+                    before = len(records)
+                    optional = helpers.create_openai_client(primary_agent,
+                        {'api_key': 'fixture-unrelated', 'base_url': target}, reason='optional', shared=False)
+                    try:
+                        send(optional)
+                        optional_fallbacks.append(len(records) == before + 1)
+                    finally:
+                        optional.close()
+            for client in clients:
+                client.close()
+            assert forbidden == 0
+            return {'failures': failures, 'unrelatedFallbackPreserved': all(optional_fallbacks),
+                    'nativeRefreshCalls': native_refresh_calls, 'restartCalls': forbidden}
+        if mode == 'loop':
+            def offline_metadata(_transport, request):
+                assert request.method == 'GET' and str(request.url) == target + '/models'
+                return httpx.Response(200, request=request, json={'data': [
+                    {'id': 'gpt-6.1-sol', 'context_length': 500000, 'pricing': {'prompt': '0', 'completion': '0'}}]})
+
+            with redirect_stdout(sys.stderr), patch.object(httpx.HTTPTransport, 'handle_request', offline_metadata):
+                return native_loop()
         primary = helpers.create_openai_client(primary_agent,
             {'api_key': 'fixture-placeholder', 'base_url': target}, reason='offline', shared=False)
         try:
@@ -262,9 +374,9 @@ register_provider(CentralProfile(name='custom:pshermes-codex-fixture', aliases=(
                     client.close()
 
 
-if len(sys.argv) > 2 and sys.argv[2] == 'renewal':
+if len(sys.argv) > 2 and sys.argv[2] in ('renewal', 'loop', 'initialization'):
     try:
-        print(json.dumps(run_renewal_probe()))
+        print(json.dumps(run_renewal_probe(sys.argv[2])))
     finally:
         if probe_loop is not None:
             probe_loop.run_until_complete(probe_loop.shutdown_default_executor())

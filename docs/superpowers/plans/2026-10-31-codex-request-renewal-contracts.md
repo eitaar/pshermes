@@ -15,7 +15,11 @@ the owner approved a correction experiment in a disposable source copy only.
 See the [verification report](../../verification/2026-10-31-codex-native-contract.md#disposable-hermes-correction--verified-not-installed)
 and its replayable patch. This does not authorize editing the installed native
 package, adopting a production fork, real authentication or rollout. Copy-only
-passing tests do not clear the installed-native gate.
+passing tests do not clear the installed-native gate. The subsequent owner `go`
+authorized real native Hermes tool-loop and primary initialization-fault probes
+in that copy. Their tested source correction additionally declares mandatory
+client setup for auth-enforcing profiles; it remains an unadopted proposal, not
+an installed capability or a production API decision.
 
 ## Global Constraints
 

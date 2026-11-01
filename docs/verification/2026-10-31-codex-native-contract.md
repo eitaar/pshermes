@@ -9,14 +9,16 @@ inference, deployment and architecture changes remain separately gated.
 This report freezes observed candidate interfaces, not production adapters.
 
 **Latest executed checkpoint:** an owner-authorized **disposable patched Hermes
-copy** passes **21/21 contracts, zero failures/skips**; the full suite against
-that copy passes **351/361, zero failures, 10 existing browser skips**. The
-unchanged installed Hermes still fails **4/10 Hermes cases** (6 pass), including
-two added refusal regressions. The earlier unmodified-source full checkpoint was
+copy** passes **23/23 contracts, zero failures/skips**; the full suite against
+that copy passes **353/363, zero failures, 10 existing browser skips**. The
+unchanged installed Hermes still fails **5/12 Hermes cases** (7 pass), including
+the new required-primary-initialization refusal regression. The earlier unmodified-source full checkpoint was
 347/359 pass, 2 fail, 10 skips before those two new cases existed.
 **Patched-copy success is not installed support or delivery.** Pi/dsh native tool
-loops are verified; full Hermes Agent Loop and primary construction-fallback
-coverage remain unproved. Durable core/CLI work has not started.
+loops are verified. The real Hermes Agent Loop and the two selected required
+primary setup-failure paths are now proved against the patched copy. Required
+profile registration/lookup admission and supported native delivery remain
+unproved. Durable core/CLI work has not started.
 
 **Subsequent planning update (not a new test run):** the owner confirmed renewal
 before every model API request, including within a tool loop. The
@@ -36,7 +38,7 @@ its own generation-refusal scenario.
 ## Disposable Hermes correction — verified, not installed
 
 The owner explicitly approved testing a small Hermes correction on an isolated
-copy only. Both test copies are tracked-file archives of installed source commit
+copy only. All test copies are tracked-file archives of installed source commit
 `d923a5eb487a17c0a68801bba9ef0f56c81040a8`; no installed source, standalone Pi,
 real credentials, running Host or owner configuration was changed. The replayable
 [Hermes patch](../patches/hermes-d923a5e-auxiliary-client-extras.patch) is evidence,
@@ -57,8 +59,8 @@ Regression-first observations:
 - Pristine archive: **6/10 Hermes cases pass, 4 fail**. The original sync/async
   hook tests measure zero checks; new cached-client and hook-construction refusal
   assertions also fail. A final run against unchanged installed source reproduces
-  exactly those four failures.
-- Patched copy: **10/10 Hermes cases pass**. Each sync/async Codex auxiliary
+  exactly those four failures before the loop/primary-initialization additions.
+- Initial patched copy: **10/10 Hermes cases pass**. Each sync/async Codex auxiliary
   request performs central validation, carries current matching bearer/account
   headers plus the explicit routing header, and preserves model/high reasoning.
   Cached auxiliary clients refuse failed renewal and grant replacement before
@@ -71,14 +73,66 @@ Regression-first observations:
 - The exported patch was applied to a second pristine archive with
   `git apply --unidiff-zero --check`; both changed files byte-match the tested correction.
   The zero-context format avoids whitespace-only patch context in this repository.
-  This replay copy passed **21/21** native contracts and the full **351/361**
-  suite with ten existing browser skips, no failures.
+  This first replay copy passed **21/21** native contracts and the full **351/361**
+  suite with ten existing browser skips, no failures. The expanded four-file patch
+  below was replayed again and passes **23/23** and **353/363**, respectively.
 
 The fixture uses the actual Codex shim's `extra_body.reasoning` input, not the
 ignored chat-style `reasoning_effort` argument. Refusal tests advance time relative
 to the latest renewed expiry rather than an obsolete fixed timestamp. Separate
 refusal lanes record unprotected transport attempts without an invalid SSE reply
 masking the original missing-hook assertion.
+
+### Native loop and primary initialization-failure continuation
+
+The owner then authorized the two remaining offline mechanism probes:
+
+- **Real Hermes turn:** actual `AIAgent.run_conversation` executes one prompt,
+  dispatches a harmless `tools.registry` tool (`renewal_tick`) through the native
+  executor, and continues through native Codex SSE transport. The tool advances
+  fixture time from 0 to 400000; the next request resolves renewed access. Exact
+  counters are one prompt/tool/refresh and two model requests/auth checks, same
+  session, correct bearer/account/model/high reasoning, and a real replayed
+  `function_call_output` before the final answer. No loop/SDK method is replaced.
+- **Required setup failures:** fault injection at both
+  `build_client_kwargs_extras` and `create_client` initially reproduced native
+  fallback dispatch. The kwargs failure could send a supplied stale bearer;
+  the client-factory failure could still dispatch through an already installed
+  auth hook. Required setup must abort in both cases, not rely on partial setup.
+  The copy-only native patch now adds a trusted provider class declaration
+  `ProviderProfile.client_setup_required` (default False, not a YAML/env option).
+  Managed auth profiles set it True. Their two setup exceptions propagate before
+  any HTTP transport; both optional-profile fallback paths retain prior behavior.
+  This tests an already resolved required profile, **not** failed/missing provider
+  registration or lookup, which requires separate startup/admission proof.
+
+The native correction now touches four files: the two original auxiliary files,
+`providers/base.py`, and `agent/agent_runtime_helpers.py`. The latter remains
+smaller by consolidating a repeated read-only-kwargs comment; snapshot copying
+and normal error handling stay intact. A fresh tracked-file archive received the
+exported patch; all four changed files byte-match the executed copy. The final
+native contracts pass **23/23**, full suite **353/363**, ten existing browser skips
+and no failures. Installed original source reproduces **7/12 Hermes pass, five
+failures**: auxiliary sync, auxiliary async, cached auxiliary refusal, required
+primary setup refusal, and auxiliary setup refusal. Those remain real acceptance
+failures, not characterized-away successes.
+
+Fixture boundaries and limits:
+
+- Supported temporary-home settings disable tool deferral, Python environment
+  probing, compression and background review for this narrow loop test. Earlier
+  apparent two-request success was merely a retry after a missing-tool fixture
+  assertion; mandatory actual tool count/replay assertions correctly rejected it.
+- Native pricing may probe `/models` after inference. Only its final default
+  HTTPTransport is replaced with an offline fixed-endpoint GET reply. Inference
+  still uses the profile-owned request hook and MockTransport, and catalog reads
+  never invoke central resolution. Live pricing is not established.
+- Windows native Relay initialization creates more asyncio wakeup socketpairs.
+  The audit guard permits a connect only when its immediate caller code object is
+  the exact stdlib `_fallback_socketpair`; this does not allow arbitrary loopback
+  destinations. The OS null device is also allowed. All provider sockets, children,
+  owner configuration reads and non-temporary filesystem writes remain denied.
+  Cleanup also asserts the forbidden-operation count is zero.
 
 ### Reproduce without altering an installation
 
@@ -111,10 +165,10 @@ helper has no reported active errors; remaining inconclusive diagnostics are not
 a clean result.
 
 **Task 3 and overall Gate 1 remain BLOCKED.** A supported adoption/delivery path
-for this native correction, full Hermes native tool-loop proof and primary-client
-construction-fallback proof are still required. Generic AsyncOpenAI rebuilds,
-production helper IPC, provider/client-registration acceptance and reliable
-managed-Host absence are not established by this experiment. No core/store/CLI,
+for this native correction and required-profile registration/lookup admission
+proof are still required. Generic AsyncOpenAI rebuilds, production helper IPC,
+provider/client-registration acceptance and reliable managed-Host absence are not
+established by this experiment. No core/store/CLI,
 login, push, merge or rollout follows automatically.
 
 ## Historical request-time renewal follow-up: Hermes partial result

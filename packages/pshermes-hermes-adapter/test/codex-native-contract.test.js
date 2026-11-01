@@ -180,6 +180,31 @@ test('Hermes cached auxiliary clients refuse failed renewal and changed grants',
   assert.equal(result.asyncGenerationRefused, true)
 })
 
+test('Hermes required primary initialization failures refuse before stale bearer dispatch', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'initialization')
+  assert.deepEqual(result.failures.map(f => f.stage), ['extras', 'client'])
+  assert(result.failures.every(f => f.refused && f.transports === 0))
+  assert.equal(result.unrelatedFallbackPreserved, true)
+  assert.equal(result.nativeRefreshCalls, 0)
+  assert.equal(result.restartCalls, 0)
+})
+
+test('Hermes renews within one native agent turn after a tool executes', { skip: !enabled }, async () => {
+  const result = await probe('hermes', 'loop')
+  assert.equal(result.promptSubmissions, 1)
+  assert.equal(result.toolCalls, 1)
+  assert.equal(result.loopRequests, 2)
+  assert.equal(result.loopRequestChecks, 2)
+  assert.equal(result.loopRefreshCalls, 1)
+  assert.equal(result.sameSession, true)
+  assert.equal(result.completed, true)
+  assert.equal(result.finalResponse, 'offline complete')
+  assert.equal(result.nativeRefreshCalls, 0)
+  assert.equal(result.restartCalls, 0)
+  assert.equal(result.toolResultReplayed, true)
+  assert(result.requests.every(r => r.bearerMatches && r.accountMatches && r.model === 'gpt-6.1-sol' && r.reasoning === 'high'))
+})
+
 test('Hermes auxiliary hook construction failure never returns an unprotected client', { skip: !enabled }, async () => {
   const result = await probe('hermes', 'renewal')
   assert.equal(result.auxiliaryConstructionRefused, true)
