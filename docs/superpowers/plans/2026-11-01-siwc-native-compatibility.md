@@ -69,6 +69,13 @@ production durable storage remain unqualified; overall OAuth Gate 1 is not clear
 
 Stopped-Host absence remains open: `--stopped`, a Hermes identity endpoint or private operator owner records do not prevent a racing dsh Host start. A new lifetime-exclusion design must be explicitly approved before implementation. SIWC terms/privacy/background consent, registration UX, account eligibility and live provider acceptance remain separate. No production auth implementation until these gates and its concrete implementation plan are satisfied.
 
+The [remaining-gate assessment](../../research/2026-11-02-siwc-release-gates.md)
+rechecks official saved-registration/account controls, the unchanged inspected
+Pi1.4/1.5 OAuth module, connected-app/privacy/background-use conditions and the
+unverified Host lifetime boundary. The completed dummy checkboxes do not satisfy
+those product gates. No new account UX, lifecycle architecture, real sign-in or
+owner-version change is approved by this plan's completion.
+
 ## Self-review
 
 Task 1 is deliberately construction-only and may discover a blocking native tool/body gap. Task 2 cannot consume it as accepted until that gap is resolved. Native code is untouched; source inspection of existing SDK support does not equal secure OAuth delivery. User already authorized this offline scope and execution method; do not ask again merely to start the characterization.

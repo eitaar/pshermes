@@ -8,6 +8,15 @@ inference, deployment and architecture changes remain separately gated.
 **Gate 1 is not satisfied. Do not execute Tasks 2–4 or claim OAuth delivery.**
 This report freezes observed candidate interfaces, not production adapters.
 
+**Remaining gates, rechecked 2026-11-02:** see the
+[release-gate assessment](../research/2026-11-02-siwc-release-gates.md).
+Official saved-registration/account controls and verified returning identity
+remain unresolved; Pi1.4/1.5 share the inspected auth module's limitations.
+Managed-Host lifetime exclusion/legacy cutover is not established by a refresh
+lock, `--stopped` or Hermes discovery. Product storage/deadlines, connected-app/
+privacy/background-consent qualification, Pi1.5 compatibility and explicit live
+provider approval remain independent. No new architecture is approved here.
+
 ## Official SIWC candidate — offline wire/continuation slice passes
 
 The owner approved design/dummy verification of the documented OSS SIWC flow;

@@ -36,6 +36,14 @@ establish power-loss safety/production deadlines. Current owner Pi1.5 is also no
 qualified; pinned regression checks use an isolated real1.4 root. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
 and secure login/ID-token verification remain independently unresolved.
 
+The [2026-11-02 release-gate assessment](../../research/2026-11-02-siwc-release-gates.md)
+freezes the next approval conditions: one active account does not eliminate
+required separate saved registrations/account controls; existing Pi1.4/1.5 auth
+source does not supply verified returning identity; no supported managed-Host
+absence/lifetime contract is yet established. Approve the concrete remaining
+security/lifecycle design before implementing those product interfaces. This
+note neither expands the account-execution scope nor authorizes login/rollout.
+
 ## Global Constraints
 
 - “Codex is a provider/model offering, **not** another Harness or Codex CLI Agent Loop.”
