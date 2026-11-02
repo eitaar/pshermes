@@ -4,15 +4,28 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
-## Host ownership foundation: local implementation (2026-11-02)
+## Guarded startup wiring: local implementation (2026-11-02)
+
+Startup now acquires ownership before preparation/publication, and a Node preload
+hands it to the child before native entry. Adapter initialization refuses a
+missing claim; a stopped-operation wrapper shares repair exclusion. Fresh
+regression: **385/466 passed, 81 skipped, zero failures**, with 9 new tests.
+[Evidence and limits](verification/2026-11-02-guarded-startup.md).
+**Not rollout-ready:** ownership is retained after any launch, even exit zero,
+because actual native consumer enrollment/cleanup is not yet connected. No live
+installation was activated; guarded native-profile readiness, auth CLI/UI and
+per-request central OAuth integration remain unqualified.
+
+## Host ownership foundation: earlier local checkpoint (2026-11-02)
 
 A private ownership boundary now serializes startup/repair, binds the actual Host
 and consumers to OS boot/process-start identity, and refuses stale, orphaned or
 uncertain ownership. Eight new tests include actual separate Node processes;
 fresh default regression is **376/457 passed, 81 skipped, zero failures**.
 [Evidence and limits](verification/2026-11-02-host-ownership.md).
-Actual startup/Host-plugin/CLI wiring, legacy cutover and per-request admission
-are **not connected yet**. The running Host has not acquired this new protection.
+Startup handoff is now connected as described above. Legacy cutover, native
+consumer cleanup and per-request admission remain unfinished. The running owner
+Host has not acquired this new protection.
 
 ## Central OAuth core: local implementation (2026-11-02)
 

@@ -79,11 +79,19 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
       await tx.commit({ ...tx.state, owner: { nonce, mode, launcher: self, host: null, consumers: [] } })
       return nonce
     }),
+    assertLauncher: nonce => transaction(async tx => {
+      const owner = owned(tx.state, nonce)
+      if (owner.mode !== 'startup' || owner.host !== null || !same(owner.launcher, self)) throw authError('owner-lost')
+    }),
     claimHost: nonce => transaction(async tx => {
       const owner = owned(tx.state, nonce)
       if (owner.mode !== 'startup' || owner.host !== null || same(owner.launcher, self)
         || !await alive(owner.launcher)) throw authError('owner-lost')
       await tx.commit({ ...tx.state, owner: { ...owner, host: self } })
+    }),
+    assertClaimed: (nonce, pid) => transaction(async tx => {
+      const owner = await hostOwner(tx.state, nonce)
+      if (!same(owner.launcher, self) || owner.host.pid !== pid) throw authError('owner-lost')
     }),
     assertHost: nonce => transaction(async tx => {
       const owner = await hostOwner(tx.state, nonce)

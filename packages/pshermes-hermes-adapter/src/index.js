@@ -12,6 +12,7 @@ import { createPiChanges } from './pi-changes-service.js'
 import { guardOwnedCreation } from './owned-creation.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
+import { assertManagedHost } from './host-lifecycle.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -22,6 +23,7 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
 export async function apply(ctx, config = {}) {
   if (typeof config.sessionId !== 'string' || !config.sessionId) throw new Error('Hermes config.sessionId is required')
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
+  await assertManagedHost(registryDirectory)
   const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
   if (central) {
     if (central.writes.some(output => output.content !== output.before)) {
