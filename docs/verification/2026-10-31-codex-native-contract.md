@@ -129,7 +129,7 @@ running owner configuration are unchanged.
 
 ## Native dsh controller admission — 2026-11-02
 
-Four new opt-in `test/dsh-controller-contract.test.js` cases pass against
+Five opt-in `test/dsh-controller-contract.test.js` cases pass against
 installed dsh **0.2.1-rc.3**. They run real `TypertGatewayService.invoke` with
 the installed SessionController's generated Host descriptors, actual
 `SessionController.create/prompt`, native AgentLoop, JSONL persistence,
@@ -152,7 +152,10 @@ does not establish this rc.3 behavior.
   identity. A fourth held-response prompt provides the busy-renewal boundary.
   All four actual HTTP requests retain `openai/gpt-6.1-sol`/High, exact public
   endpoint, current central bearer, `store:false`/`stream:true`, no forbidden
-  fields and ordered prior user/assistant context. Initial and resumed native
+  fields and exact prior/current user/assistant entries, including message
+  content, order, IDs and status. Only the initial native-generated developer
+  envelope is checked structurally, not against fixed runtime metadata text.
+  Extra conversation/developer entries are rejected. Initial and resumed native
   request headers agree; headers are emitted on configuration/series boundaries,
   not necessarily once per prompt.
 - Busy admission, failed live renewal, failed create, cancelled input, replaced
@@ -166,8 +169,14 @@ does not establish this rc.3 behavior.
   access denials and busy/cancelled input do not enter central resolution.
 - Native model-catalog reads with both fresh and renewal-due dummy access state
   cause zero central resolutions or refreshes. Native credential mutation is
-  trapped. Five independent corruptions of returned HTTP records (endpoint,
-  bearer, model, effort, history) are rejected by the same wire oracle.
+  trapped. Nine independent corruptions of returned HTTP records are rejected
+  by the same wire oracle: endpoint, bearer, model, effort, missing history,
+  suffixed current-user/prior-assistant text, duplicate prior user and an extra
+  developer entry.
+- All three admission-guard disposals restore the exact original own-property
+  descriptors (or delete originally absent overrides) while the native Controller
+  is still alive. Cleanup compares raw own descriptors: Cordis returns fresh
+  method proxies, so ordinary function-get identity is not a valid guard.
 
 The initial no-controller mode failed 3/3. Native schema/injection setup then
 exposed exact no-argument catalog, explicit Cordis `agents` injection and
@@ -186,15 +195,25 @@ remain in-memory fixture orchestration, not product code or a cross-process
 store. This does not prove real OAuth, refresh-token rotation, concurrent-session
 publication, current provider acceptance or Hermes/Pi SIWC renewal adoption.
 
-Selected controller/SIWC/historical admission/Adapter suites pass **26/26**
-(4 + 17 + 3 + 2), zero skips. Latest controller-only assertions pass **4/4**.
-Default full project suite passes **334/393**, 59 skips, zero failures.
-Evidence is in the existing SIWC workspace: `controller-mode-red.log`,
-`controller-live-grant-red.log`, `controller-green.log`,
-`controller-final-green.log`, `controller-enabled-green.log` and
-`controller-default-green.log`. Changed-path LSP probes are not a clean
-certificate: two inconclusive and legacy runner style warnings/hints.
-Independent review of this new controller slice is pending.
+Independent review of `84c814a` found one P1 history-oracle gap and one P2
+standalone guard-disposal gap. Read-only parent reproductions confirmed both;
+`controller-review-fixes-red.log` then fails the two new assertions before the
+fix. One parent-led correction pass replaces substring/subsequence matching with
+exact controlled entries and restores original descriptors through raw identity.
+`controller-review-fixes-green.log` passes **5/5**. The original verdict remains
+in `controller-review.md`; this is not an independent reapproval.
+
+After corrections, selected controller/SIWC/historical admission/Adapter suites
+pass **27/27** (5 + 17 + 3 + 2), zero skips; default full project suite passes
+**334/394**, 60 skips, zero failures. Final evidence is
+`controller-review-enabled-green.log` and `controller-review-default-green.log`
+in the existing SIWC workspace. Earlier `controller-*.log` files retain the
+historical red/green checkpoints. Active changed-path LSP probes do not certify
+all-clean status when inconclusive.
+
+Baseline `src/owned-creation.js` uses the same proxy-sensitive cleanup pattern;
+it was not changed or independently qualified here. The fix and disposal proof
+above are limited to the new dummy-auth fixture, not a production ownership fix.
 
 ## Native raw-export follow-up — 2026-11-01
 

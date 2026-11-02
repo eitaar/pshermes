@@ -44,8 +44,11 @@ cases pass 17/17; historical admission/Adapter regressions add five passes. Stoc
 remains incompatible and separately characterized. The qualified fixture external
 Provider is not installed product code. Task 2's controller/publication work
 is only partially qualified: the new actual dsh Controller/Gateway slice passes
-4/4 with fixture-only guards and real JSONL cold resume, awaiting independent
-review. Durable publication remains pending; overall OAuth Gate 1 is not clear.
+5/5 with fixture-only guards and real JSONL cold resume. Independent review of
+84c814a found a P1 context oracle gap and P2 disposal gap; one parent-led RED→GREEN
+pass corrects both, without independent reapproval. Final selected suites pass
+27/27 and the default suite 334/394, 60 skips, zero failures. Durable publication
+remains pending; overall OAuth Gate 1 is not clear.
 
 ## Task 2: Qualify native continuation and admission (conditional)
 
@@ -54,9 +57,9 @@ review. Durable publication remains pending; overall OAuth Gate 1 is not clear.
 **Interfaces:** Native provider payload hook, dsh provider registration extension and Hermes supported transport/provider configuration only where verified. Existing actual `SessionController.prompt`, native Agent session/loop, Gateway/RPC remain the integration boundary; fixture authority remains dummy.
 
 - [x] Prove a real native tool continuation using documented additional_tools local function declarations with full subsequent HTTP context; response.failed/incomplete/premature close must not be successful completion. Assert all outgoing model/High and complete prior user/assistant/tool context. Pi/dsh use existing support; Hermes requires the external Provider's body adapter and terminal guard. Partial text may remain; only successful completion is forbidden.
-- [ ] Drive actual dsh controller create/resume/prompt, not direct Agent.followup alone. Refuse before inbox/session mutations on auth failure, busy concurrency or replaced grant. Preserve native request/access validation.
+- [x] Drive actual dsh controller create/resume/prompt, not direct Agent.followup alone. Refuse before inbox/session mutations on auth failure, busy concurrency or replaced grant. Preserve native request/access validation. Five controller cases pass, including exact context mutation controls and independent guard disposal before native Controller teardown; see the 2026-11-02 verification checkpoint. Fixture-only proof, not browser/production auth delivery.
 - [ ] Use two concurrent fixture sessions to prove one central refresh and safely published access-only state; inject write/rename/refresh uncertainty and generation changes. No native refresh tokens/ambient auth fallback. Do not call an in-memory promise a durable cross-process store proof.
-- [x] Rerun the completed wire/continuation slice serially: SIWC/admission/Adapter 22/22; full suite 334/389 with 55 skips and zero failures. Independent review of f92c438 found two P1 oracle gaps; one parent-led RED→GREEN pass added independent native kwargs snapshots and all-outgoing failure/retry checks with deliberate corruption rejection. No second independent review. This completion excludes the unchecked controller/publication work above.
+- [x] Rerun the completed wire/continuation slice serially: SIWC/admission/Adapter 22/22; full suite 334/389 with 55 skips and zero failures. Independent review of f92c438 found two P1 oracle gaps; one parent-led RED→GREEN pass added independent native kwargs snapshots and all-outgoing failure/retry checks with deliberate corruption rejection. No second independent review. Those counts are the earlier wire-only checkpoint; the subsequently corrected controller slice raises selected totals to 27/27 and full totals to 334/394 with 60 skips. Concurrent durable publication remains unchecked.
 
 ## Independent gates
 

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
+import { isDeepStrictEqual } from 'node:util'
 
 /** Fixture-only admission around the real dsh controller; no production auth. */
 export async function probeDshController() {
@@ -18,6 +19,7 @@ export async function probeDshController() {
   const nativeHeaders = []
   const refusals = []
   const validation = []
+  const guardDisposals = []
   let clock = 0
   let generation = 'fixture-grant-1'
   const installedGeneration = generation
@@ -119,6 +121,8 @@ export async function probeDshController() {
     await mount({ name: 'fixture-controller-admission', inject: ['sessionController', 'agents'], apply(child) {
       const controller = child.sessionController
       const originals = { create: controller.create, prompt: controller.prompt }
+      const descriptors = { create: Object.getOwnPropertyDescriptor(controller, 'create'),
+        prompt: Object.getOwnPropertyDescriptor(controller, 'prompt') }
       const pending = new Set()
       const admit = async (request, signal, original, kind, receiver) => {
         const id = request.sessionId
@@ -139,8 +143,15 @@ export async function probeDshController() {
       controller.create = create
       controller.prompt = prompt
       child.effect(() => () => {
-        if (controller.create === create) controller.create = originals.create
-        if (controller.prompt === prompt) controller.prompt = originals.prompt
+        // Cordis returns fresh method proxies on property reads.
+        for (const [name, wrapper] of Object.entries({ create, prompt })) {
+          if (Object.getOwnPropertyDescriptor(controller, name)?.value !== wrapper) continue
+          if (descriptors[name]) Object.defineProperty(controller, name, descriptors[name])
+          else delete controller[name]
+        }
+        guardDisposals.push({ controllerAlive: !!ctx.sessionController,
+          createRestored: isDeepStrictEqual(Object.getOwnPropertyDescriptor(controller, 'create'), descriptors.create),
+          promptRestored: isDeepStrictEqual(Object.getOwnPropertyDescriptor(controller, 'prompt'), descriptors.prompt) })
       }, 'fixture-controller-admission.restore')
     } })
     assert(ctx.sessionController && ctx.typertGateway, 'native controller/Gateway must be active')
@@ -229,7 +240,7 @@ export async function probeDshController() {
     await refuse(refusals, 'replaced-cold-resume', () => prompt('refused-grant'))
     await refuse(refusals, 'replaced-create', () => invoke('create', { sessionId: 'refused-grant-session', cwd: root }))
     return { sessionId, coldResume, lifecycleRefreshCalls, nativeRefreshCalls, metadataResolveCalls,
-      completedTurns, requests, nativeHeaders, refusals, validation }
+      completedTurns, requests, nativeHeaders, refusals, validation, guardDisposals }
   } finally {
     heldResponse?.release.resolve()
     await close()

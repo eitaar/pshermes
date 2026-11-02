@@ -21,15 +21,16 @@ function assertControllerWire(requests) {
       'moderation', 'multi_agent', 'prompt', 'prompt_cache_retention', 'safety_identifier', 'temperature',
       'top_logprobs', 'top_p', 'truncation', 'user', 'previous_response_id'].filter(field => Object.hasOwn(record.body, field)), [])
     assert.equal(record.body.input.some(item => item.role === 'system'), false)
-    let cursor = 0
+    assert.equal(record.body.input[0]?.role, 'developer')
+    assert.equal(typeof record.body.input[0].content, 'string')
+    const expectedContext = []
     for (let turn = 1; turn <= index + 1; turn++) {
-      for (const [role, text] of [['user', 'controller input ' + turn],
-        ...(turn <= index ? [['assistant', 'controller reply ' + turn]] : [])]) {
-        const found = record.body.input.findIndex((item, i) => i >= cursor && item.role === role && JSON.stringify(item.content).includes(text))
-        assert.notEqual(found, -1, 'controller dispatch must retain ordered native context')
-        cursor = found + 1
-      }
+      expectedContext.push({ role: 'user', content: [{ type: 'input_text', text: 'controller input ' + turn }] })
+      if (turn <= index) expectedContext.push({ type: 'message', role: 'assistant',
+        content: [{ type: 'output_text', text: 'controller reply ' + turn, annotations: [] }],
+        status: 'completed', id: 'msg_controller_' + turn })
     }
+    assert.deepEqual(record.body.input.slice(1), expectedContext, 'controller dispatch must retain exact native context')
   }
 }
 
@@ -42,10 +43,22 @@ test('dsh controller wire oracle rejects individually corrupted native request r
     record => { record.body.model = 'wrong-model' },
     record => { record.body.reasoning.effort = 'low' },
     record => { delete record.body.input },
+    record => { record.body.input.at(-1).content[0].text += ' CORRUPTED' },
+    record => { record.body.input.find(item => item.role === 'assistant').content[0].text += ' CORRUPTED' },
+    record => { record.body.input.push(structuredClone(record.body.input.find(item => item.role === 'user'))) },
+    record => { record.body.input.splice(1, 0, { role: 'developer', content: 'unexpected instruction' }) },
   ]) {
     const requests = structuredClone(actual.requests)
     corrupt(requests.at(-1))
     assert.throws(() => assertControllerWire(requests), { name: 'AssertionError' })
+  }
+})
+
+test('dsh admission guard disposal restores both native methods while the controller remains alive', { skip: !enabled, timeout: 60000 }, async () => {
+  const actual = await result()
+  assert.equal(actual.guardDisposals.length, 3)
+  for (const disposal of actual.guardDisposals) {
+    assert.deepEqual(disposal, { controllerAlive: true, createRestored: true, promptRestored: true })
   }
 })
 
