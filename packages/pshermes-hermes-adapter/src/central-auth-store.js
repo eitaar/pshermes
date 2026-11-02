@@ -34,7 +34,7 @@ async function verify(path) {
   }
   return info
 }
-function validate(state) {
+function validateAuthState(state) {
   if (!state || Object.keys(state).sort().join() !== 'active,generation,hostId,registrations,version'
     || state.version !== 1 || typeof state.generation !== 'string' || !state.generation
     || !/^urn:uuid:[0-9a-f-]{36}$/.test(state.hostId) || (state.active !== null && typeof state.active !== 'string')
@@ -45,7 +45,13 @@ function validate(state) {
 }
 
 /** Private central store. Locks never expire or steal ownership; crash recovery is explicit. */
-export async function openAuthStore(directory) {
+export function openAuthStore(directory) {
+  return openProtectedStore(directory, { validate: validateAuthState,
+    initialState: () => ({ version: 1, hostId: `urn:uuid:${randomUUID()}`, generation: randomUUID(), active: null, registrations: {} }) })
+}
+
+/** Shared private persistence for credential and lifecycle records; neither caller owns the other's state. */
+export async function openProtectedStore(directory, { validate, initialState }) {
   if (!isAbsolute(directory)) throw authError('unsafe-path')
   directory = resolve(directory)
   let mayInitialize = false
@@ -94,7 +100,7 @@ export async function openAuthStore(directory) {
         let before = await raw()
         if (before === undefined && !mayInitialize) throw authError('store-invalid')
         const initial = before === undefined
-          ? { version: 1, hostId: `urn:uuid:${randomUUID()}`, generation: randomUUID(), active: null, registrations: {} }
+          ? initialState()
           : validate(JSON.parse(before))
         const tx = { state: structuredClone(initial), commit: async next => {
           validate(next)
@@ -118,7 +124,9 @@ export async function openAuthStore(directory) {
           } finally { await handle.close().catch(() => {}); await fs.rm(temporary, { force: true }) }
         } }
         if (before === undefined) await tx.commit(initial)
-        return await fn(tx)
+        const result = await fn(tx)
+        if (await raw() !== before) throw authError('store-changed')
+        return result
       }, options)
     } catch (error) { throw error?.code?.startsWith('auth/') ? error : authError('store-invalid') }
   }
