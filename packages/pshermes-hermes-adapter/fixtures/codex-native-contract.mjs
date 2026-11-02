@@ -103,6 +103,14 @@ async function nodeProbe(harness, mode) {
     assert.equal(forbiddenReads, 0)
     return result
   }
+  if (mode === 'siwc-publication') {
+    assert.equal(harness, 'dsh')
+    const { probePublicationNative } = await import('./siwc-publication-native.mjs')
+    const result = await probePublicationNative()
+    assert.equal(forbiddenCalls, 0)
+    assert.equal(forbiddenReads, 0)
+    return result
+  }
   if (mode === 'siwc' || mode.startsWith('siwc-loop')) {
     const result = mode === 'siwc'
       ? await (await import('./siwc-native-contract.mjs')).probeSiwcNode(harness)

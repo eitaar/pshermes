@@ -215,6 +215,120 @@ Baseline `src/owned-creation.js` uses the same proxy-sensitive cleanup pattern;
 it was not changed or independently qualified here. The fix and disposal proof
 above are limited to the new dummy-auth fixture, not a production ownership fix.
 
+## Cross-process SIWC publication — 2026-11-02
+
+The new opt-in `test/siwc-publication-contract.test.js` passes **18/18**.
+Independent review of this publication slice is pending; this is offline
+mechanism evidence, not production OAuth/store delivery or Gate 1 clearance.
+
+### Real process/filesystem boundaries
+
+- Two different audited native dsh child PIDs create different AgentLoop session
+  IDs. Each completes a first input, then a second input and genuine local tool
+  continuation. Start/pre-input callbacks request private metadata from separate
+  short-lived credential-helper processes. Catalog/credential reads only read
+  the admitted access file; they never invoke the central helper or refresh.
+- Helpers share one fake grant in a real protected file, under a real exclusive
+  directory lock with an owner nonce and **no automatic stale takeover**.
+  Both second-input admissions rendezvous before helpers start; first refresh
+  stays paused until another helper actually reports filesystem-lock contention.
+  The IPC barrier is scheduling, not the refresh exclusion mechanism.
+- The authority rereads current generation/attempt under the lock, atomically
+  publishes and file-syncs an attempt before synthetic refresh, then commits
+  rotating access/refresh/expiry together under unchanged generation. Only one
+  provider dispatch is recorded. Both native processes receive access epochs
+  `[0,0,1]`; refresh PIDs are separate from native PIDs.
+- Native snapshots contain only version/generation/access/epoch/expiry, while
+  private receipts contain generation/epoch/expiry only. Receipts and local file
+  schemas/epochs/adopted generation are checked **before input mutation**, not
+  merely when a later LLM stream resolves credentials.
+- Every captured HTTP bearer is compared independently against the persisted
+  central authority, not the native file. All six successful HTTP requests keep
+  the exact public endpoint, model/High, store false/stream true, restricted
+  fields, complete controlled user/assistant history and tool-call/result replay.
+  Tool declarations are exact; only native dynamic developer text is structurally
+  checked. Ten independently corrupted records fail the same wire oracle.
+
+### Refusal and recovery
+
+- Four separate permission-check/write/fsync/rename injections during rotated
+  central commit leave the old credential and persisted attempt. Both native
+  inputs refuse before canonical history/inbox/status/HTTP mutation. A new
+  helper process still refuses the attempt without another provider call.
+- The same four native-file publication failures refuse both inputs even after
+  central rotation succeeded. Old native file epochs remain `[0,0]`. An explicit
+  metadata-only fresh helper can recover distribution without refreshing again;
+  no native input is automatically replayed.
+- Stale files and extra-key files deliberately substituted after publication are
+  rejected at pre-input admission. Earlier provider-only checks admitted epoch 1
+  before discovering corruption; the regression-first correction now leaves
+  admitted epochs `[0,0]` and the conversation untouched.
+- Unknown provider outcome (including an untrusted token-bearing error message),
+  actual helper termination after persisted attempt, lost lock nonce and a
+  replaced grant all refuse. A crashed/foreign lock remains until the test
+  parent verifies **all owned processes exited** and explicitly removes only its
+  disposable lock; the attempt then continues to refuse. No production repair
+  or lock-stealing behavior is implemented.
+- Pausing after staging but immediately before rename exposed an early-fence
+  defect: a newer generation was overwritten, or an owner with a lost nonce
+  committed. The fixture now fences generation/attempt/nonce at actual rename
+  and after access publication. Both mechanism REDs became GREEN; newer grant
+  data survives and no native input is admitted.
+
+### Storage/security qualification
+
+The fixture reuses `publishModelConfiguration` solely as a private/atomic file
+writer on disposable files, never as config preparation/Host startup. Node
+builtin interception supplies **fixture-only** fault and rename-fence hooks in
+isolated helper processes; no product writer Interface was added. The native
+consumer runs the existing audited dsh loop with a narrow optional admission
+callback. This is not a second actual Gateway/browser/persistence qualification:
+that ingress evidence is the preceding Controller slice, not an implied
+end-to-end production composition.
+
+Actual Windows ACL readback checks current ownership, protected DACL and one
+current-user FullControl allow rule before staged secret bytes are written.
+PowerShell 5.1 cmdlet autoload failed here; pinned Desktop .NET
+`System.IO.File/Directory.GetAccessControl` performs the same native readback.
+POSIX ownership/mode code exists but was not executed on this Windows run.
+Public reports/stdout/stderr and native files contain no refresh material;
+an ambient OpenAI key is poisoned and native credential mutation is trapped.
+Handled failures leave no staged credential files, and owned child handles close.
+
+This is plaintext same-user storage, not encryption or protection from hostile
+same-user code. File fsync + atomic rename and fresh-process recovery establish
+controlled process-restart behavior, **not machine/power-loss or directory-flush
+durability**. The fixture permits 15 seconds of lock wait for repeated Windows
+ACL audits; it does not qualify the older 12-second production resolve deadline.
+Missing production provider registration/fallback admission, internal-loop
+expiry/auxiliary adoption and Hermes/Pi SIWC renewal remain unproven.
+
+### Verification and environment
+
+- Selected publication/controller/SIWC/historical admission/Adapter suites:
+  **45/45**, zero skips (18 + 5 + 17 + 3 + 2), in
+  `publication-enabled-green.log`.
+- Default project suite: **334/412**, 78 skips, zero failures, in
+  `publication-default-green.log`. An initial run correctly failed eight
+  pre-existing strict-version cases because inherited
+  `PI_MANAGED_INSTALL_ROOT/current-version` now selects **1.5.0**; that red
+  output remains in `publication-default-inherited-1.5-red.log`. The green run
+  used a disposable managed root/junction to the actual unchanged **1.4.0**
+  release, whose CLI/package version was verified. The owner's marker remains
+  1.5.0, untouched. **Pi 1.5 compatibility is not established.**
+- Package dry-run: 37 files, no fixture/test/vault/staging artifacts.
+- Active six-path diagnostics: no reported errors; existing style warnings/hints
+  remain. The `whoami /fo` typo finding was dismissed as a real CLI option.
+- Regression-first logs: `publication-{initial,store,snapshot,uncertainty}-red.log`,
+  `publication-fence-red.log`, `publication-native-validation-red.log`, and
+  corresponding green logs. The first missing-fixture RED and subsequent setup
+  issues are not misrepresented as native incompatibility.
+
+All artifacts are retained in the existing SIWC workspace. Real registration/
+OIDC/OAuth, provider acceptance, managed-Host lifetime exclusion, terms/privacy/
+background consent, production storage and rollout remain separate gates.
+No native installation or owner configuration was changed.
+
 ## Native raw-export follow-up — 2026-11-01
 
 The actual Adapter/Gateway/RPC cases now pass **2/2, zero skips** on unchanged

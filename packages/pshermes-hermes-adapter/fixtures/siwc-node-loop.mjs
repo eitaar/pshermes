@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 
 /** Runs only inside the audited native-contract child. */
-export async function probeSiwcNodeLoop(harness, outcome = 'completed') {
+export async function probeSiwcNodeLoop(harness, outcome = 'completed', admission) {
+  if (admission) assert.equal(harness, 'dsh')
   const access = 'fixture-siwc-access-only'
   const modelId = 'gpt-6.1-sol'
   const root = process.env.CODEX_CONTRACT_ROOT
@@ -18,7 +20,8 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed') {
     let body
     try { body = JSON.parse(headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(options.body).toString() : options.body) }
     catch { throw new Error('native synthetic request is not valid JSON') }
-    requests.push({ url: String(url), bearerMatches: headers.get('authorization') === 'Bearer ' + access, body })
+    const bearerMatches = admission ? await admission.matches(headers.get('authorization')) : headers.get('authorization') === 'Bearer ' + access
+    requests.push({ url: String(url), bearerMatches, body })
     assert(requests.length <= 6, 'unexpected native retry/replay')
     const failing = requests.length > 1 && outcome !== 'completed'
     const text = failing ? 'uncommitted synthetic output' : requests.length === 1 ? 'first synthetic reply' : 'offline complete'
@@ -39,6 +42,7 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed') {
     return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
       { headers: { 'content-type': 'text/event-stream' } })
   }
+  await admission?.start()
   if (harness === 'pi') {
     const piRoot = dirname(dirname(dirname(process.env.PSHERMES_PI_CLI)))
     const load = file => import(pathToFileURL(join(piRoot, 'dist/core', file)))
@@ -86,7 +90,7 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed') {
   const events = []
   try {
     await mount({ name: 'siwc-access-only', apply(child) { child.provide('credentials', {
-      resolve: async ref => ref === 'SIWC_FIXTURE_ACCESS' ? { value: access, source: 'fixture' } : undefined,
+      resolve: async ref => ref === 'SIWC_FIXTURE_ACCESS' ? { value: admission?.readAccess() ?? access, source: 'fixture' } : undefined,
       readRecord: async () => undefined, listRecords: async () => [], modifyRecord: forbid,
     }) } })
     for (const name of ['dsh-session-projection', 'dsh-session', 'dsh-llm', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent']) {
@@ -104,13 +108,23 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed') {
         execute: async () => { toolCalls++; return null } })
     } })
     await mount((await native('dsh-agent-loop')).default)
-    const agent = await ctx.agentLoop.create('siwc-loop-fixture', { provider: 'openai', model: modelId, reasoningEffort: 'high' }, { cwd: root })
+    const agent = await ctx.agentLoop.create(admission?.sessionId ?? 'siwc-loop-fixture', { provider: 'openai', model: modelId, reasoningEffort: 'high' }, { cwd: root })
+    const snapshot = () => ({ canonicalHash: createHash('sha256').update(JSON.stringify(agent.session.snapshotEvents())).digest('hex'),
+      inbox: { nextTurn: agent.inbox.nextTurn, nextStep: agent.inbox.nextStep }, status: agent.status, requests: requests.length })
+    let refusal
+    let inputIndex = 0
     for (const text of ['first synthetic input', 'second synthetic input']) {
+      if (admission) {
+        const before = snapshot()
+        try { await admission.beforeInput(inputIndex++) }
+        catch (error) { refusal = { code: error.code, before, after: snapshot() }; break }
+      }
       agent.followup(llm.createUserMessage({ source: { kind: 'user', rpcId: 'fixture' }, content: [{ type: 'text', text }] }))
       await agent.whenIdle()
     }
     const last = events.filter(event => event.type === 'assistant/message').at(-1)
-    return { requests, nativeRefreshCalls, toolCalls, completed: events.filter(event => event.type === 'turn/end').at(-1)?.data.reason?.kind === 'completed',
+    return { requests, nativeRefreshCalls, toolCalls, sessionId: agent.session.id, refusal,
+      completed: events.filter(event => event.type === 'turn/end').at(-1)?.data.reason?.kind === 'completed',
       finalResponse: last?.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('') }
   } finally { for (const fork of forks.reverse()) await fork.dispose() }
 }

@@ -28,7 +28,11 @@ tool continuation passes. The subsequent fixture-wrapped actual dsh Controller/
 Gateway admission slice passes 5/5 after parent-led RED→GREEN correction of
 independent-review history-oracle/disposal findings, without independent
 reapproval; this is not physical-browser or production auth delivery. Hermes/Pi SIWC warm-token adoption,
-secure cross-process publication and production plugin admission remain open. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
+production storage and plugin admission remain open. A separate-process dummy
+publication slice passes 18/18 with actual filesystem locks/ACL readback/native
+consumers (independent review pending); it does not authorize product storage or
+establish power-loss safety/production deadlines. Current owner Pi1.5 is also not
+qualified; pinned regression checks use an isolated real1.4 root. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
 and secure login/ID-token verification remain independently unresolved.
 
 ## Global Constraints
