@@ -217,9 +217,10 @@ above are limited to the new dummy-auth fixture, not a production ownership fix.
 
 ## Cross-process SIWC publication — 2026-11-02
 
-The new opt-in `test/siwc-publication-contract.test.js` passes **18/18**.
-Independent review of this publication slice is pending; this is offline
-mechanism evidence, not production OAuth/store delivery or Gate 1 clearance.
+The opt-in `test/siwc-publication-contract.test.js` passes **21/21** after one
+parent-led RED→GREEN correction of the independent review's P1 rotation oracle
+gap. No second independent review was performed. This remains offline mechanism
+evidence, not production OAuth/store delivery or Gate 1 clearance.
 
 ### Real process/filesystem boundaries
 
@@ -248,6 +249,26 @@ mechanism evidence, not production OAuth/store delivery or Gate 1 clearance.
   fields, complete controlled user/assistant history and tool-call/result replay.
   Tool declarations are exact; only native dynamic developer text is structurally
   checked. Ten independently corrupted records fail the same wire oracle.
+
+### Review correction: persisted rotation tuple
+
+The independent review of `221bbfb` found one P1 acceptance-oracle gap, not a
+proven product credential defect. In a disposable source copy, retaining the old
+refresh token still passed the original happy test 1/1; logs are
+`publication-review-rotation-{original,mutant}.log`. Source copy/dependency
+junction were removed; checkout/installed/owner sources stayed unchanged.
+
+The private observer now compares the actual persisted access token, refresh
+token, epoch and expiry against independent literal worked examples for the old,
+rotated and replacement grants. It returns **only a comparison boolean**, never
+tokens or the tuples. Shared assertions require the correct rotated tuple on
+success, preserved old tuple on failed commits, and replacement tuple after
+generation fences. Three deliberately bad persisted outcomes (old refresh,
+old access, wrong expiry) still complete native turns but must fail that same
+rotation oracle. `publication-review-tuples-red.log` fails all three before
+correction; `publication-review-tuples-green.log` passes the three controls plus
+normal success. The original review remains in `publication-review.md`; this is
+not an independent reapproval.
 
 ### Refusal and recovery
 
@@ -306,10 +327,12 @@ expiry/auxiliary adoption and Hermes/Pi SIWC renewal remain unproven.
 ### Verification and environment
 
 - Selected publication/controller/SIWC/historical admission/Adapter suites:
-  **45/45**, zero skips (18 + 5 + 17 + 3 + 2), in
-  `publication-enabled-green.log`.
-- Default project suite: **334/412**, 78 skips, zero failures, in
-  `publication-default-green.log`. An initial run correctly failed eight
+  **48/48**, zero skips (21 + 5 + 17 + 3 + 2), in
+  `publication-review-enabled-green.log`.
+- Default project suite: **334/415**, 81 skips, zero failures, in
+  `publication-review-default-green.log`. The pre-review checkpoints remain
+  in `publication-enabled-green.log` (45/45) and `publication-default-green.log`
+  (334/412, 78 skips). An initial inherited-environment run correctly failed eight
   pre-existing strict-version cases because inherited
   `PI_MANAGED_INSTALL_ROOT/current-version` now selects **1.5.0**; that red
   output remains in `publication-default-inherited-1.5-red.log`. The green run
@@ -317,8 +340,9 @@ expiry/auxiliary adoption and Hermes/Pi SIWC renewal remain unproven.
   release, whose CLI/package version was verified. The owner's marker remains
   1.5.0, untouched. **Pi 1.5 compatibility is not established.**
 - Package dry-run: 37 files, no fixture/test/vault/staging artifacts.
-- Active six-path diagnostics: no reported errors; existing style warnings/hints
-  remain. The `whoami /fo` typo finding was dismissed as a real CLI option.
+- Active six-path diagnostics and the final three changed-code-path probe report
+  no errors; style hints remain. The `whoami /fo` typo finding was dismissed as a
+  real CLI option, not silently fixed or treated as a clean verdict.
 - Regression-first logs: `publication-{initial,store,snapshot,uncertainty}-red.log`,
   `publication-fence-red.log`, `publication-native-validation-red.log`, and
   corresponding green logs. The first missing-fixture RED and subsequent setup

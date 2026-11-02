@@ -41,7 +41,19 @@ function assertSessionWire(session) {
   })
 }
 
+function assertCentralTuple(actual) {
+  assert.equal(actual.centralCredentialMatchesExpected, true, 'persisted access/refresh/expiry must equal the exact expected tuple')
+}
+
+function assertRotation(actual) {
+  assertCentralTuple(actual)
+  assert.equal(actual.centralEpoch, 1)
+  assert.equal(actual.refreshCalls, 1)
+  assert.equal(actual.generationUnchanged, true)
+}
+
 function assertRefusedSessions(actual, codes) {
+  assertCentralTuple(actual)
   assert.equal(actual.sessions.length, 2)
   assert.equal(actual.stagedFilesRemaining, 0)
   assert.equal(actual.secretInOutput, false)
@@ -63,13 +75,11 @@ function assertRefusedSessions(actual, codes) {
 test('separate native sessions contend on one durable authority and adopt one rotated access credential', { skip: !enabled, timeout: 120000 }, async () => {
   const actual = await success()
   assert.equal(new Set(actual.nativePids).size, 2)
-  assert.equal(actual.centralEpoch, 1)
+  assertRotation(actual)
   assert(actual.refreshPids.every(pid => !actual.nativePids.includes(pid)))
   assert.deepEqual(actual.sessions.map(session => session.sessionId), ['siwc-publication-a', 'siwc-publication-b'])
   assert.equal(actual.lockContention, true)
-  assert.equal(actual.refreshCalls, 1)
   assert.equal(actual.attemptPending, false)
-  assert.equal(actual.generationUnchanged, true)
   for (const session of actual.sessions) {
     assert.equal(session.nativeRefreshCalls, 0)
     assert.equal(session.completed, true)
@@ -86,6 +96,21 @@ test('separate native sessions contend on one durable authority and adopt one ro
   assert.equal(actual.stagedFilesRemaining, 0)
   assert.equal(actual.childrenExited, true)
 })
+
+for (const fault of ['retained-refresh', 'retained-access', 'wrong-expiry']) {
+  test(`rotation oracle rejects ${fault} despite successful native turns`, { skip: !enabled, timeout: 120000 }, async () => {
+    const actual = await probe(fault)
+    assert.equal(actual.sessions.length, 2)
+    for (const session of actual.sessions) {
+      assert.equal(session.requests.length, 3)
+      assert.equal(session.completed, true)
+      assertSessionWire(session)
+    }
+    assert.equal(actual.secretInOutput, false)
+    assert.equal(actual.childrenExited, true)
+    assert.throws(() => assertRotation(actual), { name: 'AssertionError' })
+  })
+}
 
 test('publication wire oracle rejects individually corrupted auth, context and tool replay', { skip: !enabled, timeout: 120000 }, async () => {
   const actual = await success()

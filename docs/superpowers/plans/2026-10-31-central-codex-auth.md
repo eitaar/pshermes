@@ -29,8 +29,9 @@ Gateway admission slice passes 5/5 after parent-led RED→GREEN correction of
 independent-review history-oracle/disposal findings, without independent
 reapproval; this is not physical-browser or production auth delivery. Hermes/Pi SIWC warm-token adoption,
 production storage and plugin admission remain open. A separate-process dummy
-publication slice passes 18/18 with actual filesystem locks/ACL readback/native
-consumers (independent review pending); it does not authorize product storage or
+publication slice passes 21/21 with actual filesystem locks/ACL readback/native
+consumers after parent-led RED→GREEN correction of the independent review's P1
+persisted-rotation oracle gap, without independent reapproval. It does not authorize product storage or
 establish power-loss safety/production deadlines. Current owner Pi1.5 is also not
 qualified; pinned regression checks use an isolated real1.4 root. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
 and secure login/ID-token verification remain independently unresolved.

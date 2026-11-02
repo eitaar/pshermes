@@ -4,11 +4,12 @@ import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { generation, preparePrivateDirectory, publishFixture, readFixtureState } from './siwc-publication-state.mjs'
 
 /** Disposable separate-process authority/native consumers; never real OAuth. */
 export async function probeSiwcPublication(fault = 'none') {
-  assert(['none', 'unknown', 'crash', 'lost-lock', 'generation', 'generation-at-rename', 'lost-lock-at-rename', 'snapshot-stale', 'snapshot-extra', ...['store', 'snapshot'].flatMap(scope => ['permission', 'write', 'sync', 'rename'].map(point => scope + '-' + point))].includes(fault))
+  assert(['none', 'retained-refresh', 'retained-access', 'wrong-expiry', 'unknown', 'crash', 'lost-lock', 'generation', 'generation-at-rename', 'lost-lock-at-rename', 'snapshot-stale', 'snapshot-extra', ...['store', 'snapshot'].flatMap(scope => ['permission', 'write', 'sync', 'rename'].map(point => scope + '-' + point))].includes(fault))
   const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-siwc-publication-'))
   const directory = join(root, 'authority')
   const nativeRoots = ['a', 'b'].map(name => join(root, 'native-' + name))
@@ -139,6 +140,13 @@ export async function probeSiwcPublication(fault = 'none') {
     })
     assert.deepEqual(phases, [['start', 'input-1', 'input-2'], ['start', 'input-1', 'input-2']])
     const state = await readFixtureState(directory)
+    // Independent worked examples, not the helper's credential constructor.
+    const expectedCredentials = {
+      0: { accessToken: 'fixture-siwc-central-access-0', refreshToken: 'fixture-siwc-central-refresh-0', epoch: 0, expiresAt: 600000 },
+      1: { accessToken: 'fixture-siwc-central-access-1', refreshToken: 'fixture-siwc-central-refresh-1', epoch: 1, expiresAt: 1000000 },
+      99: { accessToken: 'fixture-siwc-central-access-99', refreshToken: 'fixture-siwc-central-refresh-99', epoch: 99, expiresAt: 1000000 },
+    }
+    const centralCredentialMatchesExpected = isDeepStrictEqual(state.credential, expectedCredentials[state.credential.epoch])
     const refreshes = (await fs.readFile(join(directory, 'refresh.jsonl'), 'utf8')).trim().split('\n').filter(Boolean).map(line => {
       try { return JSON.parse(line) } catch { throw new Error('invalid synthetic refresh record') }
     })
@@ -166,7 +174,7 @@ export async function probeSiwcPublication(fault = 'none') {
       const entries = await fs.readdir(path, { recursive: true, withFileTypes: true })
       return Promise.all(entries.filter(entry => entry.isFile()).map(entry => fs.readFile(join(entry.parentPath, entry.name), 'utf8')))
     }))).flat()
-    report = { faultTriggered, lockRetainedBeforeRepair, manualRepairAfterExit,
+    report = { centralCredentialMatchesExpected, faultTriggered, lockRetainedBeforeRepair, manualRepairAfterExit,
       crashObserved: !!crashed?.closed && !!crashed.cp.signalCode, nativeEpochsAtRefusal, restartRefusal, refreshCallsAfterRestart, restartPreservedState,
       injections: audit.filter(entry => entry.injected).map(entry => ({ point: entry.injected, wroteBytes: entry.wroteBytes })),
       nativePids: natives.map(child => child.cp.pid), sessions, lockContention,

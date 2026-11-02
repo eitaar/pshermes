@@ -43,14 +43,15 @@
 cases pass 17/17; historical admission/Adapter regressions add five passes. Stock Hermes
 remains incompatible and separately characterized. The qualified fixture external
 Provider is not installed product code. Task 2's controller/publication work
-is only partially qualified: the new actual dsh Controller/Gateway slice passes
+is qualified only as bounded offline evidence: the actual dsh Controller/Gateway slice passes
 5/5 with fixture-only guards and real JSONL cold resume. Independent review of
 84c814a found a P1 context oracle gap and P2 disposal gap; one parent-led RED→GREEN
 pass corrects both, without independent reapproval. Final selected suites pass
 27/27 and the default suite 334/394, 60 skips, zero failures at that checkpoint.
-The subsequent separate-process publication slice passes 18/18 (review pending),
-raising selected totals to 45/45 and the default suite to 334/412, 78 skips, zero
-failures with isolated actual Pi1.4 selection. Owner Pi1.5 compatibility and
+The separate-process publication slice passes 21/21 after parent-led RED→GREEN
+correction of the independent review's P1 persisted-rotation oracle gap, without
+independent reapproval. Selected totals are 48/48; the default suite is334/415,
+81 skips, zero failures with isolated actual Pi1.4 selection. Owner Pi1.5 compatibility and
 production durable storage remain unqualified; overall OAuth Gate 1 is not clear.
 
 ## Task 2: Qualify native continuation and admission (conditional)
@@ -61,8 +62,8 @@ production durable storage remain unqualified; overall OAuth Gate 1 is not clear
 
 - [x] Prove a real native tool continuation using documented additional_tools local function declarations with full subsequent HTTP context; response.failed/incomplete/premature close must not be successful completion. Assert all outgoing model/High and complete prior user/assistant/tool context. Pi/dsh use existing support; Hermes requires the external Provider's body adapter and terminal guard. Partial text may remain; only successful completion is forbidden.
 - [x] Drive actual dsh controller create/resume/prompt, not direct Agent.followup alone. Refuse before inbox/session mutations on auth failure, busy concurrency or replaced grant. Preserve native request/access validation. Five controller cases pass, including exact context mutation controls and independent guard disposal before native Controller teardown; see the 2026-11-02 verification checkpoint. Fixture-only proof, not browser/production auth delivery.
-- [ ] Use two concurrent fixture sessions to prove one central refresh and safely published access-only state; inject write/rename/refresh uncertainty and generation changes. No native refresh tokens/ambient auth fallback. Do not call an in-memory promise a durable cross-process store proof. The new fixture passes 18/18 with real helper-process locks/files/native consumers, ACL readback and pre-rename fences; independent review pending. Controlled process-restart evidence only, not product storage, power-loss guarantees or production latency. Keep this checkbox unchecked until that review/correction checkpoint.
-- [x] Rerun the completed wire/continuation slice serially: SIWC/admission/Adapter 22/22; full suite 334/389 with 55 skips and zero failures. Independent review of f92c438 found two P1 oracle gaps; one parent-led RED→GREEN pass added independent native kwargs snapshots and all-outgoing failure/retry checks with deliberate corruption rejection. No second independent review. Those counts are the earlier wire-only checkpoint; the subsequently corrected controller slice raises selected totals to 27/27 and full totals to 334/394 with 60 skips. Concurrent durable publication remains unchecked.
+- [x] Use two concurrent fixture sessions to prove one central refresh and safely published access-only state; inject write/rename/refresh uncertainty and generation changes. No native refresh tokens/ambient auth fallback. Real helper-process locks/files/native consumers, ACL readback and pre-rename fences pass 21/21. Independent review found one P1 persisted-rotation oracle gap; one parent-led RED→GREEN pass adds exact private access/refresh/expiry tuple comparisons and three actual bad-persistence controls, without independent reapproval. Controlled process-restart evidence only, not product storage, power-loss guarantees or production latency.
+- [x] Rerun the completed wire/continuation slice serially: SIWC/admission/Adapter 22/22; full suite 334/389 with 55 skips and zero failures. Independent review of f92c438 found two P1 oracle gaps; one parent-led RED→GREEN pass added independent native kwargs snapshots and all-outgoing failure/retry checks with deliberate corruption rejection. No second independent review. Those counts are the earlier wire-only checkpoint; the subsequently corrected controller slice raises selected totals to 27/27 and full totals to 334/394 with 60 skips. The subsequent bounded publication checkpoint raises selected totals to48/48 and the default suite to334/415,81 skips,zero failures; production storage remains gated.
 
 ## Independent gates
 

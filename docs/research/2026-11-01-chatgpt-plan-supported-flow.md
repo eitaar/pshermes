@@ -133,9 +133,10 @@ passes 5/5 after a parent-led RED→GREEN correction of independent-review findi
 (history-oracle precision and standalone guard disposal), without independent
 reapproval. Physical-browser and production auth behavior are not established. Hermes/Pi SIWC renewal/reconnect, durable
 publication and secure production plugin admission remain unproven in product.
-The subsequent cross-process dummy slice passes 18/18 with actual filesystem
+The subsequent cross-process dummy slice passes 21/21 with actual filesystem
 exclusion, rotating state/access publication, native consumers and failure
-refusal (independent review pending). It qualifies controlled process restart,
+refusal after parent-led RED→GREEN correction of the independent review's P1
+persisted-rotation oracle gap, without independent reapproval. It qualifies controlled process restart,
 not power-loss durability, production latency or owner Pi1.5 compatibility.
 
 Acceptance for this offline slice: no provider sockets or real credentials; exact

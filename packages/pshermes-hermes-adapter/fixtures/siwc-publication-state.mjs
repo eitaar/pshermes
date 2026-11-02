@@ -181,8 +181,10 @@ async function resolveFixture(directory, snapshot, now, audit, fault = 'none') {
       await pause('refresh-started')
       if (fault === 'unknown') throw Object.assign(new Error('untrusted provider body ' + state.credential.refreshToken), { code: 'fixture/refresh-uncertain' })
       const epoch = state.credential.epoch + 1
-      await commit({ ...state, attempt: null, credential: { accessToken: 'fixture-siwc-central-access-' + epoch,
-        refreshToken: 'fixture-siwc-central-refresh-' + epoch, epoch, expiresAt: now + 600000 } })
+      await commit({ ...state, attempt: null, credential: {
+        accessToken: fault === 'retained-access' ? state.credential.accessToken : 'fixture-siwc-central-access-' + epoch,
+        refreshToken: fault === 'retained-refresh' ? state.credential.refreshToken : 'fixture-siwc-central-refresh-' + epoch,
+        epoch, expiresAt: fault === 'wrong-expiry' ? now + 1200000 : now + 600000 } })
     }
     if (!await owns()) throw failure('fixture/lock-lost')
     const current = await readFixtureState(directory)
