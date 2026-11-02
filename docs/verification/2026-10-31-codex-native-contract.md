@@ -19,7 +19,7 @@ historical evidence, not SIWC or account-entitlement acceptance.
 
 ### Construction and native continuation
 
-Opt-in `test/siwc-native-contract.test.js` now passes **16/16, zero skips**.
+Opt-in `test/siwc-native-contract.test.js` now passes **17/17, zero skips** after the review corrections below.
 The initial stock construction gate was **2/3**, with Hermes correctly failing
 for `max_output_tokens` and flat function tools. That stock limitation remains
 a separate characterization test; it has not been reclassified as compatible.
@@ -66,19 +66,48 @@ Hermes retains its own retry policy: the synthetic truncated case makes three
 failed attempts before returning failure. This is not an OAuth renewal-refusal
 or no-replay proof, and it does not change the approved session/input boundary.
 
+### Independent review corrections — 2026-11-02
+
+The independent review of `b47c1ad..f92c438` blocked acceptance on two P1
+oracle gaps, not demonstrated product defects. Both were corrected in one
+parent-led RED→GREEN pass; no second independent review was performed.
+
+1. An observation-only runner wrapper now takes deep snapshots immediately
+   before both external Provider entry methods (`create`/`stream`) and after
+   invocation, without replacing shaping or HTTP behavior. Returned native
+   snapshots are separate from final HTTP records. Assertions resolve native
+   `extra_body` precedence and compare the entire wire body: only the three
+   documented control omissions, supported tool relocation and SDK stream flag
+   differ; input/tool content and other controls must match exactly. Both
+   returned snapshots and the full original kwargs must remain unchanged.
+2. A shared request oracle now checks every successful, failed, incomplete and
+   truncated outgoing request, including Hermes retries and seeded context.
+   A real Pi truncated result is corrupted in memory one field at a time:
+   foreign URL, wrong bearer, model, effort and missing input must each fail the
+   same negative-case oracle. The old four assertions accepted all five
+   corruptions; that reproduction is retained as historical evidence.
+
+`review-fixes-red.log` records both expected failures; corrected construction/
+loop/mutation cases pass in `review-fixes-first.log`. Final results are below.
+The original independent review remains in `final-review.md`; fixes are verified
+by the parent-run tests rather than an implied reviewer reapproval.
+
 ### Verification and remaining gates
 
 - Selected SIWC + historical admission/actual-Adapter tests:
-  **21/21 pass, zero skips** (16 SIWC, 3 admission, 2 actual Adapter).
+  **22/22 pass, zero skips** (17 SIWC, 3 admission, 2 actual Adapter).
 - Default full project suite with installed paths and OAuth opt-in disabled:
-  **334 pass / 388 total, 54 skips, zero failures**.
+  **334 pass / 389 total, 55 skips, zero failures**.
 - Seven changed-path LSP probes were inconclusive, not confirmed clean.
   Repository-Python missing-import findings for the external provider are
   environment false positives: the explicitly configured Hermes interpreter/
-  source executes those imports in all enabled Hermes probes.
+  source executes those imports in all enabled Hermes probes. Correction-path
+  probes remain non-certifying (one inconclusive, plus three Semgrep false
+  positives for literal runpy fixture flags). No blanket LSP-clean claim.
 - Evidence: `.superpowers/sdd/2026-11-01-siwc-native-compatibility/`, including
   `adapter-green.log`, `loop-first.log`, `loop-green.log`, `stream-first.log`,
-  `truncated-green.log`, `enabled-final.log` and `default-final.log`.
+  `truncated-green.log`, initial `enabled-final.log`/`default-final.log`, and
+  corrected `review-enabled-green.log`/`review-default-green.log`.
 
 The slice does **not** establish actual dsh controller admission, SIWC Adapter
 warm-renewal/reconnect adoption, durable cross-process publication, production

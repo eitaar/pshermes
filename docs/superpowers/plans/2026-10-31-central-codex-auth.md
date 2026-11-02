@@ -22,7 +22,7 @@ compatibility. The owner approved the
 for design/dummy verification. The [native compatibility supplement](2026-11-01-siwc-native-compatibility.md)
 is authoritative for that stage; older fixed-Codex client/endpoint/device-flow
 instructions below are historical where conflicting. The offline SIWC slice now
-passes 16/16: Pi/dsh use existing native support; Hermes uses an external Provider
+passes 17/17 after acceptance-oracle review corrections: Pi/dsh use existing native support; Hermes uses an external Provider
 for body shaping and missing-terminal refusal, without source patches. Native
 tool continuation passes, but actual dsh controller admission, SIWC warm-token
 adoption, secure cross-process publication and production plugin admission remain

@@ -3,7 +3,8 @@
 import json
 import logging
 import sys
-from contextlib import redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
+from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ openai = import_module('openai')
 auth = import_module('hermes_cli.auth')
 codex_auth = import_module('hermes_cli.auth_codex')
 records = []
+native_requests = []
 native_refresh_calls = 0
 access = 'fixture-siwc-access-only'
 target = 'https://api.openai.com/v1'
@@ -38,6 +40,36 @@ def native_refresh(*_args, **_kwargs):
     global native_refresh_calls
     native_refresh_calls += 1
     raise RuntimeError('native credential refresh forbidden')
+
+
+@contextmanager
+def observe_provider():
+    with ExitStack() as stack:
+        if use_adapter:
+            responses_type = sys.modules[type(profile).__module__].PlanResponses
+
+            def observe(method, original):
+                def call(self, **kwargs):
+                    before = deepcopy(kwargs)
+
+                    def body_snapshot():
+                        # SDK transport controls/headers are not model-body fields.
+                        return json.loads(json.dumps({key: value for key, value in kwargs.items()
+                                                      if key not in ('extra_headers', 'timeout')}))
+
+                    observation = {'method': method, 'before': body_snapshot()}
+                    native_requests.append(observation)
+                    try:
+                        return original(self, **kwargs)
+                    finally:
+                        observation['after'] = body_snapshot()
+                        assert kwargs == before, 'Provider must not mutate incoming native kwargs'
+                return call
+
+            for method in ('create', 'stream'):
+                original = getattr(responses_type, method)
+                stack.enter_context(patch.object(responses_type, method, observe(method, original)))
+        yield
 
 
 def capture(request):
@@ -110,7 +142,8 @@ def native_loop():
             first = agent.run_conversation('first synthetic input', system_message='Offline SIWC contract.')
             result = agent.run_conversation('second synthetic input', system_message='Offline SIWC contract.',
                                             conversation_history=first['messages'])
-            return {'requests': records, 'nativeRefreshCalls': native_refresh_calls, 'toolCalls': tool_calls,
+            return {'requests': records, 'nativeRequests': native_requests,
+                    'nativeRefreshCalls': native_refresh_calls, 'toolCalls': tool_calls,
                     'completed': result.get('completed', False), 'finalResponse': result.get('final_response')}
         finally:
             agent.close()
@@ -118,7 +151,8 @@ def native_loop():
 
 
 if run_loop:
-    print(json.dumps(native_loop()))
+    with observe_provider():
+        print(json.dumps(native_loop()))
     sys.exit(0)
 
 
@@ -137,7 +171,7 @@ kwargs = native.build_kwargs('gpt-6.1-sol', [
     provider=provider, base_url=target, max_tokens=256, session_id='siwc-fixture')
 original = json.dumps(kwargs, sort_keys=True)
 
-with patch.object(helpers, '_ra', lambda: SimpleNamespace(logger=logging.getLogger('offline'))), \
+with observe_provider(), patch.object(helpers, '_ra', lambda: SimpleNamespace(logger=logging.getLogger('offline'))), \
         patch.object(auth, 'refresh_codex_oauth_pure', native_refresh), \
         patch.object(codex_auth, 'refresh_codex_oauth_pure', native_refresh):
     client = helpers.create_openai_client(agent, {'api_key': access, 'base_url': target,
@@ -153,7 +187,7 @@ with patch.object(helpers, '_ra', lambda: SimpleNamespace(logger=logging.getLogg
         assert json.dumps(kwargs, sort_keys=True) == original, 'client adapter must not mutate native kwargs'
         adapter_used = type(client.responses).__name__ == 'PlanResponses'
         assert adapter_used == use_adapter, 'native client construction must use exactly the selected provider'
-        print(json.dumps({'requests': records, 'nativeRefreshCalls': native_refresh_calls,
+        print(json.dumps({'requests': records, 'nativeRequests': native_requests, 'nativeRefreshCalls': native_refresh_calls,
                           'clientAdapterUsed': adapter_used, 'originalKwargsUnchanged': True}))
     finally:
         client.close()

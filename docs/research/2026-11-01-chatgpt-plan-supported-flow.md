@@ -124,7 +124,7 @@ actual dsh controller admission and safe concurrent access-only publication.
 Keep stopped-owner exclusion as a separate gate. Do not implement or publish the
 old-route auth store/CLI while this conflict is unresolved.
 
-The offline native wire/continuation slice now passes 16/16; see the
+The offline native wire/continuation slice now passes 17/17 after review corrections; see the
 [verification checkpoint](../verification/2026-10-31-codex-native-contract.md#official-siwc-candidate--offline-wirecontinuation-slice-passes).
 Pi/dsh use existing native support; Hermes requires an external Provider's
 request shaping and missing-terminal guard, not native source modifications.

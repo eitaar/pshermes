@@ -39,8 +39,8 @@
 - [x] Rerun: acceptance may remain RED; freeze precise differences and mark Task 2 blocked if no verified native customization seam exists. Add passing characterization assertions only under a distinct test name; never turn the acceptance expectation into the observed unsupported shape.
 - [x] Audit the installed `openai` SIWC OAuth candidate's callback/identity behavior against official docs without invoking login; record missing validation separately. Commit tests and measurements with accurate pass/fail counts.
 
-**Checkpoint — 2026-11-01:** Construction and native-loop/terminal cases pass
-16/16; historical admission/Adapter regressions add five passes. Stock Hermes
+**Checkpoint — 2026-11-02:** Construction, native-loop/terminal and mutation-oracle
+cases pass 17/17; historical admission/Adapter regressions add five passes. Stock Hermes
 remains incompatible and separately characterized. The qualified fixture external
 Provider is not installed product code. Task 2's controller/publication work
 remains pending a concrete separate supplement; overall OAuth Gate 1 is not clear.
@@ -54,7 +54,7 @@ remains pending a concrete separate supplement; overall OAuth Gate 1 is not clea
 - [x] Prove a real native tool continuation using documented additional_tools local function declarations with full subsequent HTTP context; response.failed/incomplete/premature close must not be successful completion. Assert all outgoing model/High and complete prior user/assistant/tool context. Pi/dsh use existing support; Hermes requires the external Provider's body adapter and terminal guard. Partial text may remain; only successful completion is forbidden.
 - [ ] Drive actual dsh controller create/resume/prompt, not direct Agent.followup alone. Refuse before inbox/session mutations on auth failure, busy concurrency or replaced grant. Preserve native request/access validation.
 - [ ] Use two concurrent fixture sessions to prove one central refresh and safely published access-only state; inject write/rename/refresh uncertainty and generation changes. No native refresh tokens/ambient auth fallback. Do not call an in-memory promise a durable cross-process store proof.
-- [ ] Rerun enabled SIWC tests serially, existing admission/Adapter regressions and the default full suite; commit exact boundaries. Request one independent review of the completed slice; do not request review to certify a blocked prototype as delivery.
+- [x] Rerun the completed wire/continuation slice serially: SIWC/admission/Adapter 22/22; full suite 334/389 with 55 skips and zero failures. Independent review of f92c438 found two P1 oracle gaps; one parent-led RED→GREEN pass added independent native kwargs snapshots and all-outgoing failure/retry checks with deliberate corruption rejection. No second independent review. This completion excludes the unchecked controller/publication work above.
 
 ## Independent gates
 
