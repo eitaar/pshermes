@@ -43,7 +43,9 @@
 cases pass 17/17; historical admission/Adapter regressions add five passes. Stock Hermes
 remains incompatible and separately characterized. The qualified fixture external
 Provider is not installed product code. Task 2's controller/publication work
-remains pending a concrete separate supplement; overall OAuth Gate 1 is not clear.
+is only partially qualified: the new actual dsh Controller/Gateway slice passes
+4/4 with fixture-only guards and real JSONL cold resume, awaiting independent
+review. Durable publication remains pending; overall OAuth Gate 1 is not clear.
 
 ## Task 2: Qualify native continuation and admission (conditional)
 

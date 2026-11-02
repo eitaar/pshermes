@@ -109,8 +109,9 @@ by the parent-run tests rather than an implied reviewer reapproval.
   `truncated-green.log`, initial `enabled-final.log`/`default-final.log`, and
   corrected `review-enabled-green.log`/`review-default-green.log`.
 
-The slice does **not** establish actual dsh controller admission, SIWC Adapter
-warm-renewal/reconnect adoption, durable cross-process publication, production
+That wire/continuation slice alone does **not** establish controller admission;
+see the subsequent dsh checkpoint below. SIWC Hermes/Pi Adapter warm-renewal/
+reconnect adoption, durable cross-process publication, production
 plugin registration/setup-failure admission, auxiliary cache adoption, model
 entitlement/catalog shape or truthful subscription readback. Existing backend-api
 Adapter successes do not automatically transfer to SIWC.
@@ -125,6 +126,75 @@ Stopped-Host absence remains independently unproven: current startup relies on
 Production auth/store/CLI, real sign-in, terms/privacy/background-consent
 qualification and rollout remain gated. Installed native sources and the
 running owner configuration are unchanged.
+
+## Native dsh controller admission — 2026-11-02
+
+Four new opt-in `test/dsh-controller-contract.test.js` cases pass against
+installed dsh **0.2.1-rc.3**. They run real `TypertGatewayService.invoke` with
+the installed SessionController's generated Host descriptors, actual
+`SessionController.create/prompt`, native AgentLoop, JSONL persistence,
+SessionQuery, default-model, filesystem, attachment and FileUploads services.
+The fixture never calls `Agent.followup` directly.
+
+Fixture-only per-instance controller wrappers perform central dummy admission
+after native Gateway structural/access validation and before controller cold
+activation or prompt mutation. The native controller's own content/time-zone
+validation still executes on admitted requests. This uses the existing
+`owned-creation.js` instance-wrapping pattern; actual Gateway calls prove it is
+reached on rc.3, without prototype/source edits. The older rc.2 proxy observation
+does not establish this rc.3 behavior.
+
+### Observed boundaries
+
+- Create a named native session and submit two inputs across one same-grant
+  renewal. Dispose the entire native composition, reopen its real persisted
+  JSONL history, and let the third controller prompt cold-resume the exact
+  identity. A fourth held-response prompt provides the busy-renewal boundary.
+  All four actual HTTP requests retain `openai/gpt-6.1-sol`/High, exact public
+  endpoint, current central bearer, `store:false`/`stream:true`, no forbidden
+  fields and ordered prior user/assistant context. Initial and resumed native
+  request headers agree; headers are emitted on configuration/series boundaries,
+  not necessarily once per prompt.
+- Busy admission, failed live renewal, failed create, cancelled input, replaced
+  live grant, failed cold renewal, replaced cold grant and replaced-grant create
+  all refuse. Before/after comparisons include complete canonical-log hashes,
+  inbox contents, live agent/session presence, native event and HTTP counts,
+  hashes of every persisted history file and the admitted access epoch. Cold
+  refusals leave both agent and session unpublished.
+- Native bad wire input, invalid time zone, whitespace-only input and
+  unauthorized Peer retain their expected native failure codes. Structural/
+  access denials and busy/cancelled input do not enter central resolution.
+- Native model-catalog reads with both fresh and renewal-due dummy access state
+  cause zero central resolutions or refreshes. Native credential mutation is
+  trapped. Five independent corruptions of returned HTTP records (endpoint,
+  bearer, model, effort, history) are rejected by the same wire oracle.
+
+The initial no-controller mode failed 3/3. Native schema/injection setup then
+exposed exact no-argument catalog, explicit Cordis `agents` injection and
+`mode:'queue'` requirements; tests did not bypass those checks. Strengthening
+native validation caught missing mode in the invalid-content/time-zone fixture;
+those requests now pass schema validation and reach the intended business checks.
+
+### Qualification, not production delivery
+
+The carrier/command registration leaves and absent-Workspace registry are
+fixture stubs; browser composer, physical HTTP/WebSocket authentication, command/
+image/file tools and Workspace policies are **not** qualified. The busy fixture
+conservatively rejects input while native work runs; it is not an adopted change
+to production queue behavior. Admission/renewal authority and access distribution
+remain in-memory fixture orchestration, not product code or a cross-process
+store. This does not prove real OAuth, refresh-token rotation, concurrent-session
+publication, current provider acceptance or Hermes/Pi SIWC renewal adoption.
+
+Selected controller/SIWC/historical admission/Adapter suites pass **26/26**
+(4 + 17 + 3 + 2), zero skips. Latest controller-only assertions pass **4/4**.
+Default full project suite passes **334/393**, 59 skips, zero failures.
+Evidence is in the existing SIWC workspace: `controller-mode-red.log`,
+`controller-live-grant-red.log`, `controller-green.log`,
+`controller-final-green.log`, `controller-enabled-green.log` and
+`controller-default-green.log`. Changed-path LSP probes are not a clean
+certificate: two inconclusive and legacy runner style warnings/hints.
+Independent review of this new controller slice is pending.
 
 ## Native raw-export follow-up — 2026-11-01
 

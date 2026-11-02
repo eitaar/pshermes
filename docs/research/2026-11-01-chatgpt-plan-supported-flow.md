@@ -128,8 +128,10 @@ The offline native wire/continuation slice now passes 17/17 after review correct
 [verification checkpoint](../verification/2026-10-31-codex-native-contract.md#official-siwc-candidate--offline-wirecontinuation-slice-passes).
 Pi/dsh use existing native support; Hermes requires an external Provider's
 request shaping and missing-terminal guard, not native source modifications.
-Actual controller admission, SIWC renewal/reconnect, durable publication and
-secure production plugin admission remain unproven.
+A subsequent fixture-wrapped actual dsh Controller/Gateway admission slice now
+passes 4/4 (independent review pending); physical-browser and production auth
+behavior are not established. Hermes/Pi SIWC renewal/reconnect, durable
+publication and secure production plugin admission remain unproven.
 
 Acceptance for this offline slice: no provider sockets or real credentials; exact
 supported endpoint, `store:false`/`stream:true`, forbidden fields absent, full

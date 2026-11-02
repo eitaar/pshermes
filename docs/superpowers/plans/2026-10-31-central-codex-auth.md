@@ -24,9 +24,10 @@ is authoritative for that stage; older fixed-Codex client/endpoint/device-flow
 instructions below are historical where conflicting. The offline SIWC slice now
 passes 17/17 after acceptance-oracle review corrections: Pi/dsh use existing native support; Hermes uses an external Provider
 for body shaping and missing-terminal refusal, without source patches. Native
-tool continuation passes, but actual dsh controller admission, SIWC warm-token
-adoption, secure cross-process publication and production plugin admission remain
-open. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
+tool continuation passes. The subsequent fixture-wrapped actual dsh Controller/
+Gateway admission slice passes 4/4 (independent review pending); this is not
+physical-browser or production auth delivery. Hermes/Pi SIWC warm-token adoption,
+secure cross-process publication and production plugin admission remain open. Do not execute Tasks 2–4 against the old candidate. Stopped-Host ownership
 and secure login/ID-token verification remain independently unresolved.
 
 ## Global Constraints

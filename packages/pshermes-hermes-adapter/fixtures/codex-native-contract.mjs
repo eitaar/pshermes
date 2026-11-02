@@ -95,6 +95,14 @@ async function nodeProbe(harness, mode) {
   const cp = (await import('node:child_process')).default
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[name] = deny
   syncBuiltinESMExports()
+  if (mode === 'siwc-controller') {
+    assert.equal(harness, 'dsh')
+    const { probeDshController } = await import('./siwc-dsh-controller.mjs')
+    const result = await probeDshController()
+    assert.equal(forbiddenCalls, 0)
+    assert.equal(forbiddenReads, 0)
+    return result
+  }
   if (mode === 'siwc' || mode.startsWith('siwc-loop')) {
     const result = mode === 'siwc'
       ? await (await import('./siwc-native-contract.mjs')).probeSiwcNode(harness)
