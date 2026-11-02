@@ -1,6 +1,16 @@
 # SIWC production gates after offline qualification
 
 Date: 2026-11-02. **Research/proposals only. Gate 1 remains blocked.**
+
+Follow-up: the owner delegated the remaining authentication-design comparison
+and engineering selection. The [completed optimization audit](2026-11-02-auth-optimization.md)
+selects a concrete central-Module/access-projection/native-Adapter design,
+registration policy and conservative Host recovery, with fresh 43/43 offline
+contract results. Open design choices below describe this earlier checkpoint;
+product composition, real authentication and release gates are still not cleared.
+The subsequently authorized [central core implementation](../verification/2026-11-02-central-auth-core.md)
+is now locally verified; earlier statements below that product storage/login
+are entirely unimplemented describe the pre-core checkpoint, not current source.
 Owner authorized the remaining-use-condition/Host-absence investigation, not
 live sign-in, production auth/store/CLI, native changes or deployment.
 

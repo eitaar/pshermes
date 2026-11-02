@@ -3,4 +3,6 @@ node_modules/
 .env.*
 !.env.example
 .pshermes-model-ownership.json
+.pshermes-auth/
+.auth-*.tmp
 generated/

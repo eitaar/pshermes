@@ -4,6 +4,17 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
+## Central OAuth core: local implementation (2026-11-02)
+
+The central authentication Module now implements verified SIWC login, saved
+registrations, protected cross-process storage, serialized renewal and logout.
+Fresh regression: **368/449 passed, 81 skipped, zero failures**, including 34
+new core tests. Independent-review defects received a regression-first
+correction pass. See [core delivery and limits](verification/2026-11-02-central-auth-core.md).
+This is local source, not a live login or deployed capability. Host lifetime
+exclusion, auth CLI/UI and actual Pi/dsh/Hermes product integration remain
+separate work; the running owner environment was not changed.
+
 ## Central model/provider configuration: Phase 1 preview (PR #19)
 
 The startup-only [Central Model Registry workflow](central-model-configuration.md)
