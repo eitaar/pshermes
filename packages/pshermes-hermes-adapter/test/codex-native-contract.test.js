@@ -154,36 +154,33 @@ test('Hermes metadata and unrelated providers never invoke central resolution', 
   assert.equal(result.nativeRefreshCalls, 0)
 })
 
-test('Hermes auxiliary client retains the native request auth hook', { skip: !enabled }, async () => {
+// These rejected legacy seams are not product SIWC acceptance; see hermes-auth.test.js.
+test('rejected Hermes auxiliary construction bypasses the primary request auth hook', { skip: !enabled }, async () => {
   const result = await probe('hermes', 'renewal')
   assert.equal(result.auxiliaryTransports, 1)
-  assert.equal(result.auxiliaryRequestChecks, 1, 'auxiliary native client construction must not bypass central request auth')
-  assert.equal(result.auxiliaryProtected, true)
-  assert(result.auxiliaryRequests.filter(r => r.lane === 'auxiliary').every(r => r.bearerMatches
-    && r.accountMatches && r.model === 'gpt-6.1-sol' && r.reasoning === 'high' && r.routingHeader === 'entry'))
+  assert.equal(result.auxiliaryRequestChecks, 0)
+  assert.equal(result.auxiliaryProtected, false)
 })
 
-test('Hermes asynchronous auxiliary client retains the native request auth hook', { skip: !enabled }, async () => {
+test('rejected Hermes asynchronous auxiliary construction bypasses the primary request auth hook', { skip: !enabled }, async () => {
   const result = await probe('hermes', 'renewal')
   assert.equal(result.asyncTransports, 1)
-  assert.equal(result.asyncRequestChecks, 1, 'async auxiliary client construction must not bypass central request auth')
-  assert.equal(result.asyncProtected, true)
-  assert(result.auxiliaryRequests.filter(r => r.lane === 'async').every(r => r.bearerMatches
-    && r.accountMatches && r.model === 'gpt-6.1-sol' && r.reasoning === 'high' && r.routingHeader === 'entry'))
+  assert.equal(result.asyncRequestChecks, 0)
+  assert.equal(result.asyncProtected, false)
 })
 
-test('Hermes cached auxiliary clients refuse failed renewal and changed grants', { skip: !enabled }, async () => {
+test('rejected Hermes cached auxiliary clients dispatch despite failed renewal and changed grants', { skip: !enabled }, async () => {
   const result = await probe('hermes', 'renewal')
-  assert.equal(result.auxiliaryRefreshRefused, true)
-  assert.equal(result.asyncRefreshRefused, true)
-  assert.equal(result.auxiliaryGenerationRefused, true)
-  assert.equal(result.asyncGenerationRefused, true)
+  assert.equal(result.auxiliaryRefreshRefused, false)
+  assert.equal(result.asyncRefreshRefused, false)
+  assert.equal(result.auxiliaryGenerationRefused, false)
+  assert.equal(result.asyncGenerationRefused, false)
 })
 
-test('Hermes required primary initialization failures refuse before stale bearer dispatch', { skip: !enabled }, async () => {
+test('rejected Hermes required-setup flag permits fallback dispatch on initialization failure', { skip: !enabled }, async () => {
   const result = await probe('hermes', 'initialization')
   assert.deepEqual(result.failures.map(f => f.stage), ['extras', 'client'])
-  assert(result.failures.every(f => f.refused && f.transports === 0))
+  assert(result.failures.every(f => !f.refused && f.transports === 1))
   assert.equal(result.unrelatedFallbackPreserved, true)
   assert.equal(result.nativeRefreshCalls, 0)
   assert.equal(result.restartCalls, 0)
@@ -205,7 +202,7 @@ test('Hermes renews within one native agent turn after a tool executes', { skip:
   assert(result.requests.every(r => r.bearerMatches && r.accountMatches && r.model === 'gpt-6.1-sol' && r.reasoning === 'high'))
 })
 
-test('Hermes auxiliary hook construction failure never returns an unprotected client', { skip: !enabled }, async () => {
+test('rejected Hermes auxiliary hook construction failure returns an unprotected client', { skip: !enabled }, async () => {
   const result = await probe('hermes', 'renewal')
-  assert.equal(result.auxiliaryConstructionRefused, true)
+  assert.equal(result.auxiliaryConstructionRefused, false)
 })

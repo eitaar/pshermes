@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createWindowsAclChecker } from './windows-acl.js'
 
 export const authError = code => Object.assign(new Error(`auth/${code}`), { code: `auth/${code}` })
 const run = promisify(execFile)
@@ -17,22 +18,34 @@ async function protect(path, directory) {
   if (process.platform === 'win32') await run(join(system32, 'icacls.exe'),
     [path, '/inheritance:r', '/grant:r', `*${await sid()}:${directory ? '(OI)(CI)' : ''}(F)`], { timeout: 5000, windowsHide: true })
 }
-async function verify(path) {
-  const info = await fs.lstat(path)
-  if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile())
-    || normalized(await fs.realpath(path)) !== normalized(path)) throw authError('unsafe-path')
-  if (process.platform !== 'win32') {
-    if (info.uid !== process.getuid() || (info.mode & 0o077)) throw authError('permissions')
-  } else {
-    const user = await sid()
-    const script = `$ErrorActionPreference='Stop'; $a=[System.IO.${info.isDirectory() ? 'Directory' : 'File'}]::GetAccessControl('${path.replaceAll("'", "''")}'); `
-      + `$r=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])); `
-      + `if (!$a.AreAccessRulesProtected -or $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne '${user}' -or $r.Count -ne 1) {exit 1}; `
-      + `if ($r[0].IdentityReference.Value -ne '${user}' -or $r[0].AccessControlType -ne 'Allow' -or ([int]$r[0].FileSystemRights -band 2032127) -ne 2032127) {exit 2}`
-    await run(join(system32, 'WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeout: 5000, windowsHide: true })
+async function withAclChecker(fn) {
+  const checker = process.platform === 'win32' ? createWindowsAclChecker(await sid()) : undefined
+  let failure
+  try { return await fn(checker) }
+  catch (error) { failure = error; throw error }
+  finally {
+    try { await checker?.close() }
+    catch (error) { throw new AggregateError(failure ? [failure, error] : [error], 'Protected storage permission checker cleanup failed') }
   }
-  return info
+}
+async function verify(paths, checker) {
+  const entries = []
+  let failure
+  for (const path of paths) {
+    try {
+      const info = await fs.lstat(path)
+      if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile())
+        || normalized(await fs.realpath(path)) !== normalized(path)) throw authError('unsafe-path')
+      if (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077))) throw authError('permissions')
+      entries.push({ path, info })
+    } catch (error) { failure = error; break }
+  }
+  if (process.platform === 'win32' && entries.length) {
+    if (checker) await checker.check(entries)
+    else await withAclChecker(value => value.check(entries))
+  }
+  if (failure) throw failure
+  return entries.at(-1).info
 }
 function validateAuthState(state) {
   if (!state || Object.keys(state).sort().join() !== 'active,generation,hostId,registrations,version'
@@ -50,6 +63,30 @@ export function openAuthStore(directory) {
     initialState: () => ({ version: 1, hostId: `urn:uuid:${randomUUID()}`, generation: randomUUID(), active: null, registrations: {} }) })
 }
 
+/** Preflight only: never initialize directories, acquire locks or modify credentials. */
+export async function readAuthSnapshot(directory) {
+  if (!isAbsolute(directory)) throw authError('unsafe-path')
+  const file = join(directory, 'state.json')
+  try {
+    return await withAclChecker(async checker => {
+      const raw = async () => {
+        for (const name of ['state.lock', 'login.lock']) {
+          try { await fs.lstat(join(directory, name)) }
+          catch (error) { if (error.code === 'ENOENT') continue; throw error }
+          throw authError('owner-busy')
+        }
+        const info = await verify([directory, file], checker)
+        if (!info.isFile() || info.size > 1024 * 1024) throw authError('store-invalid')
+        return fs.readFile(file, 'utf8')
+      }
+      const before = await raw()
+      const state = validateAuthState(JSON.parse(before))
+      if (await raw() !== before) throw authError('store-changed')
+      return state
+    })
+  } catch (error) { throw error?.code?.startsWith('auth/') ? error : authError('store-invalid') }
+}
+
 /** Shared private persistence for credential and lifecycle records; neither caller owns the other's state. */
 export async function openProtectedStore(directory, { validate, initialState }) {
   if (!isAbsolute(directory)) throw authError('unsafe-path')
@@ -59,16 +96,15 @@ export async function openProtectedStore(directory, { validate, initialState }) 
     if (normalized(await fs.realpath(dirname(directory))) !== normalized(dirname(directory))) throw authError('unsafe-path')
     try { await fs.mkdir(directory, { mode: 0o700 }); await protect(directory, true); mayInitialize = true }
     catch (error) { if (error.code !== 'EEXIST') throw error }
-    await verify(directory)
+    await verify([directory])
   } catch { throw authError('permissions') }
   const file = join(directory, 'state.json')
-  async function raw() {
-    await verify(directory)
+  async function raw(checker) {
     try {
-      const info = await verify(file)
+      const info = await verify([directory, file], checker)
       if (!info.isFile() || info.size > 1024 * 1024) throw authError('store-invalid')
       return await fs.readFile(file, 'utf8')
-    } catch (error) { if (error.code === 'ENOENT') return undefined; throw authError('store-invalid') }
+    } catch (error) { if (error.code === 'ENOENT' && error.path === file) return undefined; throw authError('store-invalid') }
   }
   async function lock(name, fn, { signal, wait = true } = {}) {
     const timeout = AbortSignal.timeout(name === 'login' ? 600000 : 12000)
@@ -96,8 +132,8 @@ export async function openProtectedStore(directory, { validate, initialState }) 
   }
   async function transaction(fn, options) {
     try {
-      return await lock('state', async fence => {
-        let before = await raw()
+      return await lock('state', fence => withAclChecker(async checker => {
+        let before = await raw(checker)
         if (before === undefined && !mayInitialize) throw authError('store-invalid')
         const initial = before === undefined
           ? initialState()
@@ -110,12 +146,12 @@ export async function openProtectedStore(directory, { validate, initialState }) 
           const handle = await fs.open(temporary, 'wx', 0o600)
           try {
             await protect(temporary, false)
-            await verify(temporary)
+            await verify([temporary], checker)
             await handle.writeFile(content)
             await handle.sync()
             await handle.close()
             await fence()
-            if (await raw() !== before) throw authError('store-changed')
+            if (await raw(checker) !== before) throw authError('store-changed')
             await fence()
             await fs.rename(temporary, file)
             before = content
@@ -125,9 +161,9 @@ export async function openProtectedStore(directory, { validate, initialState }) 
         } }
         if (before === undefined) await tx.commit(initial)
         const result = await fn(tx)
-        if (await raw() !== before) throw authError('store-changed')
+        if (await raw(checker) !== before) throw authError('store-changed')
         return result
-      }, options)
+      }), options)
     } catch (error) { throw error?.code?.startsWith('auth/') ? error : authError('store-invalid') }
   }
   await transaction(() => {})

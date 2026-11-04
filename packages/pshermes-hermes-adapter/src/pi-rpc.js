@@ -4,23 +4,70 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { prepareManagedConsumer, consumerEnvironment } from './host-lifecycle.js'
 
 // Pshermes-owned Pi children load this observer beside the owner's extensions;
 // it only records standard write/edit results and never runs or gates a tool.
 const CHANGE_EXTENSION = fileURLToPath(new URL('./pi-change-extension.js', import.meta.url))
+const AUTH_EXTENSION = fileURLToPath(new URL('./pi-auth-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
-export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir }) {
+export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
+  if (centralAuthentication && (!agentDir || modelRoute.provider !== 'openai')) throw new Error('Managed ChatGPT requires its dedicated Pi configuration and OpenAI route')
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
   const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
   if (version !== '1.4.0') throw new Error('Pi adapter requires the verified Pi 1.4.0 RPC protocol')
   const cli = cliPath ?? join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
   const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     '--extension', CHANGE_EXTENSION,
+    ...(centralAuthentication ? ['--no-extensions', '--no-mcp', '--extension', AUTH_EXTENSION] : []),
     '--provider', modelRoute.provider, '--model', modelRoute.model]
-  const child = spawn(process.execPath, args, { cwd, windowsHide: true,
-    env: { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }, stdio: ['pipe', 'pipe', 'pipe'] })
-  return connectPi(child, { onUI, onExit })
+  const reservation = await prepareManagedConsumer()
+  if (centralAuthentication && !reservation) throw new Error('Managed ChatGPT requires guarded Host ownership')
+  const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === consumerEnvironment || (centralAuthentication && /^(OPENAI_|CHATGPT_|CODEX_)/i.test(key))) delete childEnv[key]
+  }
+  if (reservation) Object.assign(childEnv, reservation.environment)
+  let child
+  try {
+    child = spawn(process.execPath, reservation ? ['--import', new URL('./consumer-bootstrap.js', import.meta.url).href, ...args] : args,
+      { cwd, windowsHide: true, env: childEnv, stdio: reservation ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
+  } catch (error) { reservation?.fail(error); throw error }
+  const client = connectPi(child, { onUI, onExit })
+  try {
+    const ready = centralAuthentication ? waitForAuthentication(child, modelRoute) : Promise.resolve()
+    await Promise.all([reservation?.adoptNode(child, () => client.closeAndWait()), ready])
+    return client
+  } catch (error) {
+    try { await client.closeAndWait() }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Pi admission and child cleanup failed') }
+    throw error
+  }
+}
+
+function waitForAuthentication(child, route) {
+  return new Promise((resolve, reject) => {
+    const finish = error => {
+      clearTimeout(timer)
+      child.off('message', message)
+      child.off('exit', exited)
+      child.off('error', exited)
+      if (error) reject(error)
+      else resolve()
+    }
+    const exited = () => finish(new Error('Managed Pi authentication was not activated'))
+    const message = value => {
+      if (value?.type === 'pshermes/consumer-ready') return
+      if (value?.type !== 'pshermes/siwc-ready' || value.pid !== child.pid || value.provider !== route.provider
+        || value.model !== route.model || Object.keys(value).sort().join(',') !== 'model,pid,provider,type') return exited()
+      finish()
+    }
+    const timer = setTimeout(exited, 90000)
+    child.on('message', message)
+    child.once('exit', exited)
+    child.once('error', exited)
+  })
 }
 
 export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs = 90_000 } = {}) {

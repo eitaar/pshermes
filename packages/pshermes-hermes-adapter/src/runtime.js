@@ -41,10 +41,11 @@ export function createRuntime(ctx, config, deps, emit) {
       yolo: typeof info.yolo === 'boolean' ? info.yolo : null, observedAt: Date.now() }
   }
 
-  const start = async () => {
+  const start = async signal => {
     if (disposed) throw new Error('Hermes adapter disposed')
     if (client && !client.closed && !backend?.exited?.()) return client
     connecting ??= (async () => {
+      await deps.authentication?.preflight({ signal })
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -156,6 +157,7 @@ export function createRuntime(ctx, config, deps, emit) {
     })
   }
   const submit = async request => {
+    if (request.signal?.aborted) return
     if (running) throw new Error('Hermes turn is already running')
     const text = (request.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
     // Skill instructions stay separate from the owner's unchanged human message.
@@ -169,7 +171,8 @@ export function createRuntime(ctx, config, deps, emit) {
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      const gateway = await start()
+      if (client && !client.closed && !backend?.exited?.()) await deps.authentication?.preflight({ signal: request.signal })
+      const gateway = await start(request.signal)
       await prepare(gateway)
       verifyModel(settings)
       if (config.modelRoute?.reasoningEffort !== undefined) await applyReasoning(gateway, config.modelRoute.reasoningEffort)

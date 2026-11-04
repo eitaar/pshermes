@@ -7,6 +7,8 @@ import { parseDocument, isMap, isSeq } from 'yaml'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
+import { dshAccessReference } from './dsh-auth.js'
+import { hermesAuthSentinel, prepareHermesAuthentication } from './hermes-auth-configuration.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
@@ -186,12 +188,15 @@ function assignments(entries, harness) {
   for (const entry of entries) {
     const { provider, model, definition, capabilities, reasoning } = entry
     const prefix = ['providers', harness === 'hermes' ? provider.slice('custom:'.length) : provider]
+    const hermesUrl = definition.auth === 'chatgpt' ? hermesAuthSentinel : definition.baseUrl
     if (harness === 'pi') {
-      for (const [key, value] of Object.entries({ baseUrl: definition.baseUrl, api: definition.api, apiKey: '$' + definition.apiKeyEnv })) add([...prefix, key], value)
+      for (const [key, value] of Object.entries({ baseUrl: definition.baseUrl, api: definition.api, apiKey: definition.auth === 'chatgpt' ? undefined : '$' + definition.apiKeyEnv })) add([...prefix, key], value)
     } else if (harness === 'hermes') {
-      for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: definition.baseUrl, base_url: definition.baseUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv, api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...prefix, key], value)
+      for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: hermesUrl, base_url: hermesUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...prefix, key], value)
     } else {
-      for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api, apiKeyEnv: definition.apiKeyEnv })) add([...prefix, key], value)
+      for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api,
+        apiKeyEnv: definition.auth === 'chatgpt' ? dshAccessReference : definition.apiKeyEnv })) add([...prefix, key], value)
+      if (definition.auth === 'chatgpt') add([...prefix, 'retryPolicy'], { mode: 'normal', maxRetries: 0 })
     }
     const modelPrefix = [...prefix, 'models', model]
     const modelFields = harness === 'hermes'
@@ -264,7 +269,7 @@ export async function prepareModelConfiguration(directory) {
       const stored = yamlDocument(before, 'native.dsh.credentials').toJS({ maxAliasCount: 0 })
       if (!object(stored) || stored.version !== 1 || (stored.refs != null && !object(stored.refs))
         || (stored.records != null && !object(stored.records))) defect('native.dsh.credentials', 'invalid native credential store')
-      if (entries.dsh.some(entry => Object.hasOwn(stored.refs ?? {}, entry.definition.apiKeyEnv)
+      if (entries.dsh.some(entry => Object.hasOwn(stored.refs ?? {}, entry.definition.auth === 'chatgpt' ? dshAccessReference : entry.definition.apiKeyEnv)
         || Object.hasOwn(stored.records ?? {}, `llm-pi-ai/${entry.provider}`))) {
         defect('native.dsh.credentials', 'stored references/records override launch credentials; explicitly migrate managed entries before startup')
       }
@@ -309,8 +314,8 @@ export async function prepareModelConfiguration(directory) {
   paths.piSettings = projection(piSettings, [[['defaultProvider'], defaults.pi.provider], [['defaultModel'], defaults.pi.model],
     [['defaultThinkingLevel'], Object.keys(defaults.pi.reasoning).find(level => defaults.pi.reasoning[level] !== null) ?? 'off']], ownedPaths(previous.paths.piSettings ?? []), 'native.piSettings', conflicts)
   paths.hermesDefault = projection(hermes, [[['model', 'provider'], defaults.hermes.provider], [['model', 'default'], defaults.hermes.model],
-    [['model', 'base_url'], defaults.hermes.definition.baseUrl], [['model', 'api_mode'], protocols[defaults.hermes.definition.api]],
-    [['model', 'context_length'], defaults.hermes.capabilities.contextWindow], [['model', 'api_key'], ''], [['model', 'key_env'], defaults.hermes.definition.apiKeyEnv]],
+    [['model', 'base_url'], defaults.hermes.definition.auth === 'chatgpt' ? hermesAuthSentinel : defaults.hermes.definition.baseUrl], [['model', 'api_mode'], protocols[defaults.hermes.definition.api]],
+    [['model', 'context_length'], defaults.hermes.capabilities.contextWindow], [['model', 'api_key'], ''], [['model', 'key_env'], defaults.hermes.definition.apiKeyEnv ?? '']],
   ownedPaths(previous.paths.hermesDefault ?? []), 'native.hermes.default', conflicts)
   const defaultRow = row(dshDocument, 'agent-default-model')
   const defaultConfig = configOf(defaultRow)
@@ -358,7 +363,7 @@ export async function prepareModelConfiguration(directory) {
   const environments = {}
   const envKeys = {}
   for (const harness of harnesses) {
-    environments[harness] = Object.fromEntries(entries[harness].map(entry => [entry.definition.apiKeyEnv, secrets[entry.definition.apiKeyEnv]]))
+    environments[harness] = Object.fromEntries(entries[harness].filter(entry => entry.definition.apiKeyEnv !== undefined).map(entry => [entry.definition.apiKeyEnv, secrets[entry.definition.apiKeyEnv]]))
     const oldKeys = previous.envKeys[harness] ?? []
     if (!Array.isArray(oldKeys) || oldKeys.some(key => !envKey(key))) defect('ownership', 'invalid environment ownership')
     envKeys[harness] = Object.keys(environments[harness])
@@ -368,7 +373,9 @@ export async function prepareModelConfiguration(directory) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
-  return { registry, entries, environments, writes, conflicts: [...conflicts], directory,
+  const hermesAuthentication = await prepareHermesAuthentication(directory, entries.hermes, defaults.hermes)
+  if (hermesAuthentication) writes.push(...hermesAuthentication.writes)
+  return { registry, entries, environments, writes, hermesAuthentication, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
   }

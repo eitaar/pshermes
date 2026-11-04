@@ -8,6 +8,7 @@ import { defect } from './model-registry.js'
 import { discoverBackend } from './backend.js'
 import { validateNativeConfiguration } from './native-model-validation.js'
 import { openHostOwnership } from './host-ownership.js'
+import { inspectCentralAuthentication } from './central-auth.js'
 import { hasHostOwnership, ownershipNonceEnvironment } from './host-lifecycle.js'
 
 const samePath = (left, right) => process.platform === 'win32'
@@ -27,10 +28,10 @@ export async function runStartup(options, deps = {}) {
       },
       launch: async request => {
         await guard.assertLauncher(nonce)
-        // Native consumer cleanup is not yet qualified; a launch attempt retains the guard even on exit zero.
+        // Once spawn is attempted, only verified sealed shutdown may release ownership.
         launched = true
         const result = await (deps.launch ?? launch)({ ...request, ownership: { directory: options.directory, nonce, guard } })
-        return { ...result, ownershipRetained: true }
+        return { ...result, ownershipRetained: result.ownershipRetained !== false }
       },
     })
   } catch (error) { failure = error; throw error }
@@ -54,13 +55,16 @@ async function runPreflight(options, deps) {
   if (!samePath(plan.registry.runtimes.dsh.configFile, profileConfig)) defect('runtimes.dsh', 'configFile must be the selected native profile patch')
   if (!samePath(plan.registry.runtimes.hermes.directory, hermesHome)) defect('runtimes.hermes', 'directory must be the existing native Hermes home; no second installation')
   await (deps.validate ?? validateNativeConfiguration)(plan, options.dshEntry)
+  const chatgpt = Object.values(plan.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')
+  if (chatgpt && !options.check && !options.guarded && !await hasHostOwnership(options.directory)) defect('startup', 'ChatGPT requires guarded Host ownership')
+  if (chatgpt) await inspectCentralAuthentication(join(options.directory, '.pshermes-auth'))
   if (options.check) return { checked: true, conflicts: plan.conflicts }
   if (!options.stopped) defect('startup', 'stop all affected runtimes and pass --stopped explicitly; live application is not supported in Phase 1')
   if (await (deps.discover ?? discoverBackend)()) defect('startup', 'Hermes is already running; stop it explicitly before projecting configuration')
   await (deps.publish ?? publishModelConfiguration)(plan)
   const launchEnvironment = { ...env }
   const environmentKey = key => process.platform === 'win32' ? key.toUpperCase() : key
-  const managedKeys = new Set(Object.values(plan.registry.providers).map(provider => environmentKey(provider.apiKeyEnv)))
+  const managedKeys = new Set(Object.values(plan.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => environmentKey(provider.apiKeyEnv)))
   for (const key of Object.keys(launchEnvironment)) if (managedKeys.has(environmentKey(key))) delete launchEnvironment[key]
   return (deps.launch ?? launch)({ entry: options.dshEntry, profile: options.profile, args: options.args ?? [],
     env: { ...launchEnvironment, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory },
@@ -106,10 +110,18 @@ function launch({ entry, profile, args, env, ownership }) {
       process.off('SIGINT', interrupt); process.off('SIGTERM', terminate)
     }
     child.once('error', () => { cleanup(); reject(new Error('Model configuration: Host launch failed; no fallback was used')) })
-    child.once('exit', (code, signal) => {
+    child.once('exit', async (code, signal) => {
       cleanup()
-      if (failure || (ownership && !approved)) reject(failure ?? new Error('Model configuration: Host exited without ownership approval; ownership retained'))
-      else resolveLaunch({ exitCode: code ?? (signal ? 1 : 0) })
+      if (failure || (ownership && !approved)) {
+        reject(failure ?? new Error('Model configuration: Host exited without ownership approval; ownership retained'))
+        return
+      }
+      let ownershipRetained = !!ownership
+      if (ownership && code === 0) {
+        try { await ownership.guard.release(ownership.nonce, { requireShutdown: true }); ownershipRetained = false }
+        catch { /* Unknown or incomplete cleanup retains the durable exclusion. */ }
+      }
+      resolveLaunch({ exitCode: code ?? (signal ? 1 : 0), ...(ownership ? { ownershipRetained } : {}) })
     })
   })
 }
@@ -135,13 +147,20 @@ function parseArguments(args) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const result = await runStartup(parseArguments(process.argv.slice(2)))
+    const account = process.argv[2] === 'auth'
+    let result
+    if (account) {
+      await (await import('./account-cli.js')).runAccountCli(process.argv.slice(3))
+      result = { exitCode: 0 }
+    } else result = await runStartup(parseArguments(process.argv.slice(2)))
     if (result.checked) console.log(`Model configuration preflight passed for pi/hermes/dsh; ${result.conflicts.length} native section(s) will be replaced in managed fields only. Not Active; no inference performed.`)
     if (result.ownershipRetained) console.error('Managed Host exited; ownership retained until native consumer cleanup is verified.')
     process.exitCode = result.exitCode ?? 0
   } catch (error) {
     // Never render parser/native exception payloads, which may contain credentials.
-    console.error(error instanceof Error && error.message.startsWith('Model configuration:')
+    console.error(process.argv[2] === 'auth'
+      ? 'Account operation refused. Check consent, account selection and stopped Host ownership; private details were not logged.'
+      : error instanceof Error && error.message.startsWith('Model configuration:')
       ? error.message : 'Model configuration: startup failed; Host not started; inspect local configuration (details redacted)')
     process.exitCode = 1
   }

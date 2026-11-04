@@ -1,6 +1,23 @@
 # pshermes-owned Codex login and native model selection
 
-Date: 2026-10-31. **Owner approved the central OAuth design and creation of implementation plans. Product execution, live login and deployment are not yet authorized.** [Spec #20](https://github.com/eitaar/pshermes/issues/20) remains `needs-info` for native/provider feasibility gates, not for the already-granted design approval.
+Original design date: 2026-10-31. At that checkpoint the owner had approved design/planning, but not product execution. The recorded [Spec #20](https://github.com/eitaar/pshermes/issues/20) `needs-info` status concerned feasibility, not design approval; it is historical rather than a freshly checked remote status.
+
+## Current implementation authorization — 2026-11-02
+
+The owner subsequently authorized the central authentication Module, Host lifetime
+exclusion and three-Harness product connection, and delegated completion without
+routine continuation questions. The accepted continuation includes resolution
+before **each native model request**, as well as session/input admission, rather
+than the input-only experiment described below. Only access credentials reach
+native providers; pshermes owns refresh. This supersedes older implementation
+prohibitions and input-only scope descriptions, not the SIWC wire/security rules.
+
+[The integration plan](../plans/2026-11-02-central-auth-integration.md) tracks the
+remaining offline implementation and independent review. Real login, native-source
+modification, running-environment changes and push remain excluded. Approval is
+not evidence that request-time integration or end-to-end acceptance has passed.
+
+## Historical design baseline
 
 [Primary-source research](../../research/2026-10-31-central-codex-auth.md) distinguishes documented contracts, installed behavior and remaining verification gates. Source baseline: merged main `a4e4823461edb081ad8a09e9239845645a74cb57`. This checkout is older and contains unrelated owner changes; these new documents do not update or deploy product code.
 

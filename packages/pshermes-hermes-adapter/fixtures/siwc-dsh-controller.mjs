@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { isDeepStrictEqual } from 'node:util'
+import { guardDshAdmission } from '../src/dsh-auth.js'
 
-/** Fixture-only admission around the real dsh controller; no production auth. */
+/** Product admission around the real dsh controller, with a synthetic authority. */
 export async function probeDshController() {
   const require = createRequire(process.env.PSHERMES_DSH_ENTRY)
   const native = name => import(pathToFileURL(require.resolve('@deepseek-ai/' + name)))
@@ -120,35 +121,11 @@ export async function probeDshController() {
     for (const event of ['session/created', 'session/disposed', 'agent/inbox/inserted']) ctx.on(event, () => { nativeEvents++ })
     await mount({ name: 'fixture-controller-admission', inject: ['sessionController', 'agents'], apply(child) {
       const controller = child.sessionController
-      const originals = { create: controller.create, prompt: controller.prompt }
       const descriptors = { create: Object.getOwnPropertyDescriptor(controller, 'create'),
         prompt: Object.getOwnPropertyDescriptor(controller, 'prompt') }
-      const pending = new Set()
-      const admit = async (request, signal, original, kind, receiver) => {
-        const id = request.sessionId
-        signal?.throwIfAborted()
-        if (pending.has(id) || child.agents.get(id)?.status === 'running') {
-          throw failure('fixture/admission-busy', 'native work or admission is busy')
-        }
-        pending.add(id)
-        try {
-          const next = await resolve(signal)
-          signal?.throwIfAborted()
-          snapshot = next
-          return await original.call(receiver, request, ...(kind === 'prompt' ? [signal] : []))
-        } finally { pending.delete(id) }
-      }
-      const create = function (request) { return admit(request, undefined, originals.create, 'create', this) }
-      const prompt = function (request, signal) { return admit(request, signal, originals.prompt, 'prompt', this) }
-      controller.create = create
-      controller.prompt = prompt
+      const dispose = guardDshAdmission(child, { preflight: async ({ signal } = {}) => { snapshot = await resolve(signal) } })
       child.effect(() => () => {
-        // Cordis returns fresh method proxies on property reads.
-        for (const [name, wrapper] of Object.entries({ create, prompt })) {
-          if (Object.getOwnPropertyDescriptor(controller, name)?.value !== wrapper) continue
-          if (descriptors[name]) Object.defineProperty(controller, name, descriptors[name])
-          else delete controller[name]
-        }
+        dispose()
         guardDisposals.push({ controllerAlive: !!ctx.sessionController,
           createRestored: isDeepStrictEqual(Object.getOwnPropertyDescriptor(controller, 'create'), descriptors.create),
           promptRestored: isDeepStrictEqual(Object.getOwnPropertyDescriptor(controller, 'prompt'), descriptors.prompt) })

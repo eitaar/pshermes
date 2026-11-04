@@ -3,11 +3,14 @@ import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { prepareManagedConsumer } from './host-lifecycle.js'
+import { inspectSystemProcess, inspectSystemDescendant, terminateSystemProcessTree } from './process-identity.js'
 
 /** Authenticate the native singleton before attaching; never log its token. */
-export async function discoverBackend() {
-  const stateHome = process.env.XDG_STATE_HOME
-  const root = process.env.HERMES_GATEWAY_LOCK_DIR
+export async function discoverBackend(environment = process.env) {
+  const stateHome = environment.XDG_STATE_HOME
+  const root = environment.HERMES_GATEWAY_LOCK_DIR
     ?? join(stateHome && isAbsolute(stateHome) ? stateHome : join(homedir(), '.local', 'state'), 'hermes', 'gateway-locks')
   let record
   try {
@@ -44,36 +47,130 @@ export async function discoverBackend() {
   return { host, port: record.port, token, owned: false, stop() {} }
 }
 
+async function hostControl(port, token, action) {
+  const response = await fetch(`http://127.0.0.1:${port}/api/${action ? 'health/retirement' : 'host/identity'}`, {
+    method: action ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    ...(action ? { body: JSON.stringify(action) } : {}), redirect: 'error', signal: AbortSignal.timeout(5000),
+  })
+  if (!response.ok || !response.body) throw new Error('Hermes control request refused')
+  const reader = response.body.getReader()
+  const chunks = []
+  let size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > 8192) throw new Error('Hermes control response too large')
+      chunks.push(Buffer.from(value))
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch { await reader.cancel().catch(() => {}); throw new Error('Hermes control response invalid') }
+  finally { reader.releaseLock() }
+}
+
+async function waitForProcessExit(identity) {
+  const deadline = performance.now() + 10000
+  for (;;) {
+    const current = await inspectSystemProcess(identity.pid)
+    if (current === null || current.bootId !== identity.bootId || current.started !== identity.started) return
+    if (performance.now() >= deadline) throw new Error('Hermes process exit could not be verified')
+    await delay(50)
+  }
+}
+
 /** Start only when no live owner exists. Shutdown stops only our own process. */
 export async function startBackend(binary, token, log, environment = {}) {
-  const attached = await discoverBackend()
-  if (attached) return attached
-  const child = spawn(binary, ['serve', '--host', '127.0.0.1', '--port', '0'], {
-    env: { ...process.env, ...environment, HERMES_DASHBOARD_SESSION_TOKEN: token },
-    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-  })
+  const launcher = await prepareManagedConsumer()
+  let native
+  let child
+  try {
+    if (launcher && process.platform !== 'win32') throw new Error('Guarded Hermes process ownership is not qualified on this platform')
+    const attached = await discoverBackend({ ...process.env, ...environment })
+    if (attached) {
+      if (launcher) throw new Error('Guarded Hermes cannot attach an unregistered native backend')
+      return attached
+    }
+    native = launcher && await prepareManagedConsumer()
+    child = spawn(binary, ['serve', '--host', '127.0.0.1', '--port', '0'], {
+      env: { ...process.env, ...environment, HERMES_DASHBOARD_SESSION_TOKEN: token },
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    })
+  } catch (error) { launcher?.fail(error); native?.fail(error); throw error }
   let exited = false
-  child.once('exit', () => { exited = true })
+  let exitResolve
+  const whenExited = new Promise(resolve => { exitResolve = resolve })
+  child.once('exit', () => { exited = true; exitResolve() })
+  child.once('error', () => { if (!child.pid) { exited = true; exitResolve() } })
+  let launcherIdentity
+  let termination
   const stop = () => {
+    if (launcherIdentity) return termination ??= (async () => {
+      await terminateSystemProcessTree(launcherIdentity)
+      if (identity && identity.pid !== launcherIdentity.pid) await terminateSystemProcessTree(identity)
+    })()
     if (exited) return
+    if (launcher) {
+      child.kill()
+      child.stdout.destroy(); child.stderr.destroy()
+      return
+    }
     if (process.platform === 'win32') {
-      const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      const killer = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       killer.on('error', error => log.error('Could not stop owned Hermes backend: %s', error.message))
     } else child.kill()
   }
-  return new Promise((resolve, reject) => {
-    let output = ''
-    const timer = setTimeout(() => { stop(); reject(new Error('Hermes backend readiness timed out')) }, 90_000)
-    const scan = chunk => {
-      output = (output + chunk.toString('utf8')).slice(-8192)
-      const match = /HERMES_BACKEND_READY port=(\d+)/.exec(output)
-      if (!match) return
-      clearTimeout(timer)
-      resolve({ host: '127.0.0.1', port: Number(match[1]), token, owned: true, stop, exited: () => exited })
+  let identity
+  let port
+  let stopping
+  const stopAndWait = () => stopping ??= (async () => {
+    if (identity) {
+      const prepared = await hostControl(port, token, { action: 'prepare' })
+      if (prepared?.ok !== true || prepared.idle !== true || typeof prepared.token !== 'string' || !prepared.token || prepared.token.length > 1024) {
+        throw new Error('Hermes retirement is busy or unverified')
+      }
+      const committed = await hostControl(port, token, { action: 'commit', token: prepared.token })
+      if (committed?.ok !== true) throw new Error('Hermes retirement was not committed')
     }
-    child.stdout.on('data', scan)
-    child.stderr.on('data', scan)
-    child.on('error', error => { clearTimeout(timer); reject(error) })
-    child.on('exit', () => { clearTimeout(timer); reject(new Error('Hermes exited before readiness')) })
-  })
+    await stop()
+    let timer
+    try {
+      await Promise.race([whenExited, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Hermes launcher exit could not be verified')), 10000)
+      })])
+      if (identity) await waitForProcessExit(identity)
+    } finally { clearTimeout(timer) }
+  })()
+  try {
+    port = await new Promise((resolve, reject) => {
+      let output = ''
+      const timer = setTimeout(() => { stop(); reject(new Error('Hermes backend readiness timed out')) }, 90_000)
+      const scan = chunk => {
+        output = (output + chunk.toString('utf8')).slice(-8192)
+        const match = /HERMES_BACKEND_READY port=(\d+)/.exec(output)
+        if (!match) return
+        clearTimeout(timer)
+        const value = Number(match[1])
+        if (!Number.isInteger(value) || value < 1 || value > 65535) reject(new Error('Invalid Hermes readiness port'))
+        else resolve(value)
+      }
+      child.stdout.on('data', scan); child.stderr.on('data', scan)
+      child.on('error', error => { clearTimeout(timer); reject(error) })
+      child.on('exit', () => { clearTimeout(timer); reject(new Error('Hermes exited before readiness')) })
+    })
+    if (launcher) {
+      launcherIdentity = await launcher.adopt(child.pid, stopAndWait)
+      const actual = await hostControl(port, token)
+      if (actual?.ok !== true || actual.protocolVersion !== 1 || actual.role !== 'serve'
+        || !Number.isSafeInteger(actual.pid) || actual.pid <= 0) throw new Error('Hermes process identity was not verified')
+      const expected = await inspectSystemDescendant(actual.pid, launcherIdentity)
+      identity = await native.adopt(actual.pid, stopAndWait, expected)
+    }
+    return { host: '127.0.0.1', port, token, owned: true, stop, stopAndWait, pid: identity?.pid, exited: () => exited }
+  } catch (error) {
+    launcher?.fail(error); native?.fail(error)
+    try { await stop(); await stopAndWait() }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Hermes admission and child cleanup failed') }
+    throw error
+  }
 }

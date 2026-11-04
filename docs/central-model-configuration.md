@@ -2,6 +2,8 @@
 
 [ADR-0137](adr/0137-central-model-provider-configuration-projection.md) is the specification. [Spec #18](https://github.com/eitaar/pshermes/issues/18) scopes this first implementation.
 
+ChatGPT authentication is a separate guarded integration; see [managed authentication](central-authentication.md) for its current verification status, account commands, private Hermes home and recovery limits. The Phase 1 API-key behavior below does not override that contract.
+
 ## Delivered boundary
 
 This is a **stopped-runtime startup workflow**, not a live configuration manager. One global `models.yml` and its adjacent canonical `.env` feed the existing native Pi, Hermes and dsh configuration. All inputs and projections must validate before any native output is published or the dsh Host is launched. A bad enabled credential, reference, route, exclusion/default, capability translation, native collision, YAML/JSON or native schema prevents startup; no old-registry fallback and no inference probe.

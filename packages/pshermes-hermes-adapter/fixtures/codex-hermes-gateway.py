@@ -25,7 +25,8 @@ fixture: SimpleNamespace = globals()['fixture']
 root = fixture.root
 httpx = fixture.httpx
 model = 'gpt-6.1-sol'
-target = 'https://chatgpt.com/backend-api/codex'
+central = globals().get('central', False)
+target = 'https://api.openai.com/v1' if central else 'https://chatgpt.com/backend-api/codex'
 records = []
 native_refreshes = 0
 clients = []
@@ -40,7 +41,7 @@ def capture(request):
     assert str(request.url) == target + '/responses'
     try:
         body = json.loads(request.content)
-        access = json.loads((root / 'access.json').read_text())['access']
+        access = ('fixture-access-renewed' if (root.parent.parent / 'clock-step').exists() else 'fixture-access') if central else json.loads((root / 'access.json').read_text())['access']
     except (OSError, ValueError, KeyError) as error:
         raise RuntimeError('invalid offline request or access snapshot') from error
     records.append({'thread': threading.current_thread().name,
@@ -48,6 +49,7 @@ def capture(request):
                     'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + access,
                     'accountMatches': request.headers.get('ChatGPT-Account-ID') == 'fixture-account',
                     'model': body.get('model'), 'reasoning': body.get('reasoning', {}).get('effort'),
+                    **({'url': str(request.url), 'body': body} if central else {}),
                     'messages': [{'role': item['role'], 'text': item.get('content') if isinstance(item.get('content'), str)
                                   else ''.join(part.get('text', '') for part in item.get('content', []) if isinstance(part, dict))}
                                  for item in body.get('input', []) if item.get('role') in ('user', 'assistant')]})
@@ -75,6 +77,8 @@ def transport_only(*_args, **_kwargs):
 
 
 def offline_metadata(_transport, request):
+    if central and request.method == 'POST':
+        return capture(request)
     assert request.method == 'GET' and str(request.url) == target + '/models'
     return httpx.Response(200, request=request, json={'data': [
         {'id': model, 'context_length': 500000, 'pricing': {'prompt': '0', 'completion': '0'}}]})
@@ -108,17 +112,23 @@ codex_auth = import_module('hermes_cli.auth_codex')
 server = import_module('tui_gateway.server')
 ws_module = import_module('tui_gateway.ws')
 session_routes = import_module('hermes_cli.web_routers.sessions')
-app = fastapi.FastAPI()
+native_server = None
+sock = config = port = None
+if central:
+    import os
+    os.environ.setdefault('HERMES_DASHBOARD_SESSION_TOKEN', 'fixture-gateway-access')
+    native_server = import_module('hermes_cli.web_server')
+    app = native_server.app
+else:
+    app = fastapi.FastAPI()
 
 
-@app.get('/api/sessions/{session_id}/export')
 async def history_export(session_id: str, request: Request):
     if request.headers.get('X-Hermes-Session-Token') != 'fixture-gateway-access':
         raise fastapi.HTTPException(status_code=401)
     return await session_routes.export_session_endpoint(session_id, profile=None)
 
 
-@app.websocket('/api/ws')
 async def gateway(ws: WebSocket):
     if ws.query_params.get('token') != 'fixture-gateway-access':
         await ws.close(code=1008)
@@ -126,21 +136,55 @@ async def gateway(ws: WebSocket):
     await ws_module.handle_ws(ws, subprotocol='hermes-gateway-v1')
 
 
-sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-sock.bind(('127.0.0.1', 0))
-sock.listen(16)
-port = sock.getsockname()[1]
-config = uvicorn.Config(app, host='127.0.0.1', port=port, log_level='warning', access_log=False, loop='asyncio')
+if not central:
+    app.get('/api/sessions/{session_id}/export')(history_export)
+    app.websocket('/api/ws')(gateway)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(('127.0.0.1', 0))
+    sock.listen(16)
+    port = sock.getsockname()[1]
+    config = uvicorn.Config(app, host='127.0.0.1', port=port, log_level='warning', access_log=False, loop='asyncio')
 with ExitStack() as stack:
+    if central:
+        helpers = import_module('agent.agent_runtime_helpers')
+        supplied = helpers._provider_supplied_client
+        def observe_profile(agent, kwargs):
+            import sys
+            profile = import_module('providers').get_provider_profile(agent.provider)
+            print('managed profile observation: ' + repr((agent.provider, type(profile).__name__)), file=sys.stderr)
+            provider_module = sys.modules[type(profile).__module__]
+            if hasattr(provider_module, 'NodeLease') and not getattr(provider_module, '_fixture_observed', False):
+                setattr(provider_module, '_fixture_observed', True)
+                original_read = provider_module.NodeLease.read
+                def observe_read(lease, **options):
+                    import time
+                    started = time.monotonic()
+                    try:
+                        value = original_read(lease, **options)
+                        if set(value) == {'error'}:
+                            print('helper refused: ' + value['error'], file=sys.stderr)
+                        return value
+                    except Exception as error:
+                        print('helper read failed: ' + type(error).__name__ + ' after ' + str(round(time.monotonic() - started, 1)), file=sys.stderr)
+                        raise
+                stack.enter_context(patch.object(provider_module.NodeLease, 'read', observe_read))
+            return supplied(agent, kwargs)
+        stack.enter_context(patch.object(helpers, '_provider_supplied_client', observe_profile))
     stack.enter_context(patch.object(httpx.HTTPTransport, 'handle_request', offline_metadata))
     stack.enter_context(patch.object(import_module('requests.adapters').HTTPAdapter, 'send', offline_registry))
     stack.enter_context(patch.object(catalog, '_urlopen_model_catalog_request', offline_catalog))
-    stack.enter_context(patch.object(run_agent.AIAgent, '_build_keepalive_http_client', transport_only))
-    stack.enter_context(patch.object(auxiliary, '_openai_http_client_kwargs', lambda *_a, **_kw: {'http_client': transport_only()}))
+    if not central:
+        stack.enter_context(patch.object(run_agent.AIAgent, '_build_keepalive_http_client', transport_only))
+        stack.enter_context(patch.object(auxiliary, '_openai_http_client_kwargs', lambda *_a, **_kw: {'http_client': transport_only()}))
     stack.enter_context(patch.object(auth, 'refresh_codex_oauth_pure', native_refresh))
     stack.enter_context(patch.object(codex_auth, 'refresh_codex_oauth_pure', native_refresh))
     # Workspace VCS metadata is not the Gateway/auth contract and must not spawn git.
     stack.enter_context(patch.object(server.git_probe, 'run_git', lambda *_a, **_kw: ''))
     save_stats()
-    (root / 'gateway-ready.json').write_text(json.dumps({'port': port}))
-    uvicorn.Server(config).run(sockets=[sock])
+    if central:
+        assert native_server is not None
+        native_server.start_server(host='127.0.0.1', port=0, open_browser=False, headless=True)
+    else:
+        assert sock is not None and config is not None and port is not None
+        (root / 'gateway-ready.json').write_text(json.dumps({'port': port}))
+        uvicorn.Server(config).run(sockets=[sock])

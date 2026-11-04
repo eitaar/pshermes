@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -52,10 +53,24 @@ export async function probeCodexContract({ harness, mode = 'reference' }) {
   try {
     const command = harness === 'hermes' ? env.PSHERMES_HERMES_PYTHON : process.execPath
     assert(command, 'installed Hermes Python must be explicitly configured')
-    const args = harness === 'hermes' ? ['client', 'renewal', 'loop', 'initialization', 'admission', 'siwc', 'siwc-adapter', 'siwc-loop', 'siwc-loop-failed', 'siwc-loop-incomplete', 'siwc-loop-truncated'].includes(mode)
+    const args = harness === 'hermes' ? ['client', 'renewal', 'loop', 'initialization', 'admission', 'siwc-refusal', 'siwc-product-loop', 'siwc-product-boundary', 'siwc', 'siwc-adapter', 'siwc-loop', 'siwc-loop-failed', 'siwc-loop-incomplete', 'siwc-loop-truncated'].includes(mode)
       ? ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE, mode]
       : ['-I', '-B', '-c', hermesProbe, env.PSHERMES_HERMES_SOURCE]
       : [fileURLToPath(import.meta.url), '--codex-child', harness, mode]
+    if (harness === 'hermes' && mode === 'platform-fallback') args.splice(0, args.length, '-I', '-B', '-c', `
+import platform, runpy, subprocess, sys
+from unittest.mock import patch
+fixture, source = sys.argv[1:]
+sys.argv = [fixture, source, 'renewal']
+with patch.object(platform, '_wmi_query', side_effect=OSError('fixture WMI unavailable')):
+    runpy.run_path(fixture, run_name='__main__')
+try:
+    subprocess.run([sys.executable, '-c', 'raise SystemExit(99)'], check=True)
+except RuntimeError as error:
+    assert str(error) == 'native network/children forbidden'
+else:
+    raise AssertionError('native child guard was weakened')
+`, fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), env.PSHERMES_HERMES_SOURCE)
     return JSON.parse(execFileSync(command, args, { env, cwd: root, encoding: 'utf8', timeout: 30000, windowsHide: true }))
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
@@ -107,6 +122,12 @@ async function nodeProbe(harness, mode) {
     assert.equal(harness, 'dsh')
     const { probePublicationNative } = await import('./siwc-publication-native.mjs')
     const result = await probePublicationNative()
+    assert.equal(forbiddenCalls, 0)
+    assert.equal(forbiddenReads, 0)
+    return result
+  }
+  if (mode.startsWith('siwc-managed-')) {
+    const result = await (await import('./siwc-node-loop.mjs')).probeSiwcNodeLoop(harness, mode.slice('siwc-managed-'.length), undefined, true)
     assert.equal(forbiddenCalls, 0)
     assert.equal(forbiddenReads, 0)
     return result
@@ -188,9 +209,9 @@ async function nodeProbe(harness, mode) {
   } else {
     const entry = process.env.PSHERMES_DSH_ENTRY
     assert(entry, 'installed dsh entry must be explicitly configured')
-    const adapterRoot = join(dirname(dirname(entry)), 'node_modules/@deepseek-ai/dsh-llm-pi-ai')
+    const adapterRoot = dirname(dirname(createRequire(entry).resolve('@deepseek-ai/dsh-llm-pi-ai')))
     const { default: adapterPackage } = await import(pathToFileURL(join(adapterRoot, 'package.json')), { with: { type: 'json' } })
-    assert.equal(adapterPackage.version, '0.2.1-rc.3')
+    assert(['0.2.1-rc.3', '0.2.1-rc.5'].includes(adapterPackage.version), 'unqualified dsh adapter version')
     const module = await import(pathToFileURL(join(adapterRoot, 'lib/index.js')))
     explicitApiSupported = module.supportedProtocols().includes('openai-codex-responses')
     let adapter

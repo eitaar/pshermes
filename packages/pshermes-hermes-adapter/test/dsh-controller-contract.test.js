@@ -85,7 +85,7 @@ test('dsh controller auth refusals precede live, inbox and persisted-history mut
   ])
   for (const refusal of actual.refusals) {
     assert.equal(refusal.refused, true, refusal.name)
-    assert.equal(refusal.code, ({ 'busy-renewal': 'fixture/admission-busy',
+    assert.equal(refusal.code, ({ 'busy-renewal': 'auth/admission-busy',
       'failed-live-input': 'fixture/refresh-failed', 'failed-create': 'fixture/refresh-failed',
       'cancelled-input': 'gateway/cancelled', 'replaced-live-input': 'fixture/adoption-required',
       'failed-cold-resume': 'fixture/refresh-failed', 'replaced-cold-resume': 'fixture/adoption-required',

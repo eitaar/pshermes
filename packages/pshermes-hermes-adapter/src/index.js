@@ -12,37 +12,64 @@ import { createPiChanges } from './pi-changes-service.js'
 import { guardOwnedCreation } from './owned-creation.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { assertManagedHost } from './host-lifecycle.js'
+import { assertManagedHost, hasHostOwnership, installManagedHostLifetime } from './host-lifecycle.js'
+import { initializeHostAuthentication } from './native-auth.js'
+import { hermesAuthenticationEnvironment } from './hermes-auth-configuration.js'
+import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
 export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
   'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController']
 
-/** Mount beside the native dsh factory; never intercept SessionController.prompt. */
+/** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
   if (typeof config.sessionId !== 'string' || !config.sessionId) throw new Error('Hermes config.sessionId is required')
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
   await assertManagedHost(registryDirectory)
+  installManagedHostLifetime(ctx)
+  let authority
   const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
   if (central) {
     if (central.writes.some(output => output.content !== output.before)) {
       throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
     }
-    const unset = Object.fromEntries(Object.values(central.registry.providers).map(provider => [provider.apiKeyEnv, undefined]))
+    if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
+      if (!await hasHostOwnership(registryDirectory)) throw new Error('ChatGPT requires guarded Host ownership')
+      authority = await initializeHostAuthentication(registryDirectory)
+      const models = central.entries.dsh.filter(entry => entry.definition.auth === 'chatgpt').map(entry => entry.model)
+      if (models.length) {
+        installDshAuthentication(ctx, { authority, models })
+        ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
+      }
+    }
+    const unset = Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
     config = { ...config, modelRoutes: central.registry.modelRoutes,
-      pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory } }
+      pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory,
+        centralAuthentication: false,
+        centralAuthenticationProvider: central.entries.pi.find(entry => entry.definition.auth === 'chatgpt')?.provider } }
   }
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
-  const unset = central && Object.fromEntries(Object.values(central.registry.providers).map(provider => [provider.apiKeyEnv, undefined]))
+  const unset = central && Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
   const backend = shareBackend(central
     ? (...args) => startBackend(...args, { ...unset, ...central.environments.hermes }) : startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
+  let authenticatedBackend
+  let authenticatedDeps
+  if (central?.hermesAuthentication) {
+    const environment = hermesAuthenticationEnvironment(registryDirectory, central.hermesAuthentication)
+    authenticatedBackend = shareBackend((...args) => startBackend(...args, environment), () => discoverBackend(environment))
+    authenticatedDeps = { ...deps, authentication: authority, startBackend: authenticatedBackend.start, discoverBackend: authenticatedBackend.start }
+    ctx.effect(() => () => authenticatedBackend.dispose(), 'pshermes-hermes.auth-backend')
+  }
   const handles = new Map()
   const mount = async options => {
-    const handle = await mountAgent(ctx, options, deps)
+    const selected = central?.entries.hermes.find(entry => options.modelRoute
+      ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
+      : entry.id === central.registry.defaults.hermes)
+    const handle = await mountAgent(ctx, options, selected?.definition.auth === 'chatgpt' ? authenticatedDeps : deps)
     handles.set(options.sessionId, handle)
     return handle
   }

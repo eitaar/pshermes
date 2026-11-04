@@ -5,7 +5,9 @@ import base64
 import json
 import logging
 import os
+import platform
 import socket
+import subprocess
 import sys
 from contextlib import redirect_stdout, suppress
 from importlib import import_module
@@ -14,6 +16,8 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 root = Path(os.environ['CODEX_CONTRACT_ROOT']).resolve()
+# Windows platform discovery can shell out after WMI failure; finish stdlib setup before guarding native Hermes.
+platform.uname()
 # Windows asyncio creates a private loopback socketpair for its own wakeups.
 probe_loop = asyncio.new_event_loop() if len(sys.argv) > 2 and sys.argv[2] == 'renewal' else None
 forbidden = 0
@@ -22,13 +26,18 @@ socketpair_code = fallback_socketpair.__code__ if fallback_socketpair is not Non
 
 def audit(event, args):
     global forbidden
+    if event == 'subprocess.Popen' and len(sys.argv) > 2 and sys.argv[2] in ('siwc-central-loop', 'siwc-central-gateway'):
+        expected = [os.environ['PSHERMES_AUTH_NODE'], os.environ['PSHERMES_AUTH_HELPER'], os.environ['PSHERMES_MODEL_CONFIG_DIR']]
+        actual = args[1] if isinstance(args[1], str) else subprocess.list2cmdline(args[1])
+        if actual.casefold() == subprocess.list2cmdline(expected).casefold() and os.environ.get('NODE_OPTIONS', '').endswith('/fixtures/managed-pi-wire.mjs'):
+            return
     if event in ('socket.connect', 'socket.getaddrinfo', 'subprocess.Popen', 'os.system'):
         # Windows asyncio wakeup pairs are stdlib-local, never provider connections.
         if event == 'socket.connect' and socketpair_code is not None and sys._getframe(1).f_code is socketpair_code:
             return
         forbidden += 1
         print('forbidden native event: ' + event, file=sys.stderr)
-        if len(sys.argv) > 2 and sys.argv[2] == 'gateway':
+        if len(sys.argv) > 2 and sys.argv[2] in ('gateway', 'siwc-central-loop'):
             import traceback
             traceback.print_stack(limit=16, file=sys.stderr)
         raise RuntimeError('native network/children forbidden')
@@ -39,6 +48,10 @@ def audit(event, args):
         if writing and str(path).casefold() == os.devnull.casefold():
             return
         if writing and not path.resolve().is_relative_to(root):
+            if len(sys.argv) > 2 and sys.argv[2] == 'siwc-central-loop':
+                import traceback
+                print('forbidden write path: ' + str(path), file=sys.stderr)
+                traceback.print_stack(limit=12, file=sys.stderr)
             forbidden += 1
             raise RuntimeError('write outside disposable home forbidden')
         if path.name in ('auth.json', 'settings.json', '.env', 'config.yaml', 'oauth.json') and not path.resolve().is_relative_to(root):
@@ -53,7 +66,7 @@ try:
     openai = import_module('openai')
     version_info = import_module('hermes_cli.version_info')
     # Version discovery shells out to git; replace only that non-transport boundary.
-    version_patch = patch.object(version_info, 'get_version_info', lambda: SimpleNamespace(base_version='fixture'))
+    version_patch = patch.object(version_info, 'get_version_info', lambda: SimpleNamespace(base_version='fixture', display_version='fixture', commit='fixture'))
     version_patch.start()
     helpers = import_module('agent.agent_runtime_helpers')
     token_source = import_module('agent.command_token_source')
@@ -534,19 +547,34 @@ def run_admission_probe():
             assert forbidden == 0
 
 
-if len(sys.argv) > 2 and sys.argv[2] in ('siwc', 'siwc-adapter', 'siwc-loop', 'siwc-loop-failed', 'siwc-loop-incomplete', 'siwc-loop-truncated'):
+if len(sys.argv) > 2 and sys.argv[2] == 'siwc-refusal':
     import runpy
-    runpy.run_path(str(Path(__file__).with_name('siwc-hermes-client.py')),
-                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden),
-                                'use_adapter': sys.argv[2] != 'siwc', 'run_loop': sys.argv[2].startswith('siwc-loop'),
-                                'outcome': sys.argv[2][len('siwc-loop-'):] or 'completed'})
+    runpy.run_path(str(Path(__file__).with_name('siwc-hermes-refusal.py')),
+                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden)})
     sys.exit(0)
 
 
-if len(sys.argv) > 2 and sys.argv[2] == 'gateway':
+if len(sys.argv) > 2 and sys.argv[2] in ('siwc', 'siwc-central-loop', 'siwc-product-loop', 'siwc-product-boundary', 'siwc-adapter', 'siwc-loop', 'siwc-loop-failed', 'siwc-loop-incomplete', 'siwc-loop-truncated'):
     import runpy
+    if sys.argv[2] == 'siwc-central-loop':
+        assert sys.stdin.readline() == 'go\n'
+    runpy.run_path(str(Path(__file__).with_name('siwc-hermes-client.py')),
+                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden),
+                                'use_adapter': sys.argv[2] != 'siwc', 'run_loop': sys.argv[2].startswith('siwc-loop') or sys.argv[2] in ('siwc-product-loop', 'siwc-central-loop'),
+                                'product': sys.argv[2] in ('siwc-product-loop', 'siwc-central-loop', 'siwc-product-boundary'),
+                                'boundary': sys.argv[2] == 'siwc-product-boundary',
+                                'central': sys.argv[2] == 'siwc-central-loop',
+                                'outcome': (sys.argv[2][len('siwc-loop-'):] if sys.argv[2].startswith('siwc-loop-') else 'completed')})
+    sys.exit(0)
+
+
+if len(sys.argv) > 2 and sys.argv[2] in ('gateway', 'siwc-central-gateway'):
+    import runpy
+    if sys.argv[2] == 'siwc-central-gateway' and os.environ.get('PSHERMES_TEST_SERVE') != '1':
+        assert sys.stdin.readline() == 'go\n'
     runpy.run_path(str(Path(__file__).with_name('codex-hermes-gateway.py')),
-                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden)})
+                  init_globals={'fixture': SimpleNamespace(root=root, httpx=httpx, forbidden=lambda: forbidden),
+                                'central': sys.argv[2] == 'siwc-central-gateway'})
     sys.exit(0)
 
 

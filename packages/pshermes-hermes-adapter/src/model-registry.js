@@ -42,19 +42,23 @@ export function validateRegistry(registry, secrets) {
   const providers = new Map()
   Object.entries(registry.providers).forEach(([id, provider], index) => {
     const location = `providers[${index}]`
-    shape(provider, ['baseUrl', 'api', 'apiKeyEnv', 'enabled', 'native'], location)
+    shape(provider, ['baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native'], location)
     if (provider.enabled !== undefined && typeof provider.enabled !== 'boolean') defect(location, 'enabled must be boolean')
     let url
     try { url = new URL(provider.baseUrl) } catch { defect(location, 'absolute HTTP(S) endpoint required') }
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) defect(location, 'endpoint must not contain credentials, query or fragment')
-    if (!Object.hasOwn(protocols, provider.api) || !envKey(provider.apiKeyEnv)
+    if (provider.auth !== undefined) {
+      if (provider.auth !== 'chatgpt' || Object.hasOwn(provider, 'apiKeyEnv') || id !== 'openai'
+        || provider.api !== 'openai-responses' || provider.baseUrl !== 'https://api.openai.com/v1'
+        || Object.values(provider.native ?? {}).some(value => value !== 'openai')) defect(location, 'ChatGPT requires the public OpenAI Responses identity without API-key fallback')
+    } else if (!Object.hasOwn(protocols, provider.api) || !envKey(provider.apiKeyEnv)
       || reservedEnvironment.has(provider.apiKeyEnv.toUpperCase()) || /^(NODE_|LD_|DYLD_|PSHERMES_)/i.test(provider.apiKeyEnv)) defect(location, 'supported api and apiKeyEnv reference required')
     if (provider.native !== undefined) {
       shape(provider.native, harnesses, `${location}.native`)
       for (const value of Object.values(provider.native)) if (!safeKey(value) || !/^[a-z0-9][a-z0-9_-]*$/.test(value)) defect(location, 'native provider IDs must be lowercase names')
     }
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) defect(location, 'provider IDs must be lowercase names')
-    if (provider.enabled !== false && (typeof secrets[provider.apiKeyEnv] !== 'string' || !secrets[provider.apiKeyEnv].trim())) defect(`${location}.apiKeyEnv`, 'missing or empty required credential in adjacent .env')
+    if (provider.enabled !== false && provider.auth !== 'chatgpt' && (typeof secrets[provider.apiKeyEnv] !== 'string' || !secrets[provider.apiKeyEnv].trim())) defect(`${location}.apiKeyEnv`, 'missing or empty required credential in adjacent .env')
     providers.set(id, provider)
   })
   const entries = Object.fromEntries(harnesses.map(harness => [harness, []]))

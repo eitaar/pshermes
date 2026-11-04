@@ -206,7 +206,7 @@ An authorized edit of provider credentials in pshermes' canonical adjacent `.env
 
 ### Routine Managed OAuth Renewal
 
-Replacement of an expiring access token under the same pshermes-managed OAuth authorization, without replacing the authorized account or the session's native owner. It is distinct from an explicit login/account replacement, logout, or ordinary provider API-key rotation. The current owner-selected slice checks centrally at native session start/resume and immediately before each user input in the pshermes Adapters, not before every internal model request. Native consumers receive access auth only; pshermes alone refreshes. Renewal failure blocks the pending dispatch without replay. Expiry during an already-admitted native tool loop is outside this slice's uninterrupted-renewal guarantee; Hermes source modifications are not adopted.
+Replacement of an expiring access token under the same pshermes-managed OAuth authorization, without replacing the authorized account or the session's native owner. It is distinct from explicit login/account replacement, logout, or ordinary provider API-key rotation. The approved current integration requires central checks at session/input admission and before each native model request, including tool-loop continuation. Native consumers receive access auth only; pshermes alone refreshes. Renewal failure blocks pending dispatch without replay or billing fallback. This supersedes the earlier input-boundary-only experimental slice; request-time product integration is not established by that slice's tests. Native-source modifications remain excluded.
 
 ### Pending Credential Rotation
 

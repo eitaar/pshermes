@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
 
-function host({ saved = true, info = {} } = {}) {
+function host({ saved = true, info = {}, authentication } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
@@ -13,6 +13,7 @@ function host({ saved = true, info = {} } = {}) {
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
   }, { sessionId: 'view' }, {
+    authentication,
     startBackend: async () => ({ port: 1, stop() {} }),
     connectGateway: async () => ({
       get closed() { return closed }, close() { closed = true },
@@ -31,6 +32,16 @@ function host({ saved = true, info = {} } = {}) {
     disconnect: () => { closed = true },
   }
 }
+
+test('Hermes refuses central authentication before native start or input mutation', async () => {
+  for (const saved of [false, true]) {
+    const h = host({ saved, authentication: { preflight: async () => { throw new Error('auth/login-required') } } })
+    try {
+      await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] }), /auth\/login-required/)
+      assert.deepEqual(h.requests, [])
+    } finally { h.runtime.dispose() }
+  }
+})
 
 test('settings lazily resume an existing identity without sending, and return only allowlisted fields', async () => {
   const h = host({ info: { model: 'native-model', provider: 'provider', yolo: false, approval_mode: 'manual',

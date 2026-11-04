@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { startPi } from './pi-rpc.js'
+import { openNativeAuthentication } from './native-auth.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
@@ -61,6 +62,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
+  const centralAuthentication = config.pi?.centralAuthentication === true
+    || (config.pi?.centralAuthenticationProvider === 'openai' && route()?.provider === 'openai')
+  const admit = async signal => {
+    if (!centralAuthentication) return
+    const authority = await openNativeAuthentication(config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR)
+    await authority.preflight({ signal })
+  }
   const history = async savedFingerprint => {
     let entries = await client.request('get_entries')
     if (!Array.isArray(entries?.entries) || !('leafId' in entries)) throw new Error('Incomplete Pi history')
@@ -90,6 +98,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
+      await admit()
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
         if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
@@ -97,7 +106,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         await mappings.put(id, saved)
       }
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
-        modelRoute: route(), ...config.pi,
+        modelRoute: route(), ...config.pi, centralAuthentication,
         onUI: request => {
           if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
             let text
@@ -232,6 +241,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async submit(request) {
+      if (request.signal?.aborted) return
       if (running || disposed) throw new Error('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
       const text = request.content.map(part => part.text).join('')
@@ -276,6 +286,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       try {
         await start()
         if (disposed || request.signal?.aborted || stopRequested) return
+        await admit(request.signal)
         state = await client.request('get_state')
         verifyState(state)
         if (await history() !== mappings.get(id).fingerprint) { recoveryRequired = true; throw new Error('Pi history changed; no prompt sent') }

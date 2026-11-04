@@ -20,20 +20,77 @@ codex_auth = import_module('hermes_cli.auth_codex')
 records = []
 native_requests = []
 native_refresh_calls = 0
-access = 'fixture-siwc-access-only'
+central = globals().get('central', False)
+access = 'fixture-access' if central else 'fixture-siwc-access-only'
 target = 'https://api.openai.com/v1'
 use_adapter = globals().get('use_adapter', False)
 run_loop = globals().get('run_loop', False)
 outcome = globals().get('outcome', 'completed')
 tool_calls = 0
+product = globals().get('product', False)
+leases = {'begun': 0, 'finished': 0, 'uncertain': 0}
 provider = 'pshermes-siwc-fixture' if use_adapter else 'openai'
+profile = None
+module = None
 if use_adapter:
     plugin = fixture.root / 'plugins' / 'model-providers' / provider
     plugin.mkdir(parents=True)
     (plugin / 'plugin.yaml').write_text('name: pshermes-siwc-fixture\nkind: model-provider\nversion: 0.0.0\n')
-    (plugin / '__init__.py').write_text(Path(__file__).with_name('siwc-hermes-provider.py').read_text())
+    source = Path(__file__).parent.parent / 'src' / 'hermes-siwc-provider.py' if product else Path(__file__).with_name('siwc-hermes-provider.py')
+    (plugin / '__init__.py').write_text(source.read_text())
     profile = import_module('providers').get_provider_profile(provider)
+    if product:
+        profile = import_module('providers').get_provider_profile('custom:openai')
+        provider = 'custom:openai'
+        module = sys.modules[type(profile).__module__]
+        class Lease:
+            access_token = access
+            def __init__(self):
+                leases['begun'] += 1
+            def finish(self):
+                leases['finished'] += 1
+            def uncertain(self):
+                leases['uncertain'] += 1
+        if not central:
+            patch.object(module, 'open_lease', Lease).start()
     assert profile is not None, 'native provider discovery must load the fixture extension'
+
+
+if globals().get('boundary'):
+    assert profile is not None and module is not None
+    results = []
+    def rejected_http(_transport, request):
+        records.append({'url': str(request.url)})
+        return httpx.Response(401, request=request, json={'error': {'message': access}})
+    valid = {'model': 'gpt-6.1-sol', 'input': [{'role': 'user', 'content': 'offline'}], 'stream': True, 'store': False}
+    bad = [{field: True} for field in ('background', 'conversation', 'max_tool_calls', 'metadata',
+           'moderation', 'multi_agent', 'prompt', 'safety_identifier', 'top_logprobs', 'top_p', 'truncation', 'user')]
+    bad += [{'extra_body': {field: value}} for field, value in [('store', True), ('stream', False), ('metadata', {})]]
+    with patch.object(httpx.HTTPTransport, 'handle_request', rejected_http):
+        for changes in bad:
+            client = profile.create_client(base_url=module.SENTINEL)
+            before = (len(records), leases['begun'])
+            refused = False
+            try:
+                client.responses.create(**{**valid, **changes})
+            except Exception:
+                refused = True
+            results.append(refused and before == (len(records), leases['begun']))
+            client.close()
+        before = dict(leases)
+        count = len(records)
+        client = profile.create_client(base_url=module.SENTINEL)
+        error = ''
+        try:
+            client.responses.create(**valid)
+        except Exception as exception:
+            error = str(exception)
+        client.close()
+    print(json.dumps({'invalidRefusedBeforeLeaseAndHttp': results, 'http401Requests': len(records) - count,
+                      'http401Finished': leases['finished'] - before['finished'],
+                      'http401Uncertain': leases['uncertain'] - before['uncertain'],
+                      'redacted': access not in error, 'forbidden': fixture.forbidden()}))
+    sys.exit(0)
 
 
 def native_refresh(*_args, **_kwargs):
@@ -77,7 +134,7 @@ def capture(request):
         body = json.loads(request.content)
     except ValueError as error:
         raise RuntimeError('native synthetic request is not valid JSON') from error
-    records.append({'url': str(request.url), 'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + access,
+    records.append({'url': str(request.url), 'bearerMatches': request.headers.get('Authorization') == 'Bearer ' + ('fixture-access-renewed' if central and (fixture.root / 'clock-step').exists() else access),
                     'body': body})
     if not run_loop:
         return httpx.Response(400, json={'error': {'message': 'offline request construction capture'}})
@@ -117,6 +174,8 @@ def native_loop():
     def fixture_tick(_args, **_kwargs):
         global tool_calls
         tool_calls += 1
+        if central:
+            (fixture.root / 'clock-step').write_text('fixture tool ran')
         return json.dumps({'result': 'fixture tool ran'})
 
     registry.register(name='fixture_tick', toolset='siwc-fixture',
@@ -135,14 +194,14 @@ def native_loop():
             patch.object(codex_auth, 'refresh_codex_oauth_pure', native_refresh):
         run_agent = import_module('run_agent')
         agent = run_agent.AIAgent(provider=provider, model='gpt-6.1-sol', api_mode='codex_responses',
-            api_key=access, base_url=target, max_iterations=3, enabled_toolsets=['siwc-fixture'],
+            api_key=access, base_url='pshermes-siwc://openai:managed' if product else target, max_iterations=3, enabled_toolsets=['siwc-fixture'],
             quiet_mode=True, skip_context_files=True, skip_memory=True, skip_background_review=True,
             reasoning_config={'enabled': True, 'effort': 'high'}, session_id='fixture-siwc-session', cwd=str(fixture.root))
         try:
             first = agent.run_conversation('first synthetic input', system_message='Offline SIWC contract.')
             result = agent.run_conversation('second synthetic input', system_message='Offline SIWC contract.',
                                             conversation_history=first['messages'])
-            return {'requests': records, 'nativeRequests': native_requests,
+            return {'requests': records, 'nativeRequests': native_requests, **({'leases': leases} if product else {}),
                     'nativeRefreshCalls': native_refresh_calls, 'toolCalls': tool_calls,
                     'completed': result.get('completed', False), 'finalResponse': result.get('final_response')}
         finally:

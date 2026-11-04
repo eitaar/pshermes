@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
-import { openAuthStore, authError } from './central-auth-store.js'
+import { openAuthStore, readAuthSnapshot, authError } from './central-auth-store.js'
 
 const directScope = 'chatgpt.tokens.use.direct'
 const string = value => typeof value === 'string' && value.length > 0 && value.length < 65536
@@ -38,21 +38,32 @@ function validate(state) {
 }
 const checkGeneration = (state, generation) => { if (generation !== state.generation) throw authError('adoption-required') }
 
+function statusOf(state, boot) {
+  validate(state)
+  const active = state.active && state.registrations[state.active]
+  return { generation: state.generation, active: state.active,
+    state: !active?.tokens ? 'signed-out' : active.attempt || active.bootId !== boot ? 'reauth-required'
+      : !active.tokens.scopes.includes(directScope) ? 'plan-disabled' : 'stored',
+    registrations: Object.values(state.registrations).map(record => ({ id: record.id, label: record.label, email: record.email, pending: record.pending === true,
+      connected: record.tokens !== null, expiresAt: record.tokens?.expiresAt ?? null, remoteRevocation: record.remoteRevocation ?? null })) }
+}
+
+export async function inspectCentralAuthentication(directory) {
+  const boot = await systemBootId()
+  const state = await readAuthSnapshot(directory)
+  const status = statusOf(state, boot)
+  if (status.state !== 'stored') throw authError(status.state === 'signed-out' ? 'login-required' : status.state)
+  if (Date.now() < state.registrations[state.active].savedAt) throw authError('clock-invalid')
+  return status
+}
+
 /** Central-only Module. Callers must establish Host admission/exclusion before wiring it into a live application. */
 export async function createCentralAuth({ directory, provider, now = Date.now, bootId = systemBootId }) {
   const store = await openAuthStore(directory)
   const boot = await bootId().catch(() => { throw authError('boot-unavailable') })
   if (!string(boot)) throw authError('boot-unavailable')
   provider ??= (await import('./siwc-auth-provider.js')).createSiwcProvider()
-  function publicStatus(state) {
-    validate(state)
-    const active = state.active && state.registrations[state.active]
-    return { generation: state.generation, active: state.active,
-      state: !active?.tokens ? 'signed-out' : active.attempt || active.bootId !== boot ? 'reauth-required'
-        : !active.tokens.scopes.includes(directScope) ? 'plan-disabled' : 'stored',
-      registrations: Object.values(state.registrations).map(record => ({ id: record.id, label: record.label, email: record.email, pending: record.pending === true,
-        connected: record.tokens !== null, expiresAt: record.tokens?.expiresAt ?? null, remoteRevocation: record.remoteRevocation ?? null })) }
-  }
+  const publicStatus = state => statusOf(state, boot)
   async function safe(fn) {
     try { return await fn() } catch (error) { throw error?.code?.startsWith('auth/') ? error : authError('operation-failed') }
   }
