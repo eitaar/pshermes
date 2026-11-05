@@ -68,10 +68,16 @@ export function guardDshAdmission(ctx, authority) {
 }
 
 // Observe terminal SSE without replacing dsh's native conversion, replay state or agent loop.
-function observeResponse(response, request) {
+async function observeResponse(response, request) {
   if (response.status >= 400 && response.status < 500) request.terminal = true
-  if (!response.ok) return new Response('Managed ChatGPT request failed', { status: response.status })
-  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw authError('response-invalid')
+  if (!response.ok) {
+    await response.body?.cancel()
+    return new Response('Managed ChatGPT request failed', { status: response.status })
+  }
+  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    await response.body?.cancel()
+    throw authError('response-invalid')
+  }
   const decoder = new TextDecoder()
   let buffered = ''
   const consume = text => {

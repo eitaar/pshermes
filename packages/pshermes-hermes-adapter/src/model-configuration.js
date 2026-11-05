@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
 import { dshAccessReference } from './dsh-auth.js'
-import { hermesAuthSentinel, prepareHermesAuthentication } from './hermes-auth-configuration.js'
+import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
@@ -188,7 +188,7 @@ function assignments(entries, harness) {
   for (const entry of entries) {
     const { provider, model, definition, capabilities, reasoning } = entry
     const prefix = ['providers', harness === 'hermes' ? provider.slice('custom:'.length) : provider]
-    const hermesUrl = definition.auth === 'chatgpt' ? hermesAuthSentinel : definition.baseUrl
+    const hermesUrl = definition.baseUrl
     if (harness === 'pi') {
       for (const [key, value] of Object.entries({ baseUrl: definition.baseUrl, api: definition.api, apiKey: definition.auth === 'chatgpt' ? undefined : '$' + definition.apiKeyEnv })) add([...prefix, key], value)
     } else if (harness === 'hermes') {
@@ -289,12 +289,14 @@ export async function prepareModelConfiguration(directory) {
   normalizeProviders(dsh, 'native.dsh')
   if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
   // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
-  const managedHermesProviders = new Set(entries.hermes.map(entry => entry.provider.slice('custom:'.length)))
+  const nativeHermesEntries = entries.hermes.filter(entry => entry.definition.auth !== 'chatgpt')
+  const managedHermesProviders = new Set(nativeHermesEntries.map(entry => entry.provider.slice('custom:'.length)))
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
   for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {
-    const generated = assignments(entries[harness], harness)
-    for (const entry of entries[harness]) {
+    const nativeEntries = harness === 'hermes' ? nativeHermesEntries : entries[harness]
+    const generated = assignments(nativeEntries, harness)
+    for (const entry of nativeEntries) {
       const provider = tree.providers?.[harness === 'hermes' ? entry.provider.slice('custom:'.length) : entry.provider]
       const model = provider?.models?.[entry.model]
       for (const source of [provider, model, provider?.modelOverrides?.[entry.model]]) {
@@ -313,8 +315,10 @@ export async function prepareModelConfiguration(directory) {
   const defaults = Object.fromEntries(harnesses.map(harness => [harness, entries[harness].find(entry => entry.id === registry.defaults[harness])]))
   paths.piSettings = projection(piSettings, [[['defaultProvider'], defaults.pi.provider], [['defaultModel'], defaults.pi.model],
     [['defaultThinkingLevel'], Object.keys(defaults.pi.reasoning).find(level => defaults.pi.reasoning[level] !== null) ?? 'off']], ownedPaths(previous.paths.piSettings ?? []), 'native.piSettings', conflicts)
-  paths.hermesDefault = projection(hermes, [[['model', 'provider'], defaults.hermes.provider], [['model', 'default'], defaults.hermes.model],
-    [['model', 'base_url'], defaults.hermes.definition.auth === 'chatgpt' ? hermesAuthSentinel : defaults.hermes.definition.baseUrl], [['model', 'api_mode'], protocols[defaults.hermes.definition.api]],
+  // ChatGPT defaults belong only to the dedicated home; retain the API-key home's owned default.
+  paths.hermesDefault = defaults.hermes.definition.auth === 'chatgpt' ? ownedPaths(previous.paths.hermesDefault ?? [])
+    : projection(hermes, [[['model', 'provider'], defaults.hermes.provider], [['model', 'default'], defaults.hermes.model],
+    [['model', 'base_url'], defaults.hermes.definition.baseUrl], [['model', 'api_mode'], protocols[defaults.hermes.definition.api]],
     [['model', 'context_length'], defaults.hermes.capabilities.contextWindow], [['model', 'api_key'], ''], [['model', 'key_env'], defaults.hermes.definition.apiKeyEnv ?? '']],
   ownedPaths(previous.paths.hermesDefault ?? []), 'native.hermes.default', conflicts)
   const defaultRow = row(dshDocument, 'agent-default-model')

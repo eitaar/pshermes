@@ -49,9 +49,16 @@ export async function terminateSystemProcessTree(identity) {
 
 /** One fresh OS snapshot for a lifecycle transaction; never reused across transactions. */
 export async function inspectSystemProcesses(pids) {
-  if (process.platform !== 'win32' || !Array.isArray(pids) || !pids.length || pids.length > 1024
+  if (process.platform !== 'win32' || !Array.isArray(pids) || !pids.length
     || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) throw authError('owner-unknown')
   pids = [...new Set(pids)]
+  if (pids.length > 1024) {
+    const snapshot = new Map()
+    for (let offset = 0; offset < pids.length; offset += 1024) {
+      for (const [pid, value] of await inspectSystemProcesses(pids.slice(offset, offset + 1024))) snapshot.set(pid, value)
+    }
+    return snapshot
+  }
   const script = `$ErrorActionPreference='Stop'; $result=@{}; `
     + `$boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString(); `
     + `foreach($id in @(${pids.join(',')})){$p=$null; try {`

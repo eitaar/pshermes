@@ -4,6 +4,14 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import * as processIdentity from '../src/process-identity.js'
 
+test('Windows process inspection supports histories exceeding one batch', { skip: process.platform !== 'win32' }, async () => {
+  const absent = Array.from({ length: 1025 }, (_, i) => 100000000 + i)
+  const snapshot = await processIdentity.inspectSystemProcesses([...absent, process.pid])
+  assert.equal(snapshot.size, absent.length + 1)
+  for (const pid of absent) assert.equal(snapshot.get(pid), null)
+  assert.deepEqual(snapshot.get(process.pid), await processIdentity.inspectSystemProcess(process.pid))
+})
+
 test('Windows tree termination holds the exact process identity and refuses a reused PID', { skip: process.platform !== 'win32' }, async t => {
   const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' })
   const exited = once(child, 'exit')

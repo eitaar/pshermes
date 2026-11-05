@@ -41,6 +41,58 @@ async function actor(t, directory) {
   } }
 }
 
+test('new consumers retire confirmed exits but retain pending, live and request-owning consumers', async t => {
+  const f = await fixture(t)
+  await f.guard.commission(async () => true)
+  const nonce = await f.guard.reserve('startup')
+  const hostIdentity = { pid: 100000101, started: 'host', bootId: 'boot-1' }
+  f.identities.set(hostIdentity.pid, hostIdentity)
+  const host = await f.open(hostIdentity.pid)
+  await host.claimHost(nonce)
+  const file = join(f.directory, '.pshermes-ownership', 'state.json')
+  const state = JSON.parse(await fs.readFile(file, 'utf8'))
+  const dead = Array.from({ length: 1025 }, (_, i) => ({ ticket: `retired-${i}`,
+    process: { pid: 100001000 + i, started: 'old', bootId: 'boot-1' } }))
+  const live = { ticket: 'live', process: { pid: 100000102, started: 'live', bootId: 'boot-1' } }
+  const pending = { ticket: 'pending', process: null }
+  const unsettled = { ticket: 'unsettled', process: { pid: 100000103, started: 'exited', bootId: 'boot-1' } }
+  f.identities.set(live.process.pid, live.process)
+  f.identities.set(dead[0].process.pid, { ...dead[0].process, started: 'reused' })
+  state.owner.authentication = { generation: 'generation', registrationId: 'registration' }
+  state.owner.consumers = [...dead, live, pending, unsettled]
+  state.owner.requests = [{ id: 'request', ticket: unsettled.ticket, process: unsettled.process, phase: 'dispatched' }]
+  await fs.writeFile(file, JSON.stringify(state))
+  const ticket = await host.reserveConsumer(nonce)
+  const after = JSON.parse(await fs.readFile(file, 'utf8'))
+  assert.deepEqual(after.owner.consumers, [live, pending, unsettled, { ticket, process: null }])
+  assert.deepEqual(after.owner.requests, state.owner.requests)
+  await assert.rejects(host.beginRequest(nonce, null, state.owner.authentication), { code: 'auth/request-uncertain' })
+  await host.sealHost(nonce)
+  await assert.rejects(host.confirmShutdown(nonce), { code: 'auth/owner-busy' })
+})
+
+test('consumer retirement refuses uncertain OS inspection without changing ownership', async t => {
+  const f = await fixture(t)
+  await f.guard.commission(async () => true)
+  const nonce = await f.guard.reserve('startup')
+  f.identities.set(100000101, { pid: 100000101, started: 'host', bootId: 'boot-1' })
+  f.identities.set(100000102, { pid: 100000102, started: 'consumer', bootId: 'boot-1' })
+  let uncertain = false
+  const host = await openHostOwnership({ directory: f.directory }, { processId: 100000101,
+    inspectProcess: pid => {
+      if (uncertain && pid === 100000102) throw new Error('OS inspection unavailable')
+      return f.inspectProcess(pid)
+    } })
+  await host.claimHost(nonce)
+  const ticket = await host.reserveConsumer(nonce)
+  await host.adoptConsumer(nonce, ticket, 100000102)
+  const file = join(f.directory, '.pshermes-ownership', 'state.json')
+  const before = await fs.readFile(file, 'utf8')
+  uncertain = true
+  await assert.rejects(host.reserveConsumer(nonce), { code: 'auth/owner-unknown' })
+  assert.equal(await fs.readFile(file, 'utf8'), before)
+})
+
 test('request helpers retain their own liveness without acquiring another helper reservation', async t => {
   const f = await fixture(t)
   await f.guard.commission(async () => true)

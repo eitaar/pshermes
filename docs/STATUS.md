@@ -4,7 +4,16 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
-## Central authentication integration: local verification (2026-11-04)
+## PR #22 review corrections (2026-11-05)
+
+The fresh independent review identified an original-Hermes-home default overwrite,
+append-only consumer inspection exhaustion and unconsumed dsh error-response bodies.
+All three have regression-first corrections and independent source-review clearance.
+The complete pinned offline suite passes **504 tests, zero failures, ten browser
+skips (514 total, exit 0)**. [Correction evidence and interrupted-run limits](verification/2026-11-05-pr22-review-corrections.md).
+This supersedes the test counts below, not their native-version or rollout limits.
+
+## Central authentication integration: earlier local verification (2026-11-04)
 
 Central `auth: chatgpt` now connects the real adapter to Pi, dsh and a dedicated
 Hermes home. Generated-configuration composition passed with native Hermes serve,

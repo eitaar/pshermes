@@ -142,8 +142,14 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
     reserveConsumer: nonce => transaction(async tx => {
       const owner = await hostOwner(tx.state, nonce)
       if (!same(owner.host, self)) throw authError('owner-lost')
+      const consumers = []
+      for (const consumer of owner.consumers) {
+        // Pending launches and unsettled requests cannot be retired, even after process exit.
+        if (consumer.process === null || owner.requests.some(request => request.ticket === consumer.ticket)
+          || await alive(consumer.process)) consumers.push(consumer)
+      }
       const ticket = randomUUID()
-      await tx.commit({ ...tx.state, owner: { ...owner, consumers: [...owner.consumers, { ticket, process: null }] } })
+      await tx.commit({ ...tx.state, owner: { ...owner, consumers: [...consumers, { ticket, process: null }] } })
       return ticket
     }),
     adoptConsumer: (nonce, ticket, pid, expected) => transaction(async tx => {

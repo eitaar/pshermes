@@ -159,6 +159,8 @@ test('ChatGPT preflight reads existing grants without initialization, refresh or
 
 test('ChatGPT Hermes uses a private credential-free home without changing API-key projections', async t => {
   const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const originalHome = await readFile(join(f.hermes, 'config.yaml'), 'utf8')
   f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
   f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol', exclude: ['pi', 'dsh'],
     capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
@@ -181,7 +183,9 @@ test('ChatGPT Hermes uses a private credential-free home without changing API-ke
   assert.equal(config.auxiliary?.background_review.enabled, false)
   assert.equal(config.auxiliary?.title_generation.enabled, false)
   assert.equal(config.dashboard?.turn_isolation, false)
-  assert.equal(parse(output(plan, 'config.yaml')).providers.river.base_url, f.registry.providers.river.baseUrl)
+  assert.equal(output(plan, 'config.yaml'), originalHome)
+  assert.equal(parse(originalHome).model.provider, 'custom:river')
+  assert.equal(parse(originalHome).model.default, 'basic')
   assert(!privateConfig.content.includes('canonical-test-secret'))
   await publishModelConfiguration(plan)
   const changed = (await prepareModelConfiguration(f.directory)).writes.filter(write => write.before !== write.content)

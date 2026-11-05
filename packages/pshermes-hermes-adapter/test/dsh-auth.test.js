@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { probeCodexContract } from '../fixtures/codex-native-contract.mjs'
-import { guardDshAdmission } from '../src/dsh-auth.js'
+import { guardDshAdmission, installDshAuthentication } from '../src/dsh-auth.js'
 
 test('dsh API-key selections keep native busy behavior without resolving ChatGPT credentials', async () => {
   let calls = 0
@@ -12,6 +12,35 @@ test('dsh API-key selections keep native busy behavior without resolving ChatGPT
   try { assert.equal(await services.sessionController.selectModel({ sessionId: 'busy-river', provider: 'river', model: 'deepseek' }), 'native') }
   finally { dispose() }
   assert.equal(calls, 1)
+})
+
+for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded HTTP ${status} bodies`, async t => {
+  let cancelled = false
+  const body = new ReadableStream({ cancel() { cancelled = true } })
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, { status, headers: { 'content-type': 'text/plain' } }))
+  let stream, dispose
+  const settled = []
+  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) } }
+  installDshAuthentication({ get: key => services[key],
+    on: (event, callback) => { assert.equal(event, 'llm/stream'); stream = callback; return () => {} },
+    effect: setup => { dispose = setup() },
+  }, { models: ['fixture-model'], authority: {
+    begin: async () => ({ requestId: 'request', accessToken: 'fixture-access' }),
+    finish: async id => settled.push(['finish', id]), uncertain: async id => settled.push(['uncertain', id]),
+  } })
+  try {
+    const run = async () => {
+      for await (const _ of stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session' }, async function* () {
+        const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
+        assert.equal(await response.text(), 'Managed ChatGPT request failed')
+        yield { type: 'finish', reason: { kind: 'error' } }
+      })) { /* Drain the native stream boundary. */ }
+    }
+    if (status >= 400 && status < 500) await run()
+    else await assert.rejects(run(), { code: 'auth/request-failed' })
+    assert.equal(cancelled, true)
+    assert.deepEqual(settled, [[status >= 400 && status < 500 ? 'finish' : 'uncertain', 'request']])
+  } finally { dispose() }
 })
 
 for (const outcome of ['completed', 'truncated', 'failed']) test(`managed dsh ${outcome} uses request-scoped access through the native tool loop`, {
