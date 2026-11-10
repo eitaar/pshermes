@@ -42,7 +42,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   // A Pi child that dies before the handshake keeps its only explanation on stderr,
   // which used to be discarded. Keep a bounded, redacted tail for the refusal.
   let stderrTail = ''
-  child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-600) })
+  child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000) })
   const client = connectPi(child, { onUI, onExit })
   try {
     const ready = centralAuthentication ? waitForAuthentication(child, modelRoute, () => stderrTail) : Promise.resolve()
