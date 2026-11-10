@@ -60,6 +60,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let onOutput
   let recoveryRequired = false
   let authenticationError
+  let startFailure
+  const replyable = error => String(error?.code ?? error?.message ?? error)
+    .slice(0, 120).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
@@ -160,6 +163,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       return client
     })().catch(error => {
       status = 'unavailable'
+      startFailure = replyable(error)
       client?.close()
       throw error
     })
@@ -203,7 +207,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!opening && !disposed) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure ? { startFailure } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
