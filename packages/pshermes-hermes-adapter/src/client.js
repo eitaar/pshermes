@@ -259,10 +259,11 @@ window.__ModuleLoader__.load({
           store: { getSnapshot: () => {
             const state = nativeCatalog.store.getSnapshot()
             if (!state.value) return state
-            const groups = (manualPi ? [] : state.value.groups).map(group => ({ ...group, models: group.models.map(model => {
-              const route = routes.find(route => route.harness !== 'dsh' && route.provider === group.id && route.model === model.id)
-              return route ? { ...model, reasoning: route.reasoning } : model
-            }) }))
+            // A routed model belongs to its Harness provider: keep the native entry out of
+            // its dsh group so one model is offered once, under the route that serves it.
+            const groups = (manualPi ? [] : state.value.groups).map(group => ({ ...group,
+              models: group.models.filter(model => !routes.some(route => route.harness !== 'dsh' && route.model === model.id)),
+            })).filter(group => group.models.length > 0)
             for (const route of routes) {
               let group = groups.find(group => group.id === route.provider)
               if (!group) { group = { id: route.provider, name: route.provider, models: [] }; groups.push(group) }

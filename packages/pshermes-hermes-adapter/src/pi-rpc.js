@@ -16,7 +16,12 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   if (centralAuthentication && (!agentDir || modelRoute.provider !== 'openai')) throw new Error('Managed ChatGPT requires its dedicated Pi configuration and OpenAI route')
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
   const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
-  if (version !== '1.4.0') throw new Error('Pi adapter requires the verified Pi 1.4.0 RPC protocol')
+  // Pi prunes superseded releases, so an exact version cannot be a contract. The RPC
+  // handshake below (start, get_state, verifyState) is the real protocol check and
+  // fails loudly on an incompatible release.
+  if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) {
+    throw new Error('Pi adapter requires a Pi RPC installation of 1.4.0 or newer')
+  }
   const cli = cliPath ?? join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
   const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     '--extension', CHANGE_EXTENSION,
