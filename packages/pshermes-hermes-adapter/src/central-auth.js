@@ -48,13 +48,39 @@ function statusOf(state, boot) {
       connected: record.tokens !== null, expiresAt: record.tokens?.expiresAt ?? null, remoteRevocation: record.remoteRevocation ?? null })) }
 }
 
-export async function inspectCentralAuthentication(directory) {
+export async function inspectAbandonmentAuthentication(directory) {
   const boot = await systemBootId()
   const state = await readAuthSnapshot(directory)
   const status = statusOf(state, boot)
+  const active = state.registrations[state.active]
+  if (active?.attempt) throw authError('reauth-required')
+  if (active && Date.now() < active.savedAt) throw authError('clock-invalid')
+  return { ...status, bootId: active?.bootId }
+}
+
+export async function inspectCentralAuthentication(directory) {
+  const { bootId: _boot, ...status } = await inspectAbandonmentAuthentication(directory)
   if (status.state !== 'stored') throw authError(status.state === 'signed-out' ? 'login-required' : status.state)
-  if (Date.now() < state.registrations[state.active].savedAt) throw authError('clock-invalid')
   return status
+}
+
+/** Only verified login advances a saved registration's boot; refresh and logout preserve it. */
+export async function hasReturningAuthentication(directory, registrationId, minimumBootId) {
+  const state = validate(await readAuthSnapshot(directory))
+  const record = state.registrations[registrationId]
+  return !!record && record.pending !== true && /^\d+$/.test(record.bootId)
+    && BigInt(record.bootId) >= BigInt(minimumBootId)
+}
+
+/** Recovery admission only; the caller must hold ownership exclusion through reservation. */
+export async function assertPendingReturningAuthentication(directory, binding, retirementBootId) {
+  const state = validate(await readAuthSnapshot(directory))
+  if (state.generation !== binding.generation || state.active !== binding.registrationId) throw authError('adoption-required')
+  const record = state.registrations[binding.registrationId]
+  if (Object.values(state.registrations).some(value => value.pending === true || value.attempt)
+    || !record?.tokens || !string(record.subject) || !/^\d+$/.test(record.bootId)
+    || BigInt(record.bootId) >= BigInt(retirementBootId)) throw authError('reauth-required')
+  if (Date.now() < record.savedAt) throw authError('clock-invalid')
 }
 
 /** Central-only Module. Callers must establish Host admission/exclusion before wiring it into a live application. */

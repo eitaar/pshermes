@@ -1,4 +1,5 @@
 import { authError } from './central-auth-store.js'
+import { observeSiwcQuotaErrors, siwcQuotaCode, siwcTransportCode } from './siwc-response-observer.js'
 
 /** Delegate conversion/streaming to the installed provider; own only admission and credentials. */
 export function createManagedSiwcProvider({ base, lazyStream, authority, authorize, fetch: transport = globalThis.fetch }) {
@@ -13,6 +14,14 @@ export function createManagedSiwcProvider({ base, lazyStream, authority, authori
     let dispatched = false
     let terminal = false
     let settled = false
+    let phase = 'setup'
+    let httpStatus
+    let transportCode
+    let providerCode
+    // Never retain raw exceptions, headers, URLs or provider messages in diagnostic metadata.
+    const failureDetails = () => ({ phase, terminalSeen: terminal,
+      ...(httpStatus === undefined ? {} : { httpStatus }), ...(transportCode ? { transportCode } : {}),
+      ...(providerCode ? { providerCode } : {}) })
     const settle = async () => {
       if (settled) return
       settled = true
@@ -28,12 +37,23 @@ export function createManagedSiwcProvider({ base, lazyStream, authority, authori
             for (const key of ['x-api-key', 'api-key', 'chatgpt-account-id', 'openai-organization', 'openai-project']) headers.delete(key)
             headers.set('authorization', `Bearer ${receipt.accessToken}`)
             dispatched = true
-            const response = await transport(url, { ...init, headers, redirect: 'error' })
+            phase = 'transport'
+            let response
+            try { response = await transport(url, { ...init, headers, redirect: 'error' }) }
+            catch (error) {
+              const code = error?.code ?? error?.cause?.code
+              transportCode = siwcTransportCode(code)
+              throw error
+            }
+            httpStatus = response.status
+            phase = response.ok ? 'stream' : 'http'
             if (response.status >= 400 && response.status < 500) terminal = true
-            return response
+            return observeSiwcQuotaErrors(response, code => { providerCode = code })
           },
           onProviderStreamEvent: async (event, currentModel) => {
             if (['response.completed', 'response.failed', 'response.incomplete'].includes(event.type)) terminal = true
+            const code = siwcQuotaCode(event.type === 'error' ? event.code : event.response?.error?.code)
+            if (code) providerCode = code
             await options.onProviderStreamEvent?.(event, currentModel)
           },
         })
@@ -44,13 +64,15 @@ export function createManagedSiwcProvider({ base, lazyStream, authority, authori
               await settle()
               if (event.type === 'done' && !terminal) throw authError('request-uncertain')
             } catch {
-              yield { type: 'error', reason: 'error', error: { ...message, stopReason: 'error', errorMessage: 'Central request completion could not be verified' } }
+              phase = 'settlement'
+              yield { type: 'error', reason: 'error', error: { ...message, stopReason: 'error', errorMessage: 'Central request completion could not be verified',
+                pshermesRequestFailure: failureDetails() } }
               return
             }
           }
           // Provider error bodies may echo Authorization; never persist their diagnostic text.
           yield event.type === 'error'
-            ? { ...event, error: { ...event.error, errorMessage: 'Managed ChatGPT request failed' } }
+            ? { ...event, error: { ...event.error, errorMessage: 'Managed ChatGPT request failed', pshermesRequestFailure: failureDetails() } }
             : event
         }
       } finally { await settle() }

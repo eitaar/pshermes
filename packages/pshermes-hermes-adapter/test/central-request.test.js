@@ -98,7 +98,7 @@ for (const failure of ['refresh', 'replacement', 'cancelled']) test(`input admis
   if (failure === 'refresh') assert.equal((await f.auth.status()).state, 'reauth-required')
 })
 
-for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'refresh-refused', 'background', 'wrong-route']) test(`managed provider ${outcome} preserves native request boundaries and metadata does not refresh`, {
+for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'http429', 'quota-sse', 'http500', 'transport-lost', 'refresh-refused', 'background', 'wrong-route']) test(`managed provider ${outcome} preserves native request boundaries and metadata does not refresh`, {
   skip: !process.env.PSHERMES_PI_CLI, timeout: 180000,
 }, async t => {
   const { createRequestAuthority } = await import('../src/central-request.js')
@@ -132,6 +132,13 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'refresh-r
       assert.equal(body.store, false)
       for (const field of ['previous_response_id', 'max_output_tokens', 'temperature', 'metadata', 'prompt_cache_retention']) assert(!Object.hasOwn(body, field))
       requests.push(body)
+      if (requests.length === 2 && outcome === 'transport-lost') throw new Error('private transport diagnostic fixture-access-renewed')
+      if (requests.length === 2 && outcome === 'http500') return new Response('private provider diagnostic fixture-access-renewed', { status: 500 })
+      if (requests.length === 2 && outcome === 'http429') return Response.json({ error: {
+        code: 'subscription_sharing_usage_limit_exceeded', message: 'private quota diagnostic fixture-access-renewed' } }, { status: 429 })
+      if (requests.length === 2 && outcome === 'quota-sse') return new Response('event: error\ndata: ' + JSON.stringify({
+        type: 'error', code: 'subscription_sharing_usage_limit_exceeded', message: 'private quota diagnostic fixture-access-renewed', param: null, sequence_number: 0,
+      }) + '\n\n', { headers: { 'content-type': 'text/event-stream' } })
       if (requests.length === 2 && outcome === 'http401') return new Response('{"error":{"message":"fixture rejected fixture-access-renewed","type":"authentication_error"}}',
         { status: 401, headers: { 'content-type': 'application/json' } })
       const item = { type: 'message', id: 'msg_' + requests.length, role: 'assistant', status: 'completed',
@@ -163,14 +170,25 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'refresh-r
   const context = normalizeContext({ systemPrompt: 'Offline contract.', messages })
   const second = await provider.streamSimple(selected, context, options).result()
   assert.equal(second.stopReason, outcome === 'completed' ? 'stop' : 'error', second.errorMessage)
-  if (outcome === 'http401') assert.equal(JSON.stringify(second).includes('fixture-access-renewed'), false, 'provider errors must not expose the access token')
+  const uncertain = ['truncated', 'quota-sse', 'http500', 'transport-lost'].includes(outcome)
+  if (['http401', 'http429', 'quota-sse', 'http500', 'transport-lost'].includes(outcome)) {
+    assert.equal(second.errorMessage, 'Managed ChatGPT request failed')
+    assert.equal(JSON.stringify(second).includes('fixture-access-renewed'), false, 'provider errors must not expose the access token')
+    const peer = createRequestAuthority({ ...f, ticket: null })
+    if (uncertain) await assert.rejects(peer.preflight(), { code: 'auth/request-uncertain' })
+    else await peer.preflight()
+    if (outcome === 'http429') assert.deepEqual(second.pshermesRequestFailure, { phase: 'http', httpStatus: 429, terminalSeen: true })
+    // The raw observer sees this code before the pinned SDK swallows the named SSE error; it does not infer settlement.
+    if (outcome === 'quota-sse') assert.deepEqual(second.pshermesRequestFailure, { phase: 'stream', httpStatus: 200,
+      terminalSeen: false, providerCode: 'subscription_sharing_usage_limit_exceeded' })
+  }
   const refusedBeforeDispatch = ['refresh-refused', 'background', 'wrong-route'].includes(outcome)
   assert.equal(f.refreshes(), refusedBeforeDispatch ? 0 : 1)
   assert.equal(requests.length, refusedBeforeDispatch ? 1 : 2)
   if (!refusedBeforeDispatch) assert.deepEqual(requests[1].input.filter(item => ['user', 'assistant'].includes(item.role)).map(item =>
     [item.role, typeof item.content === 'string' ? item.content : item.content.map(part => part.text).join('')]),
   [['user', 'first input'], ['assistant', 'fixture reply 1'], ['user', 'second input']])
-  if (outcome === 'truncated' || refusedBeforeDispatch) {
+  if (uncertain || refusedBeforeDispatch) {
     const count = requests.length
     const retry = await provider.streamSimple(selected, context, options).result()
     assert.equal(retry.stopReason, 'error')
@@ -178,7 +196,7 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'refresh-r
     if (outcome === 'refresh-refused') assert.equal(failedRefreshes, 1)
   }
   await f.guard.sealHost(f.nonce)
-  if (outcome === 'truncated') await assert.rejects(f.guard.confirmShutdown(f.nonce), { code: 'auth/owner-busy' })
+  if (uncertain) await assert.rejects(f.guard.confirmShutdown(f.nonce), { code: 'auth/owner-busy' })
   else await f.guard.confirmShutdown(f.nonce)
 })
 

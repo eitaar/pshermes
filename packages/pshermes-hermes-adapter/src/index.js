@@ -16,6 +16,7 @@ import { assertManagedHost, hasHostOwnership, installManagedHostLifetime } from 
 import { initializeHostAuthentication } from './native-auth.js'
 import { hermesAuthenticationEnvironment } from './hermes-auth-configuration.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
+import { hostModule } from './host-modules.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -39,7 +40,8 @@ export async function apply(ctx, config = {}) {
       authority = await initializeHostAuthentication(registryDirectory)
       const models = central.entries.dsh.filter(entry => entry.definition.auth === 'chatgpt').map(entry => entry.model)
       if (models.length) {
-        installDshAuthentication(ctx, { authority, models })
+        const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
+        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest })
         ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
       }
     }

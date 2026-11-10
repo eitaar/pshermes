@@ -7,7 +7,7 @@ import { withStoppedOwnership } from './host-lifecycle.js'
 
 const publicCodes = new Set(['arguments-invalid', 'consent-required', 'cancelled', 'owner-busy', 'owner-lost',
   'owner-unknown', 'cutover-required', 'boot-changed', 'store-invalid', 'store-missing', 'unsafe-path',
-  'registration-missing', 'identity-mismatch', 'adoption-required', 'provider-invalid', 'operation-failed'])
+  'registration-missing', 'identity-mismatch', 'adoption-required', 'provider-invalid', 'operation-failed', 'reauth-required'])
 
 async function openAuthorization(url) {
   const binary = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe')
@@ -31,7 +31,8 @@ export async function runAccountCommand({ operation, directory, registrationId, 
       || (operation === 'status' && (registrationId !== undefined || consent))) throw authError('arguments-invalid')
     if (signal?.aborted) throw authError('cancelled')
     if (operation === 'login' && !consent) throw authError('consent-required')
-    return await withStoppedOwnership(directory, async () => {
+    return await withStoppedOwnership(directory, async ({ guard, nonce }) => {
+      await guard.assertAccountOperation(nonce, { operation, registrationId })
       const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
       const before = await auth.status()
       let status = before
@@ -50,7 +51,7 @@ export async function runAccountCommand({ operation, directory, registrationId, 
       const result = display(status)
       write(JSON.stringify(result))
       return result
-    })
+    }, { operation, registrationId, consent })
   } catch (error) {
     const candidate = signal?.aborted ? 'cancelled' : String(error?.code ?? '').replace(/^auth\//, '')
     const code = publicCodes.has(candidate) ? candidate : 'operation-failed'

@@ -16,7 +16,7 @@ import { openAuthStore } from '../src/central-auth-store.js'
 async function fixture(t) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'pshermes-startup-guard-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
-  const env = { SystemRoot: process.env.SystemRoot, TEMP: tmpdir(), TMP: tmpdir(),
+  const env = { SystemRoot: process.env.SystemRoot, TEMP: tmpdir(), TMP: tmpdir(), HERMES_DISABLE_LAZY_INSTALLS: '1',
     DSH_HOME: join(directory, 'dsh'), HERMES_HOME: join(directory, 'hermes') }
   const plan = { directory, conflicts: [], environments: { dsh: {} }, registry: { providers: {}, runtimes: {
     dsh: { configFile: join(env.DSH_HOME, 'profiles', 'fixture', 'cordis.patch.yml') }, hermes: { directory: env.HERMES_HOME },
@@ -72,6 +72,70 @@ test('generated central configuration mounts the real plugin and all three nativ
   assert(hermes.requests.every(request => request.bearerMatches && request.model === 'gpt-6.1-sol' && request.reasoning === 'high'))
   const repair = await guard.reserve('repair')
   await guard.release(repair)
+})
+
+test('warm central Pi admission exposes shared uncertainty before any native or display mutation', { timeout: 120000 }, async t => {
+  const f = await fixture(t)
+  const guard = await openHostOwnership({ directory: f.directory })
+  await guard.commission(async () => true)
+  const auth = await createCentralAuth({ directory: join(f.directory, '.pshermes-auth'), provider: {
+    login: async () => ({ clientId: 'fixture-issued-client', issuer: 'https://auth.openai.com', subject: 'fixture-subject', email: '',
+      tokens: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id',
+        expiresAt: Date.now() + 3600000, scopes: ['chatgpt.tokens.use.direct'], earliestRefreshAt: null } }),
+  } })
+  await auth.login({ expectedGeneration: (await auth.status()).generation })
+  await fs.writeFile(f.options.dshEntry, `
+    import assert from 'node:assert/strict';
+    import {initializeHostAuthentication} from ${JSON.stringify(new URL('../src/native-auth.js', import.meta.url).href)};
+    import {createPiRuntime} from ${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)};
+    globalThis.fetch=()=>{throw new Error('No network allowed in warm admission fixture')};
+    const authority=await initializeHostAuthentication(${JSON.stringify(f.directory)});
+    let saved;
+    let starts=0;
+    const events=[];
+    const native=[];
+    const calls=[];
+    const session={header:{cwd:${JSON.stringify(f.directory)}},append:(...args)=>events.push(args)};
+    const runtime=createPiRuntime({sessions:{get:()=>session,flush:async()=>{}},
+      sessionQuery:{readSession:async()=>({events:structuredClone(events)})}},
+      {sessionId:'warm-central-view',modelRegistryDir:${JSON.stringify(f.directory)},
+        modelRoute:{provider:'openai',model:'gpt-6.1-sol',reasoningEffort:'high'},
+        modelRoutes:{'gpt-6.1-sol':{harness:'pi',provider:'openai',reasoningEfforts:['high']}},
+        pi:{centralAuthentication:true}},
+      {mappings:{get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}},startPi:async()=>{
+        starts++;
+        return {close(){},request:async(type)=>{
+          calls.push(type);
+          if(type==='get_state')return {sessionId:saved.storedId,model:{provider:'openai',id:'gpt-6.1-sol'},
+            thinkingLevel:'high',isStreaming:false,isCompacting:false,pendingMessageCount:0};
+          if(type==='get_entries')return {entries:structuredClone(native),leafId:null};
+          assert.equal(type,'set_thinking_level','no prompt may reach native RPC');
+        }};
+      }},()=>assert.fail('No display stream may be emitted'));
+    try {
+      await runtime.start();
+      assert.equal((await runtime.readSettings()).status,'ready');
+      const before=structuredClone({saved,events,native,calls});
+      const receipt=await authority.begin();
+      await authority.uncertain(receipt.requestId);
+      await assert.rejects(runtime.submit({requestId:'blocked-warm-input',content:[{type:'text',text:'Never dispatch this fixture input'}]}),
+        {code:'auth/request-uncertain'});
+      assert.deepEqual({saved,events,native,calls},before);
+      assert.equal(starts,1,'reuse the warm startup promise, do not reopen the child');
+      const settings=await runtime.readSettings();
+      assert.equal(settings.status,'ready','RPC availability is distinct from central admission');
+      assert.equal(settings.authenticationError,'auth/request-uncertain');
+      assert.equal(settings.recoveryRequired,undefined,'a central hold is not a native discardable turn');
+      await assert.rejects(runtime.discard(),/No unknown-outcome Pi turn to discard/);
+      assert.deepEqual({saved,events,native,calls},before);
+      await assert.rejects(authority.preflight(),{code:'auth/request-uncertain'});
+    } finally {runtime.dispose()}
+  `)
+  const result = await runStartup(f.options, { ...f.deps, launch: undefined })
+  assert.equal(result.exitCode, 0, 'guarded child must complete all warm-admission assertions')
+  assert.equal(result.ownershipRetained, true, 'synthetic uncertainty must remain fenced')
+  const state = JSON.parse(await fs.readFile(join(f.directory, '.pshermes-ownership/state.json'), 'utf8'))
+  assert.deepEqual(state.owner.requests.map(request => request.phase), ['uncertain'])
 })
 
 test('guarded startup reserves before preparation and retains ownership after an unqualified launch', async t => {

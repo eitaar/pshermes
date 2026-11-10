@@ -47,6 +47,105 @@ test('transactions serialize and fence foreign writes and lost ownership', async
   assert.equal(await fs.readFile(join(directory, 'state.lock', 'owner'), 'utf8'), 'foreign-owner')
 })
 
+test('same-directory transactions admit an earlier waiter before a later filesystem contender', { timeout: 60000 }, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const directory = join(root, 'auth')
+  const store = await openAuthStore(directory)
+  const reopened = await openAuthStore(process.platform === 'win32' ? directory.toUpperCase() : directory + '/.')
+  const held = Promise.withResolvers(), release = Promise.withResolvers(), retry = Promise.withResolvers()
+  const first = store.transaction(async () => { held.resolve(); await release.promise })
+  await held.promise
+  const mkdir = fs.mkdir
+  let holding = true
+  // Pause a contender's filesystem attempt while A owns the lock, not its local admission.
+  t.mock.method(fs, 'mkdir', async (...args) => {
+    if (args[0].toLowerCase() === join(directory, 'state.lock').toLowerCase() && holding) await retry.promise
+    return mkdir(...args)
+  })
+  const order = [], enteredB = Promise.withResolvers(), enteredC = Promise.withResolvers()
+  const pending = [first]
+  try {
+    const second = reopened.transaction(() => { order.push('B'); enteredB.resolve() })
+    pending.push(second)
+    holding = false
+    release.resolve()
+    await first
+    const third = store.transaction(() => { order.push('C'); enteredC.resolve() })
+    pending.push(third)
+    await Promise.race([enteredB.promise, enteredC.promise])
+    retry.resolve()
+    await Promise.all([second, third])
+    assert.deepEqual(order, ['B', 'C'])
+  } finally {
+    holding = false
+    release.resolve()
+    retry.resolve()
+    await Promise.allSettled(pending)
+  }
+})
+
+test('canceled waiters and failed predecessors release admission without blocking other stores', { timeout: 60000 }, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const store = await openAuthStore(join(root, 'auth'))
+  const other = await openAuthStore(join(root, 'other'))
+  const held = Promise.withResolvers(), release = Promise.withResolvers()
+  const first = store.transaction(async () => { held.resolve(); await release.promise; throw new Error('predecessor failed') })
+  const failed = assert.rejects(first, { code: 'auth/store-invalid' })
+  const pending = [failed]
+  try {
+    await held.promise
+    const controller = new AbortController()
+    const canceled = assert.rejects(store.transaction(() => assert.fail('canceled waiter ran'), { signal: controller.signal }), { code: 'auth/store-invalid' })
+    const third = store.transaction(() => 'next')
+    pending.push(canceled, third)
+    await assert.rejects(store.transaction(() => assert.fail('nonwaiting contender ran'), { wait: false }), { code: 'auth/login-busy' })
+    controller.abort()
+    await canceled
+    assert.equal(await other.transaction(() => 'independent'), 'independent')
+    release.resolve()
+    await failed
+    assert.equal(await third, 'next')
+    assert.equal(await store.transaction(() => 'reused'), 'reused')
+  } finally {
+    release.resolve()
+    await Promise.allSettled(pending)
+  }
+})
+
+test('the original state deadline starts before admission and expires while queued', { timeout: 60000 }, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const store = await openAuthStore(join(root, 'auth'))
+  const held = Promise.withResolvers(), release = Promise.withResolvers()
+  const first = store.transaction(async () => { held.resolve(); await release.promise })
+  await held.promise
+  const deadline = new AbortController()
+  const timeout = t.mock.method(AbortSignal, 'timeout', milliseconds => {
+    assert.equal(milliseconds, 12000)
+    return deadline.signal
+  })
+  const pending = [first]
+  try {
+    const expired = assert.rejects(store.transaction(() => assert.fail('expired waiter ran')), { code: 'auth/store-invalid' })
+    pending.push(expired)
+    assert.equal(timeout.mock.callCount(), 1)
+    deadline.abort(new DOMException('deadline', 'TimeoutError'))
+    await expired
+    timeout.mock.restore()
+    const next = store.transaction(() => 'next')
+    pending.push(next)
+    release.resolve()
+    await first
+    assert.equal(await next, 'next')
+  } finally {
+    timeout.mock.restore()
+    release.resolve()
+    await Promise.allSettled(pending)
+  }
+})
+
 test('read-only transaction refuses loss of ownership before returning credentials', async t => {
   const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
@@ -138,5 +237,7 @@ test('competing login is rejected before callback execution', async t => {
   const store = await openAuthStore(join(root, 'auth'))
   await store.withLogin(async () => {
     await assert.rejects(store.withLogin(() => assert.fail('competing login ran')), { code: 'auth/login-busy' })
+    await store.transaction(tx => tx.commit({ ...tx.state, generation: 'nested-login' }))
+    assert.equal((await store.read()).generation, 'nested-login')
   })
 })

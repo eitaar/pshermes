@@ -180,9 +180,10 @@ window.__ModuleLoader__.load({
             .map(slot => `${scope} [data-slot="${slot}"]`).join(',') + '{display:none!important}' }),
           !routed && jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `モデル: ${model}` }),
           jsx('span', { role: 'status', children: harness === 'pi'
-            ? value?.status === 'starting' || !value ? 'Pi 起動中… 初回は20〜40秒ほどかかります'
-              : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
-                : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
+            ? value?.authenticationError === 'auth/request-uncertain' ? '中央認証 · 以前のリクエスト結果が未確定です。再送せず管理者に確認してください'
+              : value?.status === 'starting' || !value ? 'Pi 起動中… 初回は20〜40秒ほどかかります'
+                : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
+                  : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
             : `承認: ${approval} · Hermes / 読み取り専用` }),
           !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
             jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),

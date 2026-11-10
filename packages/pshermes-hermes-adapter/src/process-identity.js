@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { authError } from './central-auth-store.js'
@@ -30,20 +30,52 @@ export async function inspectSystemDescendant(pid, ancestor) {
   } catch { throw authError('owner-unknown') }
 }
 
-/** Keep a Windows process handle open through taskkill so its PID cannot be recycled. */
-export async function terminateSystemProcessTree(identity) {
+/**
+ * Stop an identity and, when supplied, its adopted descendant in one guarded helper.
+ * Successful return means every identity that still matched was confirmed exited; absence
+ * and identity mismatch mean the expected process is already gone, never a replacement.
+ * With `background`, the helper keeps its own process handles and finishes alone, so a
+ * caller whose deadline is shorter than the kill can return immediately; the launcher's
+ * release then proves every process actually exited.
+ */
+export async function terminateSystemProcessTree(identity, descendant, { background = false } = {}) {
   if (process.platform !== 'win32' || !windowsIdentity(identity) || identity.pid === process.pid) throw authError('owner-unknown')
-  const script = `$ErrorActionPreference='Stop'; try {$p=[System.Diagnostics.Process]::GetProcessById(${identity.pid})} catch [System.ArgumentException] {exit 0}; `
-    + `try {$null=$p.Handle; if($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '${identity.started}'){exit 0}; `
-    + `$boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString(); if($boot -ne '${identity.bootId}'){exit 0}; `
+  if (descendant !== undefined && (!windowsIdentity(descendant) || descendant.pid === process.pid || descendant.pid === identity.pid)) {
+    throw authError('owner-unknown')
+  }
+  const targets = [identity, descendant].filter(Boolean)
+    .map(target => `[pscustomobject]@{pid=${target.pid};started='${target.started}';bootId='${target.bootId}'}`).join(',')
+  const script = `$ErrorActionPreference='Stop'; $targets=@(${targets}); `
+    + `$deadline=[DateTime]::UtcNow.AddMilliseconds(5000); $boot=$null; `
+    + `$handles=New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'; `
+    + `$matched=New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'; try { `
+    + `foreach($t in $targets){ $p=$null; try {$p=[System.Diagnostics.Process]::GetProcessById($t.pid)} catch [System.ArgumentException] {continue}; `
+    + `$null=$p.Handle; $handles.Add($p); `
+    + `if($null -eq $boot){$boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString()}; `
+    + `if($boot -ne $t.bootId){continue}; `
+    + `if($p.StartTime.ToUniversalTime().Ticks.ToString() -ne $t.started){continue}; $p.Refresh(); if($p.HasExited){continue}; $matched.Add($p) }; `
+    + `foreach($p in $matched){ $p.Refresh(); if($p.HasExited){continue}; `
     + `$info=New-Object System.Diagnostics.ProcessStartInfo; $info.FileName="$env:SystemRoot\\System32\\taskkill.exe"; `
-    + `$info.Arguments='/PID ${identity.pid} /T /F'; $info.UseShellExecute=$false; $info.CreateNoWindow=$true; `
-    + `$killer=[System.Diagnostics.Process]::Start($info); try {if(!$killer.WaitForExit(5000)){$killer.Kill(); $killer.WaitForExit(); exit 1}; `
-    + `$p.Refresh(); if($killer.ExitCode -ne 0 -and !$p.HasExited){exit 1}} finally {$killer.Dispose()}; exit 0 `
-    + `} finally {$p.Dispose()}`
+    + `$info.Arguments="/PID $($p.Id) /T /F"; $info.UseShellExecute=$false; $info.CreateNoWindow=$true; `
+    + `$killer=[System.Diagnostics.Process]::Start($info); try {if(!$killer.WaitForExit([int][Math]::Max(1,($deadline-[DateTime]::UtcNow).TotalMilliseconds))){try {$killer.Kill()} catch {}; exit 1}} `
+    + `finally {$killer.Dispose()}; `
+    + `while(!$p.HasExited){ if([DateTime]::UtcNow -ge $deadline){exit 1}; $null=$p.WaitForExit(50) } }; `
+    + `foreach($p in $matched){$p.Refresh(); if(!$p.HasExited){exit 1}}; exit 0 `
+    + `} finally {foreach($h in $handles){try {$h.Dispose()} catch {}}}`
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
+  if (background) {
+    // PowerShell cannot run under DETACHED_PROCESS, so a hidden Start-Process child runs the
+    // helper in its own console; it keeps the handles and survives this Host's exit.
+    const launcher = `Start-Process -FilePath '${powershell}' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${args[3]}') -WindowStyle Hidden`
+    const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(launcher, 'utf16le').toString('base64')],
+      { stdio: 'ignore', windowsHide: true })
+    const code = await new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject) })
+    if (code !== 0) throw authError('owner-unknown')
+    return
+  }
   try {
-    await run(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeout: 10000, windowsHide: true })
+    await run(powershell, args, { timeout: 10000, windowsHide: true })
   } catch { throw authError('owner-unknown') }
 }
 

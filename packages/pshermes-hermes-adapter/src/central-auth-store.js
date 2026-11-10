@@ -13,6 +13,29 @@ let sidPromise
 const sid = () => sidPromise ??= run(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { timeout: 5000, windowsHide: true })
   .then(({ stdout }) => { const value = stdout.match(/S-1-[0-9-]+/)?.[0]; if (!value) throw authError('permissions'); return value })
 const normalized = path => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+const stateAdmissions = new Map()
+
+function admitState(directory, signal, wait) {
+  signal.throwIfAborted()
+  const key = normalized(directory)
+  let queue = stateAdmissions.get(key)
+  if (queue && !wait) throw authError('login-busy')
+  if (!queue) stateAdmissions.set(key, queue = new Set())
+  return new Promise((resolve, reject) => {
+    const enter = () => {
+      signal.removeEventListener('abort', abort)
+      resolve(() => {
+        queue.delete(enter)
+        if (queue.size) queue.values().next().value()
+        else stateAdmissions.delete(key)
+      })
+    }
+    const abort = () => { queue.delete(enter); reject(signal.reason) }
+    queue.add(enter)
+    if (queue.size === 1) enter()
+    else signal.addEventListener('abort', abort, { once: true })
+  })
+}
 
 async function protect(path, directory) {
   if (process.platform === 'win32') await run(join(system32, 'icacls.exe'),
@@ -84,7 +107,7 @@ export async function readAuthSnapshot(directory) {
       if (await raw() !== before) throw authError('store-changed')
       return state
     })
-  } catch (error) { throw error?.code?.startsWith('auth/') ? error : authError('store-invalid') }
+  } catch (error) { throw typeof error?.code === 'string' && error.code.startsWith('auth/') ? error : authError('store-invalid') }
 }
 
 /** Shared private persistence for credential and lifecycle records; neither caller owns the other's state. */
@@ -109,6 +132,12 @@ export async function openProtectedStore(directory, { validate, initialState }) 
   async function lock(name, fn, { signal, wait = true } = {}) {
     const timeout = AbortSignal.timeout(name === 'login' ? 600000 : 12000)
     const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout
+    // Login callbacks enter state transactions; their separate nonwaiting lock must not queue here.
+    const release = name === 'state' ? await admitState(directory, bounded, wait) : undefined
+    try { return await lockFile(name, fn, bounded, wait) }
+    finally { release?.() }
+  }
+  async function lockFile(name, fn, bounded, wait) {
     const path = join(directory, `${name}.lock`)
     const nonce = randomUUID()
     for (;;) {
@@ -164,7 +193,7 @@ export async function openProtectedStore(directory, { validate, initialState }) 
         if (await raw(checker) !== before) throw authError('store-changed')
         return result
       }), options)
-    } catch (error) { throw error?.code?.startsWith('auth/') ? error : authError('store-invalid') }
+    } catch (error) { throw typeof error?.code === 'string' && error.code.startsWith('auth/') ? error : authError('store-invalid') }
   }
   await transaction(() => {})
   return {

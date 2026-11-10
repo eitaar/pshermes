@@ -61,7 +61,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
-    changes: options.changes, startPi: async args => { starts++; closed = false; callbacks = args; return client },
+    changes: options.changes, startPi: async args => { starts++; if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
     ui: request => callbacks.onUI(request),
@@ -78,6 +78,21 @@ async function admitted(h) {
   for (let i = 0; i < 30; i++) { if (h.requests.some(([type]) => type === 'prompt')) return; await tick() }
   assert.fail('prompt was not admitted')
 }
+
+test('Pi settings do not misclassify non-central startup failures or expose their diagnostics', async () => {
+  for (const code of ['auth/request-uncertain', 'auth/private-fixture']) {
+    const h = host(undefined, { startFailure: Object.assign(new Error('private transport diagnostic'), { code }) })
+    try {
+      await assert.rejects(h.runtime.start(), { code })
+      const settings = await h.runtime.readSettings()
+      assert.equal(settings.status, 'unavailable')
+      assert.equal(settings.authenticationError, undefined, 'only the central admission boundary reports an authentication hold')
+      assert.equal(settings.recoveryRequired, undefined, 'central uncertainty must not offer native-turn discard')
+      assert.equal(JSON.stringify(settings).includes('private'), false)
+      assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+    } finally { h.runtime.dispose() }
+  }
+})
 
 test('authoritative-only thinking keeps live stream block indexes stable', () => {
   const events = []
@@ -323,6 +338,20 @@ test('Pi provider failures settle as errors and do not claim successful completi
   assert.equal(h.shared.events.find(event => event.type === 'turn/end').data.reason.kind, 'error')
   assert.equal(h.mappings.get(h.id).pending, false)
   h.runtime.dispose()
+})
+
+test('Pi provider error stays failed when an extension aborts the loop at agent_end', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'Managed ChatGPT request failed', content: [] } })
+    h.emit({ type: 'agent_settled', aborted: true })
+    await run
+    const reason = h.shared.events.find(event => event.type === 'turn/end').data.reason
+    assert.equal(reason.kind, 'error', 'native loop abort after provider failure is not a user Stop')
+    assert.equal(reason.error.message, 'Managed ChatGPT request failed')
+    assert.equal(h.mappings.get(h.id).pending, false, 'native settlement remains separate from central request uncertainty')
+  } finally { h.runtime.dispose() }
 })
 
 test('Pi effort changes cannot bless divergent history or bypass the recovery gate', async () => {

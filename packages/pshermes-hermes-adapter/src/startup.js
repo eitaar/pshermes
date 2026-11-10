@@ -118,7 +118,7 @@ function launch({ entry, profile, args, env, ownership }) {
       }
       let ownershipRetained = !!ownership
       if (ownership && code === 0) {
-        try { await ownership.guard.release(ownership.nonce, { requireShutdown: true }); ownershipRetained = false }
+        try { await ownership.guard.release(ownership.nonce, { requireShutdown: true, settleMs: 10000 }); ownershipRetained = false }
         catch { /* Unknown or incomplete cleanup retains the durable exclusion. */ }
       }
       resolveLaunch({ exitCode: code ?? (signal ? 1 : 0), ...(ownership ? { ownershipRetained } : {}) })
@@ -149,7 +149,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     const account = process.argv[2] === 'auth'
     let result
-    if (account) {
+    if (process.argv[2] === 'recover') {
+      console.log(JSON.stringify(await (await import('./request-recovery.js')).runRequestRecovery(process.argv.slice(3))))
+      result = { exitCode: 0 }
+    } else if (account) {
       await (await import('./account-cli.js')).runAccountCli(process.argv.slice(3))
       result = { exitCode: 0 }
     } else result = await runStartup(parseArguments(process.argv.slice(2)))
@@ -158,7 +161,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exitCode = result.exitCode ?? 0
   } catch (error) {
     // Never render parser/native exception payloads, which may contain credentials.
-    console.error(process.argv[2] === 'auth'
+    console.error(process.argv[2] === 'recover'
+      ? 'Recovery refused. Verify acknowledgment, exact requests, exited owners and settled authentication; private details were not logged.'
+      : process.argv[2] === 'auth'
       ? 'Account operation refused. Check consent, account selection and stopped Host ownership; private details were not logged.'
       : error instanceof Error && error.message.startsWith('Model configuration:')
       ? error.message : 'Model configuration: startup failed; Host not started; inspect local configuration (details redacted)')

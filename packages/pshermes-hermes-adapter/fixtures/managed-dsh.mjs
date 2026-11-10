@@ -28,7 +28,8 @@ export async function runManagedDsh(authority, root, entry) {
         baseURL: 'https://api.openai.com/v1', api: 'openai-responses', models: [{ id: model }], reasoning: 'high',
         retryPolicy: { mode: 'normal', maxRetries: 0 } } } }))
     } })
-    await mount({ name: 'central-dsh-auth', apply: child => installDshAuthentication(child, { authority, models: [model] }) })
+    const { isAgentLoopRequest } = await native('dsh-llm')
+    await mount({ name: 'central-dsh-auth', apply: child => installDshAuthentication(child, { authority, models: [model], isAgentLoopRequest }) })
     await mount({ name: 'fixture-write', inject: ['tools'], apply(child) {
       child.tools.register({ name: 'write', description: 'Write the one fixture clock marker.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },

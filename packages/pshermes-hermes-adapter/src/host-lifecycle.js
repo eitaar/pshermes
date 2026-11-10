@@ -112,11 +112,11 @@ export async function shutdownManagedHost() {
   return managedHost.shutdown
 }
 
-export async function withStoppedOwnership(directory, operation) {
+export async function withStoppedOwnership(directory, operation, accountIntent) {
   const guard = await openHostOwnership({ directory })
-  const nonce = await guard.reserve('repair')
+  const nonce = await guard.reserve('repair', accountIntent)
   let failure
-  try { return await operation() }
+  try { return await operation({ guard, nonce }) }
   catch (error) { failure = error; throw error }
   finally {
     try { await guard.release(nonce) }

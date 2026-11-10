@@ -59,6 +59,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let rejectActive
   let onOutput
   let recoveryRequired = false
+  let authenticationError
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
@@ -66,8 +67,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
     || (config.pi?.centralAuthenticationProvider === 'openai' && route()?.provider === 'openai')
   const admit = async signal => {
     if (!centralAuthentication) return
-    const authority = await openNativeAuthentication(config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR)
-    await authority.preflight({ signal })
+    try {
+      const authority = await openNativeAuthentication(config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR)
+      await authority.preflight({ signal })
+    } catch (error) {
+      // Only this public refusal code is safe to expose; transport diagnostics can contain credentials.
+      if (error.code === 'auth/request-uncertain') authenticationError = error.code
+      throw error
+    }
   }
   const history = async savedFingerprint => {
     let entries = await client.request('get_entries')
@@ -151,7 +158,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
         ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
       status = 'ready'
       return client
-    })().catch(error => { status = 'unavailable'; client?.close(); throw error })
+    })().catch(error => {
+      status = 'unavailable'
+      client?.close()
+      throw error
+    })
     return opening
   }
   // Settlement must keep the abandoned record; only the active checkpoint is retired.
@@ -192,7 +203,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!opening && !disposed) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), ...discarded, dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
@@ -375,7 +386,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 }))
               }
               else if (record.type === 'agent_settled') {
-                aborted ||= record.aborted
+                // An auth extension aborts the loop after provider failure; that is not a user Stop.
+                aborted = !failure && (aborted || record.aborted)
                 await publish(() => {
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)

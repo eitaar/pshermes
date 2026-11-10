@@ -106,8 +106,10 @@ export async function startBackend(binary, token, log, environment = {}) {
   let termination
   const stop = () => {
     if (launcherIdentity) return termination ??= (async () => {
-      await terminateSystemProcessTree(launcherIdentity)
-      if (identity && identity.pid !== launcherIdentity.pid) await terminateSystemProcessTree(identity)
+      const native = identity && identity.pid !== launcherIdentity.pid ? identity : undefined
+      // The guarded launcher's release proves every process exited; waiting here would
+      // exceed the Host's fixed disposal budget and abort the drain it is waiting for.
+      await terminateSystemProcessTree(launcherIdentity, native, { background: true })
     })()
     if (exited) return
     if (launcher) {
@@ -133,6 +135,7 @@ export async function startBackend(binary, token, log, environment = {}) {
       if (committed?.ok !== true) throw new Error('Hermes retirement was not committed')
     }
     await stop()
+    if (launcherIdentity) return
     let timer
     try {
       await Promise.race([whenExited, new Promise((_, reject) => {

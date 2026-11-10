@@ -110,6 +110,14 @@ async function nodeProbe(harness, mode) {
   const cp = (await import('node:child_process')).default
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) cp[name] = deny
   syncBuiltinESMExports()
+  if (mode.startsWith('siwc-dsh-one-send-')) {
+    assert.equal(harness, 'dsh')
+    const { probeDshOneSend } = await import('./dsh-one-send.mjs')
+    const result = await probeDshOneSend(mode.slice('siwc-dsh-one-send-'.length))
+    assert.equal(forbiddenCalls, 0)
+    assert.equal(forbiddenReads, 0)
+    return result
+  }
   if (mode === 'siwc-controller') {
     assert.equal(harness, 'dsh')
     const { probeDshController } = await import('./siwc-dsh-controller.mjs')

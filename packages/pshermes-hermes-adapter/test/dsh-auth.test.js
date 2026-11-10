@@ -24,7 +24,7 @@ for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded H
   installDshAuthentication({ get: key => services[key],
     on: (event, callback) => { assert.equal(event, 'llm/stream'); stream = callback; return () => {} },
     effect: setup => { dispose = setup() },
-  }, { models: ['fixture-model'], authority: {
+  }, { models: ['fixture-model'], isAgentLoopRequest: () => true, authority: {
     begin: async () => ({ requestId: 'request', accessToken: 'fixture-access' }),
     finish: async id => settled.push(['finish', id]), uncertain: async id => settled.push(['uncertain', id]),
   } })
@@ -43,16 +43,187 @@ for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded H
   } finally { dispose() }
 })
 
-for (const outcome of ['completed', 'truncated', 'failed']) test(`managed dsh ${outcome} uses request-scoped access through the native tool loop`, {
+function requestFixture(t, transport, isAgentLoopRequest = () => true) {
+  t.mock.method(globalThis, 'fetch', transport)
+  let stream, dispose
+  const settled = [], diagnostics = []
+  const logger = { warn: (_format, details) => diagnostics.push(details) }
+  const authority = { begin: async () => ({ requestId: 'request', accessToken: 'fixture-private-access' }),
+    finish: async id => settled.push(['finish', id]), uncertain: async id => settled.push(['uncertain', id]) }
+  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) } }
+  installDshAuthentication({ get: key => services[key], logger: () => logger,
+    on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() },
+  }, { models: ['fixture-model'], authority, isAgentLoopRequest })
+  t.after(() => dispose())
+  return { authority, settled, diagnostics, logger,
+    stream: (next, options = {}) => stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session', ...options }, next) }
+}
+
+async function drain(stream) { for await (const _ of stream) { /* Exercise native iteration and finalization. */ } }
+
+const terminalBytes = new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","text":"雪☃"}}\n\n')
+
+test('managed dsh refuses unmarked background before receipt or native dispatch even while its agent runs', async t => {
+  const f = requestFixture(t, () => assert.fail('background transport forbidden'), () => false)
+  f.authority.begin = () => assert.fail('background must not obtain a receipt')
+  await assert.rejects(drain(f.stream(async function* () { assert.fail('background native stream forbidden') }, { purpose: 'session-title' })),
+    { code: 'auth/admission-required' })
+  assert.deepEqual(f.settled, [])
+  assert.deepEqual(f.diagnostics, [])
+})
+
+test('managed dsh raw observer and terminal observer preserve exact UTF-8 bytes across single-byte chunks', async t => {
+  let offset = 0
+  const f = requestFixture(t, async () => new Response(new ReadableStream({ pull(controller) {
+    if (offset === terminalBytes.length) controller.close()
+    else controller.enqueue(terminalBytes.subarray(offset, ++offset))
+  } }), { headers: { 'content-type': 'text/event-stream' } }))
+  await drain(f.stream(async function* () {
+    const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), terminalBytes)
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }))
+  assert.deepEqual(f.settled, [['finish', 'request']])
+  assert.deepEqual(f.diagnostics, [])
+})
+
+test('managed dsh recognizes terminal SSE with CR, LF and split CRLF without changing bytes', async t => {
+  for (const ending of ['\n\n', '\r\n\r\n', '\r\r', '\r\n\r', '\r\r\n', '\n\r']) {
+    await t.test(JSON.stringify(ending), async t => {
+      const text = 'data: {"type":"response.completed",\r\ndata: "response":{"status":"completed","text":"雪☃"}}' + ending
+      const bytes = new TextEncoder().encode(text)
+      const f = requestFixture(t, async () => new Response(new ReadableStream({ start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      } }), { headers: { 'content-type': 'text/event-stream' } }))
+      await drain(f.stream(async function* () {
+        const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
+        assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes)
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }))
+      assert.deepEqual(f.settled, [['finish', 'request']])
+      assert.deepEqual(f.diagnostics, [])
+    })
+  }
+})
+
+test('managed dsh refuses malformed, unterminated, mismatched and quota-only SSE without inventing completion', async t => {
+  for (const text of ['data: not-json\r\r', 'data: {"type":"response.completed","response":{"status":"completed"}}\r',
+    'data: {"type":"response.completed","response":{"status":"failed"}}\r\r',
+    'data: {"type":"error","code":"subscription_sharing_usage_limit_exceeded"}\r\r']) {
+    await t.test(text, async t => {
+      const f = requestFixture(t, async () => new Response(text, { headers: { 'content-type': 'text/event-stream' } }))
+      await assert.rejects(drain(f.stream(async function* () {
+        await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).text()
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })), { code: 'auth/request-failed' })
+      assert.deepEqual(f.settled, [['uncertain', 'request']])
+      assert.equal(f.diagnostics.length, 1)
+      assert.equal(f.diagnostics[0].terminalSeen, false)
+    })
+  }
+})
+
+test('managed dsh raw observer propagates native cancellation and retains unknown settlement', async t => {
+  let cancelled = false
+  const prefix = new TextEncoder().encode('data: {"type":"response.created"}\n\n')
+  const f = requestFixture(t, async () => new Response(new ReadableStream({ start(controller) { controller.enqueue(prefix) },
+    cancel() { cancelled = true } }), { headers: { 'content-type': 'text/event-stream' } }))
+  await assert.rejects(drain(f.stream(async function* () {
+    const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
+    const reader = response.body.getReader()
+    assert.deepEqual((await reader.read()).value, prefix)
+    await reader.cancel()
+    yield { type: 'finish', reason: { kind: 'aborted' } }
+  })), { code: 'auth/request-failed' })
+  assert.equal(cancelled, true)
+  assert.deepEqual(f.settled, [['uncertain', 'request']])
+  assert.deepEqual(f.diagnostics, [{ requestId: 'request', sessionId: 'session', phase: 'stream', terminalSeen: false, httpStatus: 200, lastEventType: 'response.created' }])
+})
+
+test('managed dsh settlement failure fences reuse even if diagnostic logging throws', async t => {
+  const f = requestFixture(t, async () => new Response(terminalBytes, { headers: { 'content-type': 'text/event-stream' } }))
+  let settlements = 0
+  f.authority.finish = async () => { settlements++; throw new Error('private fixture-private-access settlement') }
+  f.logger.warn = (_format, details) => { f.diagnostics.push(details); throw new Error('private logger') }
+  await assert.rejects(drain(f.stream(async function* () {
+    await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).arrayBuffer()
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })), { code: 'auth/request-failed' })
+  await assert.rejects(drain(f.stream(async function* () { assert.fail('poisoned stream must not be used') })), { code: 'auth/admission-required' })
+  assert.equal(settlements, 1)
+  assert.deepEqual(f.diagnostics, [{ requestId: 'request', sessionId: 'session', phase: 'settlement', terminalSeen: true, httpStatus: 200, lastEventType: 'response.completed' }])
+  assert.equal(JSON.stringify(f.diagnostics).includes('private'), false)
+})
+
+test('managed dsh validates SSE when Content-Type is missing or differently cased', async t => {
+  for (const contentType of [undefined, '', 'Text/Event-Stream; charset=utf-8']) await t.test(String(contentType), async t => {
+    const f = requestFixture(t, async () => new Response(terminalBytes,
+      contentType === undefined ? {} : { headers: { 'content-type': contentType } }))
+    await drain(f.stream(async function* () {
+      const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
+      assert.deepEqual(new Uint8Array(await response.arrayBuffer()), terminalBytes)
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }))
+    assert.deepEqual(f.settled, [['finish', 'request']])
+    assert.deepEqual(f.diagnostics, [])
+  })
+})
+
+test('managed dsh retains quota diagnostics without a media type while preserving uncertainty', async t => {
+  for (const contentType of [undefined, '', 'Text/Event-Stream; charset=utf-8']) await t.test(String(contentType), async t => {
+    const code = 'subscription_sharing_usage_limit_exceeded'
+    const bytes = new TextEncoder().encode(`data: ${JSON.stringify({ type: 'error', code, message: 'private-fixture-access' })}\n\n`)
+    const f = requestFixture(t, async () => new Response(bytes,
+      contentType === undefined ? {} : { headers: { 'content-type': contentType } }))
+    await assert.rejects(drain(f.stream(async function* () {
+      await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).arrayBuffer()
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })), { code: 'auth/request-failed' })
+    assert.deepEqual(f.settled, [['uncertain', 'request']])
+    assert.deepEqual(f.diagnostics, [{ requestId: 'request', sessionId: 'session', phase: 'stream', terminalSeen: false,
+      httpStatus: 200, failureStage: 'sse-terminal', lastEventType: 'error', providerCode: code }])
+  })
+})
+
+test('managed dsh stream diagnostics distinguish local rejection without exposing provider data', async t => {
+  const sse = text => new Response(new TextEncoder().encode(text), { headers: { 'content-type': 'text/event-stream' } })
+  const cases = [
+    ['missing body', () => new Response(null, { headers: { 'content-type': 'text/event-stream' } }), { failureStage: 'response-body' }],
+    ['missing media type without terminal', () => new Response(new Uint8Array()), { failureStage: 'sse-terminal' }],
+    ['HTML response', () => new Response(terminalBytes, { headers: { 'content-type': 'Text/HTML; charset=utf-8' } }), { failureStage: 'response-html' }],
+    ['JSON response', () => new Response(terminalBytes, { headers: { 'content-type': 'application/json' } }), { failureStage: 'response-json' }],
+    ['untyped JSON is not SSE', () => new Response(new TextEncoder().encode('{"type":"response.completed","response":{"status":"completed"}}')), { failureStage: 'sse-terminal' }],
+    ['foreign media type', () => new Response(terminalBytes, { headers: { 'content-type': 'text/private-fixture' } }), { failureStage: 'response-media-type' }],
+    ['malformed JSON', () => sse('data: private-fixture-access\n\n'), { failureStage: 'sse-json' }],
+    ['oversized frame', () => sse('data: ' + 'x'.repeat(16 * 1024 * 1024)), { failureStage: 'sse-frame-size' }],
+    ['mismatched terminal', () => sse('data: {"type":"response.completed","response":{"status":"failed"}}\n\n'), { failureStage: 'sse-terminal', lastEventType: 'response.completed' }],
+    ['provider error', () => sse('data: {"type":"error","code":"private-fixture-access","message":"private-fixture-access"}\n\n'), { failureStage: 'sse-terminal', lastEventType: 'error' }],
+    ['foreign event type', () => sse('data: {"type":"private-fixture-access"}\n\n'), { failureStage: 'sse-terminal', lastEventType: 'other' }],
+  ]
+  for (const [name, response, expected] of cases) await t.test(name, async t => {
+    const f = requestFixture(t, async () => response())
+    await assert.rejects(drain(f.stream(async function* () {
+      await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).arrayBuffer()
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })), { code: 'auth/request-failed' })
+    assert.deepEqual(f.settled, [['uncertain', 'request']])
+    assert.deepEqual(f.diagnostics, [{ requestId: 'request', sessionId: 'session', phase: 'stream', terminalSeen: false, httpStatus: 200, ...expected }])
+    assert.equal(JSON.stringify(f.diagnostics).includes('private-fixture'), false)
+  })
+})
+
+for (const outcome of ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media', 'truncated', 'failed']) test(`managed dsh ${outcome} uses request-scoped access through the native tool loop`, {
   skip: !process.env.PSHERMES_DSH_ENTRY, timeout: 120000,
 }, async () => {
   const result = await probeCodexContract({ harness: 'dsh', mode: 'siwc-managed-' + outcome })
   assert.equal(result.nativeRefreshCalls, 0)
-  assert.equal(result.completed, outcome === 'completed')
-  assert.equal(result.toolCalls, outcome === 'completed' ? 1 : 0)
-  assert.equal(result.requests.length, outcome === 'completed' ? 3 : 2)
+  const completed = ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media'].includes(outcome)
+  assert.equal(result.completed, completed)
+  assert.equal(result.toolCalls, completed ? 1 : 0)
+  assert.equal(result.requests.length, completed ? 3 : 2)
   assert.equal(result.admissions, result.requests.length)
-  assert.equal(result.settlements, outcome === 'completed' ? 3 : outcome === 'failed' ? 2 : 1)
+  assert.equal(result.settlements, completed ? 3 : outcome === 'failed' ? 2 : 1)
   assert(!JSON.stringify(result).includes('fixture-siwc-access-only'), 'provider errors must not expose access credentials')
   assert.equal(result.uncertain, outcome === 'truncated')
   for (const request of result.requests) {
@@ -64,7 +235,7 @@ for (const outcome of ['completed', 'truncated', 'failed']) test(`managed dsh ${
     assert.equal(request.body.stream, true)
     for (const field of ['previous_response_id', 'max_output_tokens', 'temperature', 'metadata', 'prompt_cache_retention']) assert(!Object.hasOwn(request.body, field))
   }
-  if (outcome === 'completed') {
+  if (completed) {
     assert.equal(result.finalResponse, 'offline complete')
     assert.deepEqual(result.requests[2].body.input.slice(0, result.requests[1].body.input.length), result.requests[1].body.input)
     assert.deepEqual(result.requests[2].body.input.slice(-2).map(item => item.type), ['function_call', 'function_call_output'])

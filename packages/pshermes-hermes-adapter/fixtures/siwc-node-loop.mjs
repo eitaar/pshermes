@@ -26,7 +26,7 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
     const bearerMatches = admission ? await admission.matches(headers.get('authorization')) : headers.get('authorization') === 'Bearer ' + (managed && toolCalls ? access + '-renewed' : access)
     requests.push({ url: String(url), bearerMatches, body })
     assert(requests.length <= 6, 'unexpected native retry/replay')
-    const failing = requests.length > 1 && outcome !== 'completed'
+    const failing = requests.length > 1 && !['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media'].includes(outcome)
     const text = failing ? 'uncommitted synthetic output' : requests.length === 1 ? 'first synthetic reply' : 'offline complete'
     const item = requests.length === 2 && !failing
       ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: 'fixture_tick', arguments: '{}', status: 'completed' }
@@ -42,8 +42,9 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
       ...response, status: outcome, error: outcome === 'failed' ? { code: 'subscription_sharing_workplace_individual_usage_limit_exceeded',
         message: managed ? 'Synthetic provider echoed ' + access : 'Synthetic usage limit' } : null, incomplete_details: outcome === 'incomplete' ? { reason: 'max_output_tokens' } : null,
     } })
-    return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
-      { headers: { 'content-type': 'text/event-stream' } })
+    const newline = outcome === 'completed-cr' ? '\r' : '\n'
+    return new Response(new TextEncoder().encode(events.map(event => `event: ${event.type}${newline}data: ${JSON.stringify(event)}${newline}${newline}`).join('')),
+      { headers: outcome === 'completed-no-media' ? {} : { 'content-type': outcome === 'completed-mixed-media' ? 'Text/Event-Stream; charset=utf-8' : 'text/event-stream' } })
   }
   await admission?.start()
   if (harness === 'pi') {
@@ -108,7 +109,7 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
     if (managed) {
       const { installDshAuthentication } = await import('../src/dsh-auth.js')
       await mount({ name: 'managed-dsh-auth', apply(child) {
-        installDshAuthentication(child, { models: [modelId], authority: {
+        installDshAuthentication(child, { models: [modelId], isAgentLoopRequest: llm.isAgentLoopRequest, authority: {
           isConfigured: async () => true,
           begin: async () => {
             if (uncertain) throw new Error('fixture uncertainty refuses replay')

@@ -226,6 +226,16 @@ test('an unknown-outcome view offers one explicit discard and then shows it as a
   assert.equal(children.find(child => child?.props?.['data-pshermes-recovery']).props.children[1].props.children, 'new uncertain prefix')
 })
 
+for (const status of ['unavailable', 'ready']) test(`Pi central request uncertainty explains ${status} admission without offering native discard`, async () => {
+  const h = await load({ sessions: { a: { projectionValues: { agentPreset: 'pshermes-pi-owned' } } },
+    settings: { status, authenticationError: 'auth/request-uncertain' } })
+  const pane = h.renderSettings()
+  const banner = pane.props.children.find(child => child?.props?.role === 'status')
+  assert.match(banner.props.children, /中央認証.*未確定.*再送/)
+  assert.doesNotMatch(banner.props.children, /設定・バージョン|Pi RPC/)
+  assert.equal(pane.props.children.some(child => child?.props?.['data-pshermes-recovery']), false)
+})
+
 test('switching views does not display another session settings while fetching', async () => {
   const h = await load({ sessions: { a: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
     settingsSessionId: 'other', settings: { status: 'ready', model: 'foreign-model', yolo: true } })

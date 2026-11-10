@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { authError } from './central-auth-store.js'
+import { observeSiwcQuotaErrors, siwcQuotaCode, siwcTransportCode } from './siwc-response-observer.js'
 
 export const dshAccessReference = 'PSHERMES_CHATGPT_ACCESS'
 const endpoint = 'https://api.openai.com/v1/responses'
@@ -74,37 +75,61 @@ async function observeResponse(response, request) {
     await response.body?.cancel()
     return new Response('Managed ChatGPT request failed', { status: response.status })
   }
-  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+  const mediaType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+  if (!response.body || (mediaType && mediaType !== 'text/event-stream')) {
+    request.failureStage = response.body ? 'response-media-type' : 'response-body'
+    if (response.body && mediaType === 'text/html') request.failureStage = 'response-html'
+    if (response.body && mediaType === 'application/json') request.failureStage = 'response-json'
     await response.body?.cancel()
     throw authError('response-invalid')
   }
   const decoder = new TextDecoder()
   let buffered = ''
+  let afterCR = false
   const consume = text => {
-    buffered += text
-    if (buffered.length > 16 * 1024 * 1024) throw authError('response-invalid')
+    if (!text) return
+    // Normalize only the observation copy; CRLF may straddle decoded chunks.
+    const skipLF = afterCR && text.startsWith('\n')
+    afterCR = text.endsWith('\r')
+    buffered += (skipLF ? text.slice(1) : text).replace(/\r\n?/g, '\n')
+    if (buffered.length > 16 * 1024 * 1024) {
+      request.failureStage = 'sse-frame-size'
+      throw authError('response-invalid')
+    }
     let boundary
-    while ((boundary = /\r?\n\r?\n/.exec(buffered))) {
-      const block = buffered.slice(0, boundary.index)
-      buffered = buffered.slice(boundary.index + boundary[0].length)
-      const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
+    while ((boundary = buffered.indexOf('\n\n')) !== -1) {
+      const block = buffered.slice(0, boundary)
+      buffered = buffered.slice(boundary + 2)
+      const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
       if (!data || data === '[DONE]') continue
       let event
-      try { event = JSON.parse(data) } catch { throw authError('response-invalid') }
+      try { event = JSON.parse(data) } catch {
+        request.failureStage = 'sse-json'
+        throw authError('response-invalid')
+      }
+      request.lastEventType = ['response.created', 'response.in_progress', 'response.completed', 'response.failed', 'response.incomplete', 'error']
+        .includes(event?.type) ? event.type : 'other'
       if (['completed', 'failed', 'incomplete'].some(status => event.type === 'response.' + status && event.response?.status === status)) request.terminal = true
+      const code = siwcQuotaCode(event.response?.error?.code)
+      if (code) request.providerCode = code
     }
   }
   return new Response(response.body.pipeThrough(new TransformStream({
     transform(chunk, controller) { consume(decoder.decode(chunk, { stream: true })); controller.enqueue(chunk) },
     flush() {
       consume(decoder.decode())
-      if (!request.terminal) throw authError('request-uncertain')
+      if (!request.terminal) {
+        request.failureStage = 'sse-terminal'
+        throw authError('request-uncertain')
+      }
     },
   })), { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
 /** Private Host integration. Native dsh resolves credentials inside its stream waterfall. */
-export function installDshAuthentication(ctx, { authority, models }) {
+export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest }) {
+  if (typeof isAgentLoopRequest !== 'function') throw authError('arguments-invalid')
+  const logger = ctx.logger?.('pshermes')
   const credentials = ctx.get('credentials')
   if (!credentials || typeof credentials.resolve !== 'function') throw authError('credentials-unavailable')
   const active = new AsyncLocalStorage()
@@ -131,7 +156,13 @@ export function installDshAuthentication(ctx, { authority, models }) {
     for (const key of ['x-api-key', 'api-key', 'chatgpt-account-id', 'openai-organization', 'openai-project']) headers.delete(key)
     headers.set('authorization', `Bearer ${request.receipt.accessToken}`)
     request.dispatched = true
-    return observeResponse(await transport(url, { ...options, headers, redirect: 'error' }), request)
+    request.phase = 'transport'
+    let response
+    try { response = await transport(url, { ...options, headers, redirect: 'error' }) }
+    catch (error) { request.transportCode = siwcTransportCode(error?.code ?? error?.cause?.code); throw error }
+    request.httpStatus = response.status
+    request.phase = response.ok ? 'stream' : 'http'
+    return observeResponse(observeSiwcQuotaErrors(response, code => { request.providerCode = code }), request)
   }
   globalThis.fetch = managedFetch
   if (globalThis.fetch !== managedFetch) throw authError('transport-unavailable')
@@ -139,9 +170,21 @@ export function installDshAuthentication(ctx, { authority, models }) {
   const stop = ctx.on('llm/stream', async function* (options, next) {
     if (closed || blocked || globalThis.fetch !== managedFetch || ctx.get('credentials') === undefined) throw authError('admission-required')
     const managed = options.provider === 'openai'
-    if (managed && (!models.includes(options.model) || !options.sessionId || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
+    if (managed && (isAgentLoopRequest(options) !== true || !models.includes(options.model) || !options.sessionId
+      || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
     const receipt = managed ? await authority.begin({ signal: options.signal }) : undefined
-    const request = { managed, receipt, dispatched: false, terminal: false }
+    const request = { managed, receipt, dispatched: false, terminal: false, phase: 'setup' }
+    let reported = false
+    const report = () => {
+      if (!managed || reported) return
+      reported = true
+      const details = { requestId: receipt.requestId, sessionId: options.sessionId, phase: request.phase, terminalSeen: request.terminal,
+        ...(request.httpStatus === undefined ? {} : { httpStatus: request.httpStatus }),
+        ...(request.failureStage ? { failureStage: request.failureStage } : {}), ...(request.lastEventType ? { lastEventType: request.lastEventType } : {}),
+        ...(request.transportCode ? { transportCode: request.transportCode } : {}), ...(request.providerCode ? { providerCode: request.providerCode } : {}) }
+      // Native failure snapshots strip extra fields; log only allowlisted facts, never raw provider errors.
+      try { logger?.warn?.('Managed ChatGPT request failed: %o', details) } catch { /* Diagnostics cannot change settlement. */ }
+    }
     let settled = false
     const settle = async () => {
       if (!managed || settled) return
@@ -149,7 +192,7 @@ export function installDshAuthentication(ctx, { authority, models }) {
       try {
         if (request.terminal || !request.dispatched) await authority.finish(receipt.requestId)
         else await authority.uncertain(receipt.requestId)
-      } catch { blocked = true; throw authError('request-uncertain') }
+      } catch { blocked = true; request.phase = 'settlement'; report(); throw authError('request-uncertain') }
     }
     let iterator
     try {
@@ -161,6 +204,7 @@ export function installDshAuthentication(ctx, { authority, models }) {
           await settle()
           if (!request.terminal) throw authError('request-uncertain')
           if (item.value.reason?.failure) {
+            report()
             yield { type: 'finish', reason: { kind: item.value.reason.kind,
               failure: { code: item.value.reason.kind === 'aborted' ? 'ABORTED' : 'UNKNOWN', message: 'Managed ChatGPT request failed' } } }
             continue
@@ -169,11 +213,11 @@ export function installDshAuthentication(ctx, { authority, models }) {
         yield item.value
       }
     } catch (error) {
-      if (managed) throw authError('request-failed')
+      if (managed) { report(); throw authError('request-failed') }
       throw error
     } finally {
       try { await active.run(request, () => iterator?.return?.()) }
-      finally { await settle() }
+      finally { await settle(); if (request.dispatched && !request.terminal) report() }
     }
   })
   ctx.effect(() => () => {
