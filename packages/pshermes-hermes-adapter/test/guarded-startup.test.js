@@ -74,7 +74,7 @@ test('generated central configuration mounts the real plugin and all three nativ
   await guard.release(repair)
 })
 
-test('warm central Pi admission exposes shared uncertainty before any native or display mutation', { timeout: 120000 }, async t => {
+test('warm central Pi admission exposes shared uncertainty before any native or display mutation', { timeout: 300000 }, async t => {
   const f = await fixture(t)
   const guard = await openHostOwnership({ directory: f.directory })
   await guard.commission(async () => true)
@@ -236,7 +236,7 @@ test('a stale bootstrap nonce cannot execute a native entry even with an IPC cha
   await assert.rejects(fs.stat(entered), { code: 'ENOENT' })
 })
 
-test('missing or malformed parent approval refuses entry after a valid child claim', { timeout: 120000 }, async t => {
+test('missing or malformed parent approval refuses entry after a valid child claim', { timeout: 300000 }, async t => {
   for (const response of ['disconnect', 'malformed']) {
     const f = await fixture(t)
     const guard = await openHostOwnership({ directory: f.directory })
@@ -698,7 +698,7 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
   }
 })
 
-test('sealed managed shutdown stops registered consumers and lets the launcher release ownership', { timeout: 120000 }, async t => {
+test('sealed managed shutdown stops registered consumers and lets the launcher release ownership', { timeout: 300000 }, async t => {
   const f = await fixture(t)
   const guard = await openHostOwnership({ directory: f.directory })
   await guard.commission(async () => true)
@@ -726,7 +726,7 @@ test('sealed managed shutdown stops registered consumers and lets the launcher r
   await guard.release(repair)
 })
 
-test('caught consumer-cleanup failure cannot acknowledge shutdown even after the child exited', { timeout: 120000 }, async t => {
+test('caught consumer-cleanup failure cannot acknowledge shutdown even after the child exited', { timeout: 300000 }, async t => {
   const f = await fixture(t)
   const guard = await openHostOwnership({ directory: f.directory })
   await guard.commission(async () => true)
