@@ -238,7 +238,9 @@ window.__ModuleLoader__.load({
       const adapted = new WeakSet()
       const directoryFor = function (sessionId) {
         const directory = originalDirectoryFor.call(this, sessionId)
-        if ((!sessionId.startsWith('session-pshermes-model-') && !sessionId.startsWith('session-pshermes-pi-')) || adapted.has(directory)) return directory
+        // Routed models must be selectable from any session: choosing one creates the
+        // owned Harness session, which is the only entry point into that route.
+        if (adapted.has(directory)) return directory
         adapted.add(directory)
         const manualPi = sessionId.startsWith('session-pshermes-pi-')
         const nativeCatalog = directory.catalog
