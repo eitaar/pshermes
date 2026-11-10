@@ -31,7 +31,10 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   if (centralAuthentication && !reservation) throw new Error('Managed ChatGPT requires guarded Host ownership')
   const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
   for (const key of Object.keys(childEnv)) {
-    if (key.toUpperCase() === consumerEnvironment || (centralAuthentication && /^(OPENAI_|CHATGPT_|CODEX_)/i.test(key))) delete childEnv[key]
+    // Never let the launching Pi session's identity leak into a managed child: its own
+    // PI_SESSION_FILE/PI_PROVIDER/PI_MODEL would point the child at another conversation.
+    if (key.toUpperCase() === consumerEnvironment || (centralAuthentication && /^(OPENAI_|CHATGPT_|CODEX_)/i.test(key))
+      || (/^PI_/i.test(key) && !['PI_CODING_AGENT_DIR', 'PI_MANAGED_INSTALL_ROOT'].includes(key))) delete childEnv[key]
   }
   if (reservation) Object.assign(childEnv, reservation.environment)
   let child
