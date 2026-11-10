@@ -37,7 +37,7 @@ function record(line) {
 /**
  * Mount the plugin and publish the configured persisted session into the
  * workspace for its directory. It owns no composer and no transport: the
- * standard dsh input stays in place and @pshermes/prompt-router routes it.
+ * standard dsh input stays in place.
  * @param ctx - the Cordis context handed to this plugin.
  * @param config - the profile row's config; `cwd` overrides the work directory.
  */
