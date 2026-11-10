@@ -4,7 +4,8 @@ import { openNativeAuthentication } from './native-auth.js'
 import { createManagedSiwcProvider } from './siwc-node-provider.js'
 
 export default async function (pi) {
-  const failed = () => process.send?.({ type: 'pshermes/siwc-failed', pid: process.pid })
+  // A fixed code per gate: the WebUI shows this reason instead of "not activated".
+  const failed = reason => process.send?.({ type: 'pshermes/siwc-failed', pid: process.pid, reason })
   try {
     const authority = await openNativeAuthentication(process.env.PSHERMES_MODEL_CONFIG_DIR)
     let admitted = false
@@ -31,13 +32,15 @@ export default async function (pi) {
     pi.on('session_start', async (_event, ctx) => {
       try {
         await ctx.modelRegistry.refresh({ allowNetwork: false, providers: ['openai'] })
-        if (ctx.model?.provider !== 'openai' || !ctx.modelRegistry.isUsingOAuth(ctx.model)
-          || ctx.modelRegistry.getProvider('openai')?.auth.oauth?.isSubscription !== true || !await authority.isConfigured()) throw new Error()
-        process.send?.({ type: 'pshermes/siwc-ready', pid: process.pid, provider: ctx.model.provider, model: ctx.model.id })
-      } catch { failed() }
+      } catch { return failed('refresh-refused') }
+      if (ctx.model?.provider !== 'openai') return failed('not-openai')
+      if (!ctx.modelRegistry.isUsingOAuth(ctx.model)) return failed('not-oauth')
+      if (ctx.modelRegistry.getProvider('openai')?.auth.oauth?.isSubscription !== true) return failed('not-subscription')
+      if (!await authority.isConfigured()) return failed('authority-inactive')
+      process.send?.({ type: 'pshermes/siwc-ready', pid: process.pid, provider: ctx.model.provider, model: ctx.model.id })
     })
   } catch {
-    failed()
+    failed('init-refused')
     throw new Error('Managed ChatGPT authentication initialization refused')
   }
 }

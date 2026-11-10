@@ -61,9 +61,12 @@ function waitForAuthentication(child, route) {
       if (error) reject(error)
       else resolve()
     }
-    const exited = () => finish(new Error('Managed Pi authentication was not activated'))
+    const exited = (reason = '') => finish(new Error(`Managed Pi authentication was not activated${reason ? `: ${reason}` : ''}`))
     const message = value => {
       if (value?.type === 'pshermes/consumer-ready') return
+      if (value?.type === 'pshermes/siwc-failed' && value.pid === child.pid) {
+        return exited(/^[a-z-]{1,40}$/.test(value.reason ?? '') ? value.reason : 'refused')
+      }
       if (value?.type !== 'pshermes/siwc-ready' || value.pid !== child.pid || value.provider !== route.provider
         || value.model !== route.model || Object.keys(value).sort().join(',') !== 'model,pid,provider,type') return exited()
       finish()
