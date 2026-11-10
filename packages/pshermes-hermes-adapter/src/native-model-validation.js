@@ -19,9 +19,17 @@ export async function validateNativeConfiguration(plan, dshEntry) {
     Config(rows.find(row => row.id === 'llm-pi-ai').config)
     const root = process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
     const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
-    if (version !== '1.4.0') defect('native.pi', 'verified Pi 1.4.0 installation required')
+    // Pi prunes superseded releases, so an exact version cannot be a contract. The
+    // capability checks below are the real compatibility gate.
+    if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) {
+      defect('native.pi', 'a Pi installation of 1.4.0 or newer is required')
+    }
     const agent = join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent')
     const { ModelsConfigSchema } = await import(pathToFileURL(join(agent, 'dist', 'core', 'model-config.js')))
+    const modelConfigValue = await import(pathToFileURL(join(agent, 'dist', 'core', 'resolve-config-value.js')))
+    if (typeof modelConfigValue.resolveConfigValueOrThrow !== 'function') {
+      defect('native.pi', 'installed Pi cannot resolve a command API key')
+    }
     const nativeRequire = createRequire(join(agent, 'package.json'))
     const { Compile } = await import(pathToFileURL(nativeRequire.resolve('typebox/compile')))
     const pi = plan.writes.find(output => output.file === join(plan.registry.runtimes.pi.directory, 'models.json'))
