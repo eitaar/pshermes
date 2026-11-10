@@ -239,8 +239,9 @@ window.__ModuleLoader__.load({
       const directoryFor = function (sessionId) {
         const directory = originalDirectoryFor.call(this, sessionId)
         // Routed models must be selectable from any session: choosing one creates the
-        // owned Harness session, which is the only entry point into that route.
-        if (adapted.has(directory)) return directory
+        // owned Harness session, which is the only entry point into that route. Only a
+        // directory exposing the ModelDirectory surface can carry that override.
+        if (!directory || typeof directory.store?.update !== 'function' || !directory.catalog || adapted.has(directory)) return directory
         adapted.add(directory)
         const manualPi = sessionId.startsWith('session-pshermes-pi-')
         const nativeCatalog = directory.catalog
