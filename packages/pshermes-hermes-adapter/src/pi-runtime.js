@@ -62,7 +62,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let authenticationError
   let startFailure
   const replyable = error => String(error?.code ?? error?.message ?? error)
-    .slice(0, 120).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
+    .slice(0, 400).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
