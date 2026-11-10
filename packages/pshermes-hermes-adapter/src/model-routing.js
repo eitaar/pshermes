@@ -45,18 +45,22 @@ export function installModelRouting(ctx, config, { createHermes, createPi }) {
       if (harness !== 'dsh' && input.reasoningEffort !== undefined && !table[model].reasoningEfforts?.includes(input.reasoningEffort)) {
         return Response.json({ error: 'Choose a configured reasoning effort for this Hermes model' }, { status: 400, headers })
       }
+      let stage = 'prepare'
       try {
         let result
         if (harness !== 'dsh') {
+          stage = harness
           result = await (harness === 'pi' ? createPi : createHermes)(input.workspaceId, { model, provider,
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
           })
         } else {
+          stage = 'create'
           const sessionId = `session-pshermes-model-${randomUUID()}`
           result = await ctx.sessionController.create({ sessionId,
             ...(input.workspaceId === undefined ? { cwd: config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd() } : { workspaceId: input.workspaceId }),
           })
           if (result.sessionId !== sessionId) throw new Error('Native session identity was not preserved')
+          stage = 'select'
           const { selected } = await ctx.sessionController.selectModel({ sessionId, model, provider,
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
           })
@@ -64,11 +68,19 @@ export function installModelRouting(ctx, config, { createHermes, createPi }) {
             || (input.reasoningEffort !== undefined && selected.reasoningEffort !== input.reasoningEffort)) {
             throw new Error('Native model selection was not preserved')
           }
-          await ctx.sessions.flush(ctx.sessions.get(sessionId))
+          stage = 'flush'
+          const session = ctx.sessions.get(sessionId)
+          if (session === undefined) throw new Error('Native session was not registered')
+          await ctx.sessions.flush(session)
         }
         return Response.json(result, { status: 201, headers })
-      } catch {
-        return Response.json({ error: 'Could not prepare the selected model; no prompt was sent and no fallback was used' }, { status: 503, headers })
+      } catch (error) {
+        // Only a sanitized stage and native code may be logged; provider messages can carry secrets.
+        ctx.logger?.('pshermes')?.warn?.('pshermes: model session preparation failed at %s (%s)', stage,
+          typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,60}$/.test(error.code) ? error.code : 'no-code')
+        // The stage is a fixed vocabulary, never a provider message: safe to expose for support.
+        return Response.json({ error: 'Could not prepare the selected model; no prompt was sent and no fallback was used' },
+          { status: 503, headers: { ...headers, 'x-pshermes-stage': stage } })
       }
     },
   }), 'pshermes.model-session-route')
