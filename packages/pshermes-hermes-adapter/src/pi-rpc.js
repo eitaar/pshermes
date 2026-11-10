@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -15,14 +15,11 @@ const AUTH_EXTENSION = fileURLToPath(new URL('./pi-auth-extension.js', import.me
 export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
   if (centralAuthentication && (!agentDir || modelRoute.provider !== 'openai')) throw new Error('Managed ChatGPT requires its dedicated Pi configuration and OpenAI route')
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
-  const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
-  // Pi prunes superseded releases, so an exact version cannot be a contract. The RPC
-  // handshake below (start, get_state, verifyState) is the real protocol check and
-  // fails loudly on an incompatible release.
-  if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) {
-    throw new Error('Pi adapter requires a Pi RPC installation of 1.4.0 or newer')
-  }
-  const cli = cliPath ?? join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
+  // A configured cliPath or managedRoot can point at a release the user's Pi has
+  // already pruned. Pi prunes superseded releases, so an exact version cannot be a
+  // contract: pick the first configured or default install whose current-version is
+  // 1.4.0 or newer and whose CLI exists, then let the RPC handshake verify it.
+  const cli = await resolvePiCli({ cliPath, roots: [root, process.env.PI_MANAGED_INSTALL_ROOT, join(homedir(), '.pi', 'agent', 'install')] })
   const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     '--extension', CHANGE_EXTENSION,
     ...(centralAuthentication ? ['--no-extensions', '--no-mcp', '--extension', AUTH_EXTENSION] : []),
@@ -56,6 +53,24 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Pi admission and child cleanup failed') }
     throw error
   }
+}
+
+const piCliIn = (root, version) => join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
+
+/** The first configured or default install holding a usable (>= 1.4.0) Pi CLI. */
+export async function resolvePiCli({ cliPath, roots }) {
+  const isFile = async path => { try { await access(path); return true } catch { return false } }
+  if (cliPath && await isFile(cliPath)) return cliPath
+  for (const root of roots) {
+    if (!root) continue
+    try {
+      const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
+      if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) continue
+      const cli = piCliIn(root, version)
+      if (await isFile(cli)) return cli
+    } catch { /* an unusable root is simply not a candidate */ }
+  }
+  throw new Error('Pi adapter requires an installed Pi RPC release of 1.4.0 or newer')
 }
 
 function waitForAuthentication(child, route, stderrTail = () => '') {
