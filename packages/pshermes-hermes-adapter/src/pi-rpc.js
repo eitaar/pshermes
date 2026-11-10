@@ -39,9 +39,13 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
     child = spawn(process.execPath, reservation ? ['--import', new URL('./consumer-bootstrap.js', import.meta.url).href, ...args] : args,
       { cwd, windowsHide: true, env: childEnv, stdio: reservation ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
   } catch (error) { reservation?.fail(error); throw error }
+  // A Pi child that dies before the handshake keeps its only explanation on stderr,
+  // which used to be discarded. Keep a bounded, redacted tail for the refusal.
+  let stderrTail = ''
+  child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-600) })
   const client = connectPi(child, { onUI, onExit })
   try {
-    const ready = centralAuthentication ? waitForAuthentication(child, modelRoute) : Promise.resolve()
+    const ready = centralAuthentication ? waitForAuthentication(child, modelRoute, () => stderrTail) : Promise.resolve()
     await Promise.all([reservation?.adoptNode(child, () => client.closeAndWait()), ready])
     return client
   } catch (error) {
@@ -51,7 +55,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   }
 }
 
-function waitForAuthentication(child, route) {
+function waitForAuthentication(child, route, stderrTail = () => '') {
   return new Promise((resolve, reject) => {
     const finish = error => {
       clearTimeout(timer)
@@ -61,7 +65,12 @@ function waitForAuthentication(child, route) {
       if (error) reject(error)
       else resolve()
     }
-    const exited = (reason = '') => finish(new Error(`Managed Pi authentication was not activated${reason ? `: ${reason}` : ''}`))
+    const exited = (reason = '') => {
+      const detail = (/^[a-z-]{1,40}$/.test(reason) ? reason : '')
+        || stderrTail().split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1)?.slice(0, 160).replace(/(token|key|secret)=\S+/gi, '$1=redacted')
+        || ''
+      finish(new Error(`Managed Pi authentication was not activated${detail ? `: ${detail}` : ''}`))
+    }
     const message = value => {
       if (value?.type === 'pshermes/consumer-ready') return
       if (value?.type === 'pshermes/siwc-failed' && value.pid === child.pid) {
