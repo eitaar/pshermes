@@ -65,10 +65,13 @@ function waitForAuthentication(child, route, stderrTail = () => '') {
       if (error) reject(error)
       else resolve()
     }
+    const died = () => {
+      const lines = stderrTail().split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      const crash = lines.find(line => /^(?:Uncaught\s+)?(?:[A-Z]\w*Error|Error)\b/.test(line)) ?? lines.find(line => /^ERR_/.test(line)) ?? lines.at(-1) ?? ''
+      return crash.slice(0, 200).replace(/(token|key|secret)=\S+/gi, '$1=redacted')
+    }
     const exited = (reason = '') => {
-      const detail = (/^[a-z-]{1,40}$/.test(reason) ? reason : '')
-        || stderrTail().split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1)?.slice(0, 160).replace(/(token|key|secret)=\S+/gi, '$1=redacted')
-        || ''
+      const detail = (/^[a-z-]{1,40}$/.test(reason) ? reason : '') || died()
       finish(new Error(`Managed Pi authentication was not activated${detail ? `: ${detail}` : ''}`))
     }
     const message = value => {
