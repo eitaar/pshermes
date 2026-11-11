@@ -93,8 +93,6 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
           || !(record.outcome === 'unknown' && record.acknowledgment === 'possible-remote-completion-and-billing' && record.owner?.requests?.length
             || record.outcome === 'no-pending-requests' && record.acknowledgment === 'prior-boot-owner-retirement'
               && Array.isArray(record.owner?.requests) && record.owner.requests.length === 0 && record.owner.mode === 'startup'
-            || record.outcome === 'no-pending-requests' && record.acknowledgment === 'aborted-sign-in-retirement'
-              && Array.isArray(record.owner?.requests) && record.owner.requests.length === 0 && record.owner.mode === 'repair'
               && identity(record.owner.host) && authBinding(record.owner.authentication) && record.operator.bootId !== record.bootId)) throw authError('store-invalid')
         validate({ ...base, bootId: record.bootId, owner: record.owner })
         if (record.operator.bootId !== record.bootId && !priorWindowsOwner(record.bootId, record.operator, record.owner)) throw authError('store-invalid')
@@ -254,17 +252,7 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
           } else await tx.commit({ ...tx.state, bootId: self.bootId })
         }
       }
-      if (tx.state.owner !== null) {
-        // An aborted sign-in leaves a launcher-only repair reservation with no host and no
-        // authentication. Nothing can adopt it, so keep it in the audit and take the slot.
-        const stale = tx.state.owner
-        if (stale.mode !== 'repair' || stale.host !== null || stale.authentication !== null
-          || stale.consumers.length || stale.requests.length) throw authError('owner-busy')
-        if (!same(stale.launcher, self) && await alive(stale.launcher)) throw authError('owner-busy')
-        const audit = { id: randomUUID(), at: Date.now(), bootId: tx.state.bootId, operator: self, owner: stale,
-          outcome: 'no-pending-requests', acknowledgment: 'aborted-sign-in-retirement' }
-        await tx.commit({ ...tx.state, owner: null, abandonments: [...(tx.state.abandonments ?? []), audit] })
-      }
+      if (tx.state.owner !== null) throw authError('owner-busy')
       if (mode === 'startup' && await pendingRecoveryRegistration(tx.state)) throw authError('reauth-required')
       const nonce = randomUUID()
       await tx.commit({ ...tx.state, bootId: self.bootId, owner: { nonce, mode, launcher: self, host: null, consumers: [], closing: false, drained: false, authentication: null, requests: [] } })
