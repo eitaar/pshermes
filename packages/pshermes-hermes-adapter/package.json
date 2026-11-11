@@ -1,8 +1,7 @@
 {
   "name": "@pshermes/hermes-adapter",
   "version": "0.0.1",
-  "private": true,
-  "description": "Creates Hermes-owned conversations in dsh and connects them to the native Hermes gateway",
+  "description": "pshermes: use dsh, Pi and Hermes from the dsh WebUI, route by model, share one managed ChatGPT credential",
   "type": "module",
   "main": "src/index.js",
   "exports": {
@@ -16,12 +15,25 @@
   "scripts": {
     "test": "node --test"
   },
-  "bin": { "pshermes": "src/startup.js" },
-  "dependencies": { "openid-client": "6.8.8", "yaml": "^2.8.1" },
-  "files": ["src", "assets", "dsh-layer.yml"],
-  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "bin": {
+    "pshermes": "src/startup.js"
+  },
+  "dependencies": {
+    "openid-client": "6.8.8",
+    "yaml": "^2.8.1"
+  },
+  "files": [
+    "src",
+    "assets",
+    "dsh-layer.yml"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
   "dsh": {
-    "bundle": { "patch": "./dsh-layer.yml" },
+    "bundle": {
+      "patch": "./dsh-layer.yml"
+    },
     "client": {
       "platform": "web",
       "inject": [
