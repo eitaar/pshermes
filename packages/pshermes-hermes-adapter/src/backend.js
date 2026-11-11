@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { prepareManagedConsumer } from './host-lifecycle.js'
+import { inspectSystemProcess, inspectSystemDescendant, terminateSystemProcessTree } from './process-identity.js'
 
 /** Authenticate the native singleton before attaching; never log its token. */
 export async function discoverBackend(environment = process.env) {
@@ -66,24 +69,54 @@ async function hostControl(port, token, action) {
   finally { reader.releaseLock() }
 }
 
+async function waitForProcessExit(identity) {
+  const deadline = performance.now() + 10000
+  for (;;) {
+    const current = await inspectSystemProcess(identity.pid)
+    if (current === null || current.bootId !== identity.bootId || current.started !== identity.started) return
+    if (performance.now() >= deadline) throw new Error('Hermes process exit could not be verified')
+    await delay(50)
+  }
+}
+
 /** Start only when no live owner exists. Shutdown stops only our own process. */
 export async function startBackend(binary, token, log, environment = {}) {
+  const launcher = await prepareManagedConsumer()
+  let native
   let child
   try {
+    if (launcher && process.platform !== 'win32') throw new Error('Guarded Hermes process ownership is not qualified on this platform')
     const attached = await discoverBackend({ ...process.env, ...environment })
-    if (attached) return attached
+    if (attached) {
+      if (launcher) throw new Error('Guarded Hermes cannot attach an unregistered native backend')
+      return attached
+    }
+    native = launcher && await prepareManagedConsumer()
     child = spawn(binary, ['serve', '--host', '127.0.0.1', '--port', '0'], {
       env: { ...process.env, ...environment, HERMES_DASHBOARD_SESSION_TOKEN: token },
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     })
-  } catch (error) { throw error }
+  } catch (error) { launcher?.fail(error); native?.fail(error); throw error }
   let exited = false
   let exitResolve
   const whenExited = new Promise(resolve => { exitResolve = resolve })
   child.once('exit', () => { exited = true; exitResolve() })
   child.once('error', () => { if (!child.pid) { exited = true; exitResolve() } })
+  let launcherIdentity
+  let termination
   const stop = () => {
+    if (launcherIdentity) return termination ??= (async () => {
+      const native = identity && identity.pid !== launcherIdentity.pid ? identity : undefined
+      // The guarded launcher's release proves every process exited; waiting here would
+      // exceed the Host's fixed disposal budget and abort the drain it is waiting for.
+      await terminateSystemProcessTree(launcherIdentity, native, { background: true })
+    })()
     if (exited) return
+    if (launcher) {
+      child.kill()
+      child.stdout.destroy(); child.stderr.destroy()
+      return
+    }
     if (process.platform === 'win32') {
       const killer = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       killer.on('error', error => log.error('Could not stop owned Hermes backend: %s', error.message))
@@ -102,11 +135,13 @@ export async function startBackend(binary, token, log, environment = {}) {
       if (committed?.ok !== true) throw new Error('Hermes retirement was not committed')
     }
     await stop()
+    if (launcherIdentity) return
     let timer
     try {
       await Promise.race([whenExited, new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Hermes launcher exit could not be verified')), 10000)
       })])
+      if (identity) await waitForProcessExit(identity)
     } finally { clearTimeout(timer) }
   })()
   try {
@@ -126,8 +161,17 @@ export async function startBackend(binary, token, log, environment = {}) {
       child.on('error', error => { clearTimeout(timer); reject(error) })
       child.on('exit', () => { clearTimeout(timer); reject(new Error('Hermes exited before readiness')) })
     })
+    if (launcher) {
+      launcherIdentity = await launcher.adopt(child.pid, stopAndWait)
+      const actual = await hostControl(port, token)
+      if (actual?.ok !== true || actual.protocolVersion !== 1 || actual.role !== 'serve'
+        || !Number.isSafeInteger(actual.pid) || actual.pid <= 0) throw new Error('Hermes process identity was not verified')
+      const expected = await inspectSystemDescendant(actual.pid, launcherIdentity)
+      identity = await native.adopt(actual.pid, stopAndWait, expected)
+    }
     return { host: '127.0.0.1', port, token, owned: true, stop, stopAndWait, pid: identity?.pid, exited: () => exited }
   } catch (error) {
+    launcher?.fail(error); native?.fail(error)
     try { await stop(); await stopAndWait() }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Hermes admission and child cleanup failed') }
     throw error
