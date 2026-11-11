@@ -119,6 +119,14 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
       }
       if (mode === 'probe' && inspectProcess === inspectSystemProcess) return snapshots.run({ probe: true }, execute)
       if (process.platform !== 'win32' || inspectProcess !== inspectSystemProcess) return execute()
+      if (!verifyProcesses) {
+        // Receipts still need liveness, but one batch snapshot serves every check inside
+        // this transaction instead of a PowerShell spawn per owner, request and executor.
+        const live = [tx.state.owner?.host?.pid, ...(tx.state.owner?.requests ?? []).flatMap(item => [item.process?.pid, item.executor?.pid])]
+          .filter(pid => pid !== undefined)
+        if (!live.length) return execute()
+        return snapshots.run(await inspectSystemProcesses([...new Set(live)]), execute)
+      }
       const owner = tx.state.owner
       const snapshotOwner = allowPriorBoot && tx.state.bootId !== self.bootId && owner
         && priorWindowsOwner(tx.state.bootId, self, owner) ? null : owner
