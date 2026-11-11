@@ -14,7 +14,7 @@ export async function probeDshOneSend(outcome) {
   const { Context } = await native('cordis')
   const llm = await native('dsh-llm')
   const ctx = new Context()
-  const forks = [], events = [], streams = [], admissions = [], requests = [], finished = [], uncertain = [], diagnostics = [], retryPolicies = []
+  const forks = [], events = [], streams = [], admissions = [], requests = [], diagnostics = [], retryPolicies = []
   const root = process.env.CODEX_CONTRACT_ROOT
   const sessionId = 'one-explicit-send'
   const model = 'gpt-6.1-sol'
@@ -71,8 +71,7 @@ export async function probeDshOneSend(outcome) {
         logger: () => ({ warn: (_format, details) => diagnostics.push(details) }) }, {
         models: [model], isAgentLoopRequest: llm.isAgentLoopRequest,
         authority: { isConfigured: async () => true,
-          begin: async () => { if (uncertain.length) throw Object.assign(new Error('held'), { code: 'auth/request-uncertain' }); const id = String(admissions.length + 1); admissions.push(id); return { requestId: id, accessToken: 'fixture-private-access-' + id } },
-          finish: async id => finished.push(id), uncertain: async id => uncertain.push(id) },
+          admit: async () => { const id = String(admissions.length + 1); admissions.push(id); return { accessToken: 'fixture-private-access-' + id } } },
       })
     } })
     await mount((await native('dsh-agent-loop')).default)
@@ -91,7 +90,7 @@ export async function probeDshOneSend(outcome) {
     await invoke('prompt', { sessionId, requestId: 'one-send', mode: 'queue', content: [{ type: 'text', text: 'One explicit offline input. No tools.' }] })
     await ctx.agents.get(sessionId).whenIdle()
     await delay(200)
-    result = { requests, admissions, finished, uncertain, streams, diagnostics, retryPolicies,
+    result = { requests, admissions, streams, diagnostics, retryPolicies,
       requestHeaders: events.filter(event => event.type === 'request/header').length,
       titleAttempts: events.filter(event => event.type === 'session/title-llm-request').length,
       retries: events.filter(event => event.type === 'llm/retry').length,

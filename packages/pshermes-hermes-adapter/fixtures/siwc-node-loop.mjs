@@ -23,7 +23,9 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
     let body
     try { body = JSON.parse(headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(options.body).toString() : options.body) }
     catch { throw new Error('native synthetic request is not valid JSON') }
-    const bearerMatches = admission ? await admission.matches(headers.get('authorization')) : headers.get('authorization') === 'Bearer ' + (managed && toolCalls ? access + '-renewed' : access)
+    const bearerMatches = admission ? await admission.matches(headers.get('authorization'))
+      : managed ? headers.get('authorization') === 'Bearer fixture-siwc-access-only'
+      : headers.get('authorization') === 'Bearer ' + (toolCalls ? access + '-renewed' : access)
     requests.push({ url: String(url), bearerMatches, body })
     assert(requests.length <= 6, 'unexpected native retry/replay')
     const failing = requests.length > 1 && !['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media'].includes(outcome)
@@ -111,13 +113,8 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
       await mount({ name: 'managed-dsh-auth', apply(child) {
         installDshAuthentication(child, { models: [modelId], isAgentLoopRequest: llm.isAgentLoopRequest, authority: {
           isConfigured: async () => true,
-          begin: async () => {
-            if (uncertain) throw new Error('fixture uncertainty refuses replay')
-            admissions++
-            return { requestId: String(admissions), accessToken: toolCalls ? access + '-renewed' : access }
-          },
-          finish: async () => { settlements++ },
-          uncertain: async () => { uncertain = true },
+          preflight: async () => ({ generation: 'fixture-generation', registrationId: 'fixture-registration' }),
+          admit: async () => { admissions++; return { accessToken: 'fixture-siwc-access-only' } },
         } })
       } })
     }

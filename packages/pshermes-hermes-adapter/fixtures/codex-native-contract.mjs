@@ -19,6 +19,16 @@ function createProbeAuthority({ now, refresh }) {
     stats,
     async status() { stats.statusChecks++; return { state: 'stored', generation, expiresAt: snapshot.expiresAt } },
     readAccessSnapshot() { stats.snapshotReads++; return { ...snapshot } },
+    async isConfigured() { return true },
+    async preflight({ signal } = {}) {
+      const credential = await this.resolve({ expectedGeneration: generation, signal })
+      return { generation: credential.generation, registrationId: 'fixture-registration' }
+    },
+    async admit({ signal } = {}) {
+      const credential = await this.resolve({ expectedGeneration: generation, signal })
+      return { accessToken: credential.apiKey, epoch: credential.expiresAt, expiresAt: credential.expiresAt,
+        generation: credential.generation, registrationId: 'fixture-registration' }
+    },
     replaceGrant() { generation = '22222222-2222-4222-8222-222222222222' },
     async resolve({ expectedGeneration, minimumValidityMs = 300000, signal } = {}) {
       stats.requestChecks++

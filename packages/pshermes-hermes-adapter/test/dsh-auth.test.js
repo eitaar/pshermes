@@ -196,9 +196,7 @@ for (const outcome of ['completed', 'completed-cr', 'completed-no-media', 'compl
   assert.equal(result.toolCalls, completed ? 1 : 0)
   assert.equal(result.requests.length, completed ? 3 : 2)
   assert.equal(result.admissions, result.requests.length)
-  assert.equal(result.settlements, completed ? 3 : outcome === 'failed' ? 2 : 1)
   assert(!JSON.stringify(result).includes('fixture-siwc-access-only'), 'provider errors must not expose access credentials')
-  assert.equal(result.uncertain, outcome === 'truncated')
   for (const request of result.requests) {
     assert.equal(request.bearerMatches, true)
     assert.equal(request.url, 'https://api.openai.com/v1/responses')

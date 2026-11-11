@@ -16,13 +16,10 @@ for (const outcome of ['completed', 'quota-sse', 'http429', 'transport', 'failed
   assert.deepEqual(result.requests[0], { receipt: '1', kind: 'agent-loop', model: 'gpt-6.1-sol', effort: 'high' })
   assert.deepEqual(result.turns, [outcome === 'completed' ? 'completed' : 'error'])
   assert.equal(JSON.stringify(result).includes('fixture-private-access'), false)
-  const uncertain = ['quota-sse', 'transport'].includes(outcome)
-  assert.deepEqual(result.uncertain, uncertain ? ['1'] : [])
-  assert.deepEqual(result.finished, uncertain ? [] : ['1'])
   if (outcome === 'completed') assert.deepEqual(result.diagnostics, [])
   else {
     assert.equal(result.diagnostics.length, 1)
-    const expected = { requestId: '1', sessionId: 'one-explicit-send', phase: outcome === 'transport' ? 'transport' : outcome === 'http429' ? 'http' : 'stream', terminalSeen: ['http429', 'failed'].includes(outcome) }
+    const expected = { sessionId: 'one-explicit-send', phase: outcome === 'transport' ? 'transport' : outcome === 'http429' ? 'http' : 'stream', terminalSeen: ['http429', 'failed'].includes(outcome) }
     if (outcome !== 'transport') expected.httpStatus = outcome === 'http429' ? 429 : 200
     if (outcome === 'quota-sse') Object.assign(expected, { providerCode: 'subscription_sharing_usage_limit_exceeded', failureStage: 'sse-terminal', lastEventType: 'error' })
     if (outcome === 'failed') Object.assign(expected, { providerCode: 'subscription_sharing_workplace_individual_usage_limit_exceeded', lastEventType: 'response.failed' })

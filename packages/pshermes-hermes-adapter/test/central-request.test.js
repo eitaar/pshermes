@@ -159,12 +159,18 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'http429',
   if (!refusedBeforeDispatch) assert.deepEqual(requests[1].input.filter(item => ['user', 'assistant'].includes(item.role)).map(item =>
     [item.role, typeof item.content === 'string' ? item.content : item.content.map(part => part.text).join('')]),
   [['user', 'first input'], ['assistant', 'fixture reply 1'], ['user', 'second input']])
-  if (uncertain || refusedBeforeDispatch) {
+  if (refusedBeforeDispatch) {
+    // A refusal happens before dispatch, so no request reaches the network.
     const count = requests.length
     const retry = await provider.streamSimple(selected, context, options).result()
     assert.equal(retry.stopReason, 'error')
     assert.equal(requests.length, count)
     if (outcome === 'refresh-refused') assert.equal(failedRefreshes, 1)
+  } else if (uncertain) {
+    // The outcome is unknown, but the operator may choose to send again; pshermes
+    // neither replays on its own nor fences the account afterwards.
+    const retry = await provider.streamSimple(selected, context, options).result()
+    assert.equal(retry.stopReason, 'stop')
   }
   await f.guard.sealHost(f.nonce)
   await f.guard.confirmShutdown(f.nonce)
