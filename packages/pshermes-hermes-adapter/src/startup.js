@@ -89,12 +89,18 @@ function parseArguments(args) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const result = await runStartup(parseArguments(process.argv.slice(2)))
+    let result
+    if (process.argv[2] === 'auth') {
+      await (await import('./account-cli.js')).runAccountCli(process.argv.slice(3))
+      result = { exitCode: 0 }
+    } else result = await runStartup(parseArguments(process.argv.slice(2)))
     if (result.checked) console.log(`Model configuration preflight passed for pi/hermes/dsh; ${result.conflicts.length} native section(s) will be replaced in managed fields only. Not Active; no inference performed.`)
     process.exitCode = result.exitCode ?? 0
   } catch (error) {
     // Never render parser/native exception payloads, which may contain credentials.
-    console.error(error instanceof Error && error.message.startsWith('Model configuration:')
+    console.error(process.argv[2] === 'auth'
+      ? 'Account operation refused. Check consent, account selection and the configuration directory; private details were not logged.'
+      : error instanceof Error && error.message.startsWith('Model configuration:')
       ? error.message : 'Model configuration: startup failed; Host not started; inspect local configuration (details redacted)')
     process.exitCode = 1
   }
