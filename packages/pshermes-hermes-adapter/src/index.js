@@ -30,7 +30,11 @@ export async function apply(ctx, config = {}) {
   // so a crash, an aborted sign-in and a reboot all start the same way.
   const startupLock = registryDirectory === undefined ? undefined : await openStartupLock(registryDirectory)
   if (startupLock) {
-    await startupLock.acquire()
+    // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
+    // a plugin loaded into a dsh started any other way takes the lock itself.
+    const inherited = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
+    if (inherited) await startupLock.adopt(inherited)
+    else await startupLock.acquire()
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
   let authority

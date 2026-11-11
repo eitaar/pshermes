@@ -31,14 +31,13 @@ class NodeLease:
         self.reader, self.writer = self.child.stdout, self.child.stdin
         try:
             # Startup includes several fenced OS/store operations, each with its own deadline.
-            receipt = self.read(timeout=90)
-            if set(receipt) != {'requestId', 'accessToken', 'epoch', 'expiresAt', 'generation', 'registrationId'}:
-                raise RuntimeError('Invalid authentication receipt')
-            token = receipt['accessToken']
+            credential = self.read(timeout=90)
+            if set(credential) != {'accessToken', 'epoch', 'expiresAt', 'generation', 'registrationId'}:
+                raise RuntimeError('Invalid authentication credential')
+            token = credential['accessToken']
             if not isinstance(token, str) or not token or any(ord(c) <= 32 or ord(c) == 127 for c in token):
-                raise RuntimeError('Invalid authentication receipt')
+                raise RuntimeError('Invalid authentication credential')
             self.access_token = token
-            self.request_id = receipt['requestId']
         except BaseException:
             self.close()
             raise RuntimeError('Managed authentication refused') from None

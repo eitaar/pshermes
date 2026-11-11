@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { authError } from './central-auth-store.js'
 import { systemBootId } from './central-auth.js'
@@ -19,10 +19,19 @@ export async function openStartupLock(directory) {
   const marker = join(path, 'owner')
   const nonce = randomUUID()
 
-  const readHolder = async () => (await readFile(marker, 'utf8').catch(() => '')).split(NL)
+  const readHolder = async () => {
+    const raw = await readFile(marker, 'utf8').catch(() => '')
+    return raw.split(NL)
+  }
 
   const holderAlive = async () => {
-    const [, pid] = await readHolder()
+    const [owner, pid] = await readHolder()
+    if (owner === '') {
+      // A start that created the directory has not written its marker yet. Only a lock
+      // older than the grace period is a crash between those two steps.
+      const info = await stat(path).catch(() => undefined)
+      return info !== undefined && Date.now() - info.mtimeMs < 5000
+    }
     const holder = Number(pid)
     if (!Number.isSafeInteger(holder) || holder <= 0) return false
     try { process.kill(holder, 0); return true }
@@ -31,6 +40,12 @@ export async function openStartupLock(directory) {
 
   return {
     nonce,
+    /** Adopt a lock this process started and handed over, instead of taking a new one. */
+    async adopt(heldNonce) {
+      const [owner] = await readHolder()
+      if (owner !== heldNonce) throw authError('owner-lost')
+      return heldNonce
+    },
     async acquire() {
       await mkdir(root, { recursive: true, mode: 0o700 })
       for (let attempt = 0; ; attempt += 1) {

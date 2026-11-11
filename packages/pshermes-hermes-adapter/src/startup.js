@@ -18,9 +18,9 @@ export async function runStartup(options, deps = {}) {
   // One pshermes per configuration directory. A lock whose holder is gone is free, so a
   // crash, an aborted sign-in and a reboot all start the same way.
   const lock = await openStartupLock(options.directory)
-  await lock.acquire()
+  const nonce = await lock.acquire()
   try {
-    return await runPreflight(options, deps)
+    return await runPreflight(options, { ...deps, startupLockNonce: nonce })
   } finally {
     await lock.release().catch(() => {})
   }
@@ -45,13 +45,15 @@ async function runPreflight(options, deps) {
   const environmentKey = key => process.platform === 'win32' ? key.toUpperCase() : key
   const managedKeys = new Set(Object.values(plan.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => environmentKey(provider.apiKeyEnv)))
   for (const key of Object.keys(launchEnvironment)) if (managedKeys.has(environmentKey(key))) delete launchEnvironment[key]
-  return (deps.launch ?? launch)({ entry: options.dshEntry, profile: options.profile, args: options.args ?? [],
+  return (deps.launch ?? launch)({ entry: options.dshEntry, profile: options.profile, args: options.args ?? [], startupLockNonce: deps.startupLockNonce,
     env: { ...launchEnvironment, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory },
   })
 }
-function launch({ entry, profile, args, env }) {
+function launch({ entry, profile, args, env, startupLockNonce }) {
   return new Promise((resolveLaunch, reject) => {
-    const child = spawn(process.execPath, [entry, '--profile', profile, ...args], { env, stdio: 'inherit', windowsHide: false })
+    const childEnv = { ...env }
+    if (startupLockNonce) childEnv.PSHERMES_STARTUP_LOCK_NONCE = startupLockNonce
+    const child = spawn(process.execPath, [entry, '--profile', profile, ...args], { env: childEnv, stdio: 'inherit', windowsHide: false })
     const forward = signal => { if (!child.killed) child.kill(signal) }
     const interrupt = () => forward('SIGINT')
     const terminate = () => forward('SIGTERM')
