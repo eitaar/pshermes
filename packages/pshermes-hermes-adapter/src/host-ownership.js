@@ -103,7 +103,7 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
     return state
   }
   const store = await openProtectedStore(join(directory, '.pshermes-ownership'), {
-    validate, initialState: () => ({ version: 1, installation, bootId: self.bootId, commissioned: false, owner: null }),
+    validate, reuseChecker: true, initialState: () => ({ version: 1, installation, bootId: self.bootId, commissioned: false, owner: null }),
   })
   // Process identity is a startup/ownership fence: it matters when an owner, launcher or
   // consumer is admitted or released. A per-request receipt is already fenced by the

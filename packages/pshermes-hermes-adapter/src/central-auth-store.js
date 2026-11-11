@@ -41,6 +41,17 @@ async function protect(path, directory) {
   if (process.platform === 'win32') await run(join(system32, 'icacls.exe'),
     [path, '/inheritance:r', '/grant:r', `*${await sid()}:${directory ? '(OI)(CI)' : ''}(F)`], { timeout: 5000, windowsHide: true })
 }
+// Long-lived stores (the ownership ledger) verify the same directory on every
+// transaction, and spawning PowerShell costs ~1.4 s. They may reuse one helper; a failed
+// check drops it so the next call starts a fresh one. One-shot readers keep spawning.
+let reusedChecker
+async function withReusedAcl(fn) {
+  if (process.platform !== 'win32') return fn(undefined)
+  reusedChecker ??= createWindowsAclChecker(await sid())
+  try { return await fn(reusedChecker) }
+  catch (error) { reusedChecker = undefined; throw error }
+}
+
 async function withAclChecker(fn) {
   const checker = process.platform === 'win32' ? createWindowsAclChecker(await sid()) : undefined
   let failure
@@ -111,7 +122,7 @@ export async function readAuthSnapshot(directory) {
 }
 
 /** Shared private persistence for credential and lifecycle records; neither caller owns the other's state. */
-export async function openProtectedStore(directory, { validate, initialState }) {
+export async function openProtectedStore(directory, { validate, initialState, reuseChecker = false }) {
   if (!isAbsolute(directory)) throw authError('unsafe-path')
   directory = resolve(directory)
   let mayInitialize = false
@@ -161,7 +172,8 @@ export async function openProtectedStore(directory, { validate, initialState }) 
   }
   async function transaction(fn, options) {
     try {
-      return await lock('state', fence => withAclChecker(async checker => {
+      const withChecker = reuseChecker ? withReusedAcl : withAclChecker
+      return await lock('state', fence => withChecker(async checker => {
         let before = await raw(checker)
         if (before === undefined && !mayInitialize) throw authError('store-invalid')
         const initial = before === undefined

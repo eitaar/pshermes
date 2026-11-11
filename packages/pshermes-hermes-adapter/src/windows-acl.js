@@ -38,10 +38,16 @@ export function createWindowsAclChecker(sid) {
     pending = undefined
   })
   const exited = new Promise(resolve => child.once('close', () => { closed = true; fail(); resolve() }))
+  // A shared checker must not pin the event loop while idle; a check re-refs it.
+  child.unref()
+  child.stdin.unref?.()
+  child.stdout.unref?.()
+  child.stderr.unref?.()
   return {
     check(entries) {
       const result = queue.then(() => {
         if (failure || closing) throw failure ?? new Error('Windows permission inspection closed')
+        child.ref()
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => { fail(); child.kill() }, 5000)
           pending = { resolve, reject, timer }
@@ -49,6 +55,7 @@ export function createWindowsAclChecker(sid) {
             error => { if (error) fail() })
         })
       })
+      result.finally(() => { if (!closed) child.unref() }).catch(() => {})
       queue = result.catch(() => {})
       return result
     },
