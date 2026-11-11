@@ -103,9 +103,14 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
   const store = await openProtectedStore(join(directory, '.pshermes-ownership'), {
     validate, initialState: () => ({ version: 1, installation, bootId: self.bootId, commissioned: false, owner: null }),
   })
-  async function transaction(fn, allowPriorBoot = false, mode = 'batch') {
+  // Process identity is a startup/ownership fence: it matters when an owner, launcher or
+  // consumer is admitted or released. A per-request receipt is already fenced by the
+  // owner nonce and the store lock, so it must not pay a PowerShell/WMI round trip
+  // (~550 ms each) on every prompt.
+  async function transaction(fn, allowPriorBoot = false, mode = 'batch', verifyProcesses = true) {
     return store.transaction(async tx => {
       if (tx.state.bootId !== self.bootId && !allowPriorBoot) throw authError('boot-changed')
+      if (!verifyProcesses) return fn(tx)
       const execute = async () => {
         if (!same(await inspect(self.pid), self) || (!same(executor, self) && !same(await inspect(executor.pid), executor))) throw authError('owner-lost')
         return fn(tx)
@@ -309,27 +314,27 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
       await tx.commit({ ...tx.state, owner: { ...owner, requests: [...owner.requests, { id, ticket, process: self, phase: 'reserved',
         ...(!same(executor, self) ? { executor } : {}) }] } })
       return id
-    }),
+    }, false, 'batch', false),
     markRequestDispatched: (nonce, ticket, id) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket)
       const request = ownRequest(owner, ticket, id)
       if (!request || request.phase !== 'reserved') throw authError('request-invalid')
       await assertRequestsKnown(owner)
       await tx.commit({ ...tx.state, owner: { ...owner, requests: owner.requests.map(value => value === request ? { ...value, phase: 'dispatched' } : value) } })
-    }),
+    }, false, 'batch', false),
     markRequestUncertain: (nonce, ticket, id) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket, true)
       const request = ownRequest(owner, ticket, id)
       if (!request || !['dispatched', 'uncertain'].includes(request.phase)) throw authError('request-invalid')
       await tx.commit({ ...tx.state, owner: { ...owner, requests: owner.requests.map(value => value === request ? { ...value, phase: 'uncertain' } : value) } })
-    }),
+    }, false, 'batch', false),
     finishRequest: (nonce, ticket, id) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket, true)
       const request = ownRequest(owner, ticket, id)
       if (!request) throw authError('request-invalid')
       if (request.phase === 'uncertain') throw authError('request-uncertain')
       await tx.commit({ ...tx.state, owner: { ...owner, requests: owner.requests.filter(value => value !== request) } })
-    }),
+    }, false, 'batch', false),
     sealHost: nonce => transaction(async tx => {
       const owner = await hostOwner(tx.state, nonce, true)
       if (!same(owner.host, self)) throw authError('owner-lost')
