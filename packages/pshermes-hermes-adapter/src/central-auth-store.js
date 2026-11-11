@@ -59,6 +59,19 @@ async function withReusedAcl(fn) {
   }
 }
 
+/** A lock whose recorded holder is gone was left by a crash; only that lock is stale. */
+async function staleLock(path) {
+  const marker = join(path, 'owner')
+  const raw = await fs.readFile(marker, 'utf8').catch(() => undefined)
+  if (raw === undefined) return false
+  const pid = Number(raw.split(String.fromCharCode(10))[1])
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return false }
+  catch (error) { if (error.code !== 'ESRCH') return false }
+  await fs.rm(path, { recursive: true, force: true })
+  return true
+}
+
 async function withAclChecker(fn) {
   const checker = process.platform === 'win32' ? createWindowsAclChecker(await sid()) : undefined
   let failure
@@ -166,20 +179,27 @@ export async function openProtectedStore(directory, { validate, initialState, re
     for (;;) {
       bounded.throwIfAborted()
       try { await fs.mkdir(path, { mode: 0o700 }); break }
-      catch (error) { if (error.code !== 'EEXIST') throw authError('lock-failed'); if (!wait) throw authError('login-busy'); await delay(25, undefined, { signal: bounded }) }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw authError('lock-failed')
+        // A lock left by a killed process cannot be released by its owner. The marker
+        // records the holder, so a lock whose holder is gone is stale and may be taken.
+        if (await staleLock(path)) continue
+        if (!wait) throw authError('login-busy')
+        await delay(25, undefined, { signal: bounded })
+      }
     }
     const marker = join(path, 'owner')
     try {
-      await fs.writeFile(marker, nonce, { flag: 'wx', mode: 0o600 })
+      await fs.writeFile(marker, `${nonce}${String.fromCharCode(10)}${process.pid}`, { flag: 'wx', mode: 0o600 })
       const fence = async () => {
         bounded.throwIfAborted()
-        if (await fs.readFile(marker, 'utf8').catch(() => '') !== nonce) throw authError('lock-lost')
+        if ((await fs.readFile(marker, 'utf8').catch(() => '')).split(String.fromCharCode(10))[0] !== nonce) throw authError('lock-lost')
       }
       const result = await fn(fence)
       await fence()
       return result
     } finally {
-      if (await fs.readFile(marker, 'utf8').catch(() => '') === nonce) await fs.rm(path, { recursive: true })
+      if ((await fs.readFile(marker, 'utf8').catch(() => '')).split(String.fromCharCode(10))[0] === nonce) await fs.rm(path, { recursive: true })
     }
   }
   async function transaction(fn, options) {
