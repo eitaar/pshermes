@@ -9,10 +9,8 @@ import { installModelRouting } from './model-routing.js'
 import { createPiRuntime } from './pi-runtime.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
-import { guardOwnedCreation } from './owned-creation.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { installManagedHostLifetime } from './host-lifecycle.js'
 import { initializeHostAuthentication } from './native-auth.js'
 import { hermesAuthenticationEnvironment } from './hermes-auth-configuration.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
@@ -35,7 +33,6 @@ export async function apply(ctx, config = {}) {
     await startupLock.acquire()
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
-  installManagedHostLifetime(ctx)
   let authority
   const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
   if (central) {
@@ -122,12 +119,6 @@ export async function apply(ctx, config = {}) {
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
     mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
   }))
-  guardOwnedCreation(ctx, id => {
-    if (piMappings.deletion(id)) throw new Error('Pi session deletion is pending')
-    if (piHandles.has(id)) return 'pshermes-pi-owned'
-    if (handles.has(id)) return 'pshermes-hermes-owned'
-    return undefined
-  })
   installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
 

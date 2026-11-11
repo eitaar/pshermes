@@ -101,7 +101,8 @@ test('central ChatGPT configuration projects Pi without an API key or fabricated
   assert.deepEqual(plan.environments.pi, { RIVER_API_KEY: 'canonical-test-secret' })
   assert(plan.writes.every(write => !/\$undefined|undefined=|refreshToken|accessToken/.test(write.content)))
   let published = false
-  await assert.rejects(runStartup(f.options, { ...f.deps, publish: async () => { published = true }, launch: async () => ({}) }), /guarded Host/)
+  // ChatGPT configuration without a stored grant refuses before publication.
+  await assert.rejects(runStartup({ ...f.options, stopped: true }, { ...f.deps, publish: async () => { published = true }, launch: async () => ({}) }), /auth\//)
   assert.equal(published, false)
   await publishModelConfiguration(plan)
   assert((await prepareModelConfiguration(f.directory)).writes.every(write => write.before === write.content))
@@ -118,7 +119,6 @@ test('central ChatGPT configuration projects Pi without an API key or fabricated
 test('ChatGPT preflight reads existing grants without initialization, refresh or publication', { timeout: 180000 }, async t => {
   const { createCentralAuth } = await import('../src/central-auth.js')
   const { openAuthStore } = await import('../src/central-auth-store.js')
-  const { openHostOwnership } = await import('../src/host-ownership.js')
   const f = await fixture(t)
   f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
   await f.save()
@@ -135,11 +135,9 @@ test('ChatGPT preflight reads existing grants without initialization, refresh or
         expiresAt: 1, scopes: ['chatgpt.tokens.use.direct'], earliestRefreshAt: null } }),
     refresh: async () => { throw new Error('preflight must not refresh') },
   } })
-  const guard = await openHostOwnership({ directory: f.directory })
-  await guard.commission(async () => true)
   const refuse = async () => {
     await assert.rejects(check(), /auth\//)
-    await assert.rejects(runStartup({ ...f.options, guarded: true }, deps), /auth\//)
+    await assert.rejects(runStartup({ ...f.options, stopped: true }, deps), /auth\//)
     assert.equal(published + launched, 0)
     assert.deepEqual(await Promise.all([f.dsh, join(f.pi, 'models.json'), join(f.hermes, 'config.yaml')].map(path => readFile(path, 'utf8'))), nativeBefore)
   }

@@ -6,19 +6,10 @@ import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { createCentralAuth } from '../src/central-auth.js'
-import { openHostOwnership } from '../src/host-ownership.js'
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'pshermes-request-authority-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
-  const identities = new Map([[process.pid, { pid: process.pid, started: 'launcher', bootId: 'boot-1' }],
-    [100000201, { pid: 100000201, started: 'host', bootId: 'boot-1' }]])
-  const open = processId => openHostOwnership({ directory }, { processId, inspectProcess: async pid => identities.get(pid) ?? null })
-  const launcher = await open(process.pid)
-  await launcher.commission(async () => true)
-  const nonce = await launcher.reserve('startup')
-  const guard = await open(100000201)
-  await guard.claimHost(nonce)
   let now = 1700000000000
   let refreshes = 0
   const tokens = (accessToken, refreshToken, expiresAt) => ({ accessToken, refreshToken, expiresAt,
@@ -31,8 +22,7 @@ async function fixture(t) {
   const auth = await createCentralAuth({ directory: join(directory, 'auth'), provider, now: () => now, bootId: async () => 'boot-1' })
   const status = await auth.login({ expectedGeneration: (await auth.status()).generation })
   const binding = { generation: status.generation, registrationId: status.active }
-  await guard.bindAuthentication(nonce, binding)
-  return { auth, guard, nonce, binding, launcher, identities, provider,
+  return { auth, binding, provider, directory,
     advance() { now += 400000 }, refreshes: () => refreshes, now: () => now }
 }
 
@@ -42,8 +32,6 @@ test('input admission returns only the account binding and leaves no dispatched 
   const authority = createCredentialAuthority(f)
   assert.deepEqual(await authority.preflight(), f.binding)
   assert.equal(f.refreshes(), 0)
-  await f.guard.sealHost(f.nonce)
-  await f.guard.confirmShutdown(f.nonce)
 })
 
 for (const failure of ['refresh', 'replacement', 'cancelled']) test(`input admission refuses ${failure} before native mutation without leaving a provider request`, async t => {
@@ -65,8 +53,6 @@ for (const failure of ['refresh', 'replacement', 'cancelled']) test(`input admis
       : error.code === (failure === 'refresh' ? 'auth/refresh-uncertain' : 'auth/adoption-required')
   })
   assert.equal(mutations, 0)
-  await f.guard.sealHost(f.nonce)
-  await f.guard.confirmShutdown(f.nonce)
   if (failure === 'refresh') assert.equal((await f.auth.status()).state, 'reauth-required')
 })
 
@@ -172,8 +158,6 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'http429',
     const retry = await provider.streamSimple(selected, context, options).result()
     assert.equal(retry.stopReason, 'stop')
   }
-  await f.guard.sealHost(f.nonce)
-  await f.guard.confirmShutdown(f.nonce)
 })
 
 test('the credential authority renews once and hands out access-only credentials', async t => {
@@ -191,8 +175,4 @@ test('the credential authority renews once and hands out access-only credentials
     assert.equal(credential.generation, f.binding.generation)
     assert.equal(credential.registrationId, f.binding.registrationId)
   }
-  await f.guard.sealHost(f.nonce)
-  await f.guard.confirmShutdown(f.nonce)
-  f.identities.delete(100000201)
-  await f.launcher.release(f.nonce, { requireShutdown: true })
 })

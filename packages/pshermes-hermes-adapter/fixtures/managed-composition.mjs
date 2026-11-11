@@ -6,7 +6,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stringify, parse } from 'yaml'
 import * as adapter from '../src/index.js'
 import * as publication from '../../pshermes-session/src/index.js'
-import { shutdownManagedHost } from '../src/host-lifecycle.js'
 import { createCentralAuth } from '../src/central-auth.js'
 import { openAuthStore } from '../src/central-auth-store.js'
 
@@ -124,6 +123,5 @@ export async function runComposition(root, entry, python, source, piCli, managed
     await fs.writeFile(join(root, 'composition-result.json'), JSON.stringify({ plugin: true, hermes: true, pi: true, concurrentDsh: true, refused: true }))
   } finally {
     for (const fork of forks.toReversed()) await fork.dispose()
-    await shutdownManagedHost()
   }
 }
