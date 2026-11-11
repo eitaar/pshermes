@@ -137,12 +137,11 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
   const originalResolve = credentials.resolve
   const descriptor = Object.getOwnPropertyDescriptor(credentials, 'resolve')
   let closed = false
-  let blocked = false
   const resolve = async function (reference, ...args) {
     if (reference !== dshAccessReference) return originalResolve.call(this, reference, ...args)
-    if (closed || blocked) throw authError('admission-required')
+    if (closed) throw authError('admission-required')
     const request = active.getStore()
-    if (request?.managed) return { value: request.receipt.accessToken, source: 'pshermes-central' }
+    if (request?.managed) return { value: request.credential.accessToken, source: 'pshermes-central' }
     return await authority.isConfigured() ? { value: 'pshermes-central-siwc', source: 'pshermes-central' } : undefined
   }
   async function managedFetch(url, options = {}) {
@@ -151,10 +150,10 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
       if (!request && String(url) === endpoint) throw authError('admission-required')
       return transport(url, options)
     }
-    if (closed || blocked || request.dispatched || String(url) !== endpoint || options.method !== 'POST') throw authError('route-invalid')
+    if (closed || request.dispatched || String(url) !== endpoint || options.method !== 'POST') throw authError('route-invalid')
     const headers = new Headers(options.headers)
     for (const key of ['x-api-key', 'api-key', 'chatgpt-account-id', 'openai-organization', 'openai-project']) headers.delete(key)
-    headers.set('authorization', `Bearer ${request.receipt.accessToken}`)
+    headers.set('authorization', `Bearer ${request.credential.accessToken}`)
     request.dispatched = true
     request.phase = 'transport'
     let response
@@ -168,31 +167,22 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
   if (globalThis.fetch !== managedFetch) throw authError('transport-unavailable')
   credentials.resolve = resolve
   const stop = ctx.on('llm/stream', async function* (options, next) {
-    if (closed || blocked || globalThis.fetch !== managedFetch || ctx.get('credentials') === undefined) throw authError('admission-required')
+    if (closed || globalThis.fetch !== managedFetch || ctx.get('credentials') === undefined) throw authError('admission-required')
     const managed = options.provider === 'openai'
     if (managed && (isAgentLoopRequest(options) !== true || !models.includes(options.model) || !options.sessionId
       || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
-    const receipt = managed ? await authority.begin({ signal: options.signal }) : undefined
-    const request = { managed, receipt, dispatched: false, terminal: false, phase: 'setup' }
+    const credential = managed ? await authority.admit({ signal: options.signal }) : undefined
+    const request = { managed, credential, dispatched: false, terminal: false, phase: 'setup' }
     let reported = false
     const report = () => {
       if (!managed || reported) return
       reported = true
-      const details = { requestId: receipt.requestId, sessionId: options.sessionId, phase: request.phase, terminalSeen: request.terminal,
+      const details = { sessionId: options.sessionId, phase: request.phase, terminalSeen: request.terminal,
         ...(request.httpStatus === undefined ? {} : { httpStatus: request.httpStatus }),
         ...(request.failureStage ? { failureStage: request.failureStage } : {}), ...(request.lastEventType ? { lastEventType: request.lastEventType } : {}),
         ...(request.transportCode ? { transportCode: request.transportCode } : {}), ...(request.providerCode ? { providerCode: request.providerCode } : {}) }
       // Native failure snapshots strip extra fields; log only allowlisted facts, never raw provider errors.
       try { logger?.warn?.('Managed ChatGPT request failed: %o', details) } catch { /* Diagnostics cannot change settlement. */ }
-    }
-    let settled = false
-    const settle = async () => {
-      if (!managed || settled) return
-      settled = true
-      try {
-        if (request.terminal || !request.dispatched) await authority.finish(receipt.requestId)
-        else await authority.uncertain(receipt.requestId)
-      } catch { blocked = true; request.phase = 'settlement'; report(); throw authError('request-uncertain') }
     }
     let iterator
     try {
@@ -201,7 +191,6 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
         const item = await active.run(request, () => iterator.next())
         if (item.done) break
         if (managed && item.value.type === 'finish') {
-          await settle()
           if (!request.terminal) throw authError('request-uncertain')
           if (item.value.reason?.failure) {
             report()
@@ -217,7 +206,7 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
       throw error
     } finally {
       try { await active.run(request, () => iterator?.return?.()) }
-      finally { await settle(); if (request.dispatched && !request.terminal) report() }
+      finally { if (request.dispatched && !request.terminal) report() }
     }
   })
   ctx.effect(() => () => {

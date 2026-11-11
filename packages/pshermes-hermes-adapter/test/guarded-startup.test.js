@@ -74,70 +74,6 @@ test('generated central configuration mounts the real plugin and all three nativ
   await guard.release(repair)
 })
 
-test('warm central Pi admission exposes shared uncertainty before any native or display mutation', { timeout: 300000 }, async t => {
-  const f = await fixture(t)
-  const guard = await openHostOwnership({ directory: f.directory })
-  await guard.commission(async () => true)
-  const auth = await createCentralAuth({ directory: join(f.directory, '.pshermes-auth'), provider: {
-    login: async () => ({ clientId: 'fixture-issued-client', issuer: 'https://auth.openai.com', subject: 'fixture-subject', email: '',
-      tokens: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id',
-        expiresAt: Date.now() + 3600000, scopes: ['chatgpt.tokens.use.direct'], earliestRefreshAt: null } }),
-  } })
-  await auth.login({ expectedGeneration: (await auth.status()).generation })
-  await fs.writeFile(f.options.dshEntry, `
-    import assert from 'node:assert/strict';
-    import {initializeHostAuthentication} from ${JSON.stringify(new URL('../src/native-auth.js', import.meta.url).href)};
-    import {createPiRuntime} from ${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)};
-    globalThis.fetch=()=>{throw new Error('No network allowed in warm admission fixture')};
-    const authority=await initializeHostAuthentication(${JSON.stringify(f.directory)});
-    let saved;
-    let starts=0;
-    const events=[];
-    const native=[];
-    const calls=[];
-    const session={header:{cwd:${JSON.stringify(f.directory)}},append:(...args)=>events.push(args)};
-    const runtime=createPiRuntime({sessions:{get:()=>session,flush:async()=>{}},
-      sessionQuery:{readSession:async()=>({events:structuredClone(events)})}},
-      {sessionId:'warm-central-view',modelRegistryDir:${JSON.stringify(f.directory)},
-        modelRoute:{provider:'openai',model:'gpt-6.1-sol',reasoningEffort:'high'},
-        modelRoutes:{'gpt-6.1-sol':{harness:'pi',provider:'openai',reasoningEfforts:['high']}},
-        pi:{centralAuthentication:true}},
-      {mappings:{get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}},startPi:async()=>{
-        starts++;
-        return {close(){},request:async(type)=>{
-          calls.push(type);
-          if(type==='get_state')return {sessionId:saved.storedId,model:{provider:'openai',id:'gpt-6.1-sol'},
-            thinkingLevel:'high',isStreaming:false,isCompacting:false,pendingMessageCount:0};
-          if(type==='get_entries')return {entries:structuredClone(native),leafId:null};
-          assert.equal(type,'set_thinking_level','no prompt may reach native RPC');
-        }};
-      }},()=>assert.fail('No display stream may be emitted'));
-    try {
-      await runtime.start();
-      assert.equal((await runtime.readSettings()).status,'ready');
-      const before=structuredClone({saved,events,native,calls});
-      const receipt=await authority.begin();
-      await authority.uncertain(receipt.requestId);
-      await assert.rejects(runtime.submit({requestId:'blocked-warm-input',content:[{type:'text',text:'Never dispatch this fixture input'}]}),
-        {code:'auth/request-uncertain'});
-      assert.deepEqual({saved,events,native,calls},before);
-      assert.equal(starts,1,'reuse the warm startup promise, do not reopen the child');
-      const settings=await runtime.readSettings();
-      assert.equal(settings.status,'ready','RPC availability is distinct from central admission');
-      assert.equal(settings.authenticationError,'auth/request-uncertain');
-      assert.equal(settings.recoveryRequired,undefined,'a central hold is not a native discardable turn');
-      await assert.rejects(runtime.discard(),/No unknown-outcome Pi turn to discard/);
-      assert.deepEqual({saved,events,native,calls},before);
-      await assert.rejects(authority.preflight(),{code:'auth/request-uncertain'});
-    } finally {runtime.dispose()}
-  `)
-  const result = await runStartup(f.options, { ...f.deps, launch: undefined })
-  assert.equal(result.exitCode, 0, 'guarded child must complete all warm-admission assertions')
-  assert.equal(result.ownershipRetained, true, 'synthetic uncertainty must remain fenced')
-  const state = JSON.parse(await fs.readFile(join(f.directory, '.pshermes-ownership/state.json'), 'utf8'))
-  assert.deepEqual(state.owner.requests.map(request => request.phase), ['uncertain'])
-})
-
 test('guarded startup reserves before preparation and retains ownership after an unqualified launch', async t => {
   const f = await fixture(t)
   const guard = await openHostOwnership({ directory: f.directory })
@@ -276,22 +212,9 @@ test('direct adapter initialization refuses a guarded installation before native
   assert.equal(touched, false)
 })
 
-for (const mode of ['direct', 'helper', 'settlement-failure']) test(`an adopted native child obtains access-only central credentials under real Host ownership (${mode})`, { timeout: 300000 }, async t => {
+for (const mode of ['direct', 'helper']) test(`an adopted native child obtains access-only central credentials under real Host ownership (${mode})`, { timeout: 300000 }, async t => {
   const delegated = mode !== 'direct'
-  const failing = mode === 'settlement-failure'
   const f = await fixture(t)
-  const fault = join(f.directory, 'settlement-fault.mjs')
-  await fs.writeFile(fault, `
-    import fs from 'node:fs'; import {resolve} from 'node:path';
-    const rename=fs.promises.rename;
-    fs.promises.rename=async(from,to)=>{
-      if(resolve(to)===${JSON.stringify(join(f.directory, '.pshermes-ownership', 'state.json'))}) {
-        const next=JSON.parse(await fs.promises.readFile(from,'utf8'));
-        if(next.owner?.requests.some(request=>request.phase==='uncertain')) throw new Error('fixture settlement write refused');
-      }
-      return rename(from,to);
-    };
-  `)
   const guard = await openHostOwnership({ directory: f.directory })
   await guard.commission(async () => true)
   const auth = await createCentralAuth({ directory: join(f.directory, '.pshermes-auth'), provider: {
@@ -310,26 +233,17 @@ for (const mode of ['direct', 'helper', 'settlement-failure']) test(`an adopted 
     import { createInterface } from 'node:readline';
     import { openNativeAuthentication } from ${JSON.stringify(nativeAuth)};
     ${delegated ? `
-    const helper = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(`import {spawn} from 'node:child_process'; import {once} from 'node:events'; const child=spawn(process.execPath, [${JSON.stringify(fileURLToPath(new URL('../src/hermes-auth-helper.mjs', import.meta.url)))},${JSON.stringify(f.directory)}], {stdio:'inherit'}); process.exitCode=(await once(child,'exit'))[0]??1;`)}], {stdio:['pipe','pipe','inherit'], env:{...process.env,${failing ? `NODE_OPTIONS:${JSON.stringify('--import=' + new URL('file:///' + fault.replaceAll('\\', '/')).href)}` : ''}}});
+    const helper = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(`import {spawn} from 'node:child_process'; import {once} from 'node:events'; const child=spawn(process.execPath, [${JSON.stringify(fileURLToPath(new URL('../src/hermes-auth-helper.mjs', import.meta.url)))},${JSON.stringify(f.directory)}], {stdio:'inherit'}); process.exitCode=(await once(child,'exit'))[0]??1;`)}], {stdio:['pipe','pipe','inherit']});
     const exited = once(helper,'exit');
     const lines = createInterface({input:helper.stdout})[Symbol.asyncIterator]();
     const authority = {
       isConfigured: async()=>true,
-      begin: async()=>JSON.parse((await lines.next()).value),
-      finish: async requestId=>{
-        helper.stdin.end(JSON.stringify({operation:${JSON.stringify(failing ? 'uncertain' : 'finish')},requestId})+'\\n');
-        ${failing ? `assert.equal((await lines.next()).done,true);
-        assert.equal((await exited)[0],1);
-        const peer=await openNativeAuthentication(${JSON.stringify(f.directory)});
-        await assert.rejects(()=>peer.preflight(),{code:'auth/request-uncertain'});`
-          : `assert.deepEqual(JSON.parse((await lines.next()).value),{ok:true}); assert.equal((await exited)[0],0);`}
-      },
+      admit: async()=>JSON.parse((await lines.next()).value),
     };` : `const authority = await openNativeAuthentication(${JSON.stringify(f.directory)});`}
     assert.equal(await authority.isConfigured(), true);
-    const receipt = await authority.begin();
-    assert.deepEqual(Object.keys(receipt).sort(), ['accessToken','epoch','expiresAt','generation','registrationId','requestId']);
-    assert.equal(receipt.accessToken === 'fixture-access', true);
-    await authority.finish(receipt.requestId);
+    const credential = await authority.admit();
+    assert.deepEqual(Object.keys(credential).sort(), ['accessToken','epoch','expiresAt','generation','registrationId']);
+    assert.equal(credential.accessToken === 'fixture-access', true);
   `)
   await fs.writeFile(f.options.dshEntry, `
     import assert from 'node:assert/strict';
@@ -348,13 +262,11 @@ for (const mode of ['direct', 'helper', 'settlement-failure']) test(`an adopted 
       await reservation.adoptNode(child, stop);
       const [code] = await exited;
       assert.equal(code, 0);
-      ${failing ? 'await assert.rejects(()=>shutdownManagedHost());' : 'await shutdownManagedHost();'}
+      await shutdownManagedHost();
     } finally { await stop() }
   `)
   const result = await runStartup(f.options, { ...f.deps, launch: undefined })
   assert.equal(result.exitCode, 0)
-  if (failing) await assert.rejects(guard.reserve('repair'), { code: 'auth/owner-busy' })
-  else { const repair = await guard.reserve('repair'); await guard.release(repair) }
 })
 
 test('offline Pi preload survives dispatcher replacement and refuses socket access', { timeout: 30000 }, async t => {

@@ -340,60 +340,6 @@ test('Windows prior-boot proof rejects inequality alone, future boots and invali
   assert.equal(await fs.readFile(f.file, 'utf8'), f.before)
 })
 
-test('public recovery retires only exited real owner identities and preserves authentication and histories', { timeout: 120000 }, async t => {
-  const directory = await fs.mkdtemp(join(tmpdir(), 'pshermes-recovery-cli-'))
-  t.after(() => fs.rm(directory, { recursive: true, force: true }))
-  const entry = join(directory, 'fixture.mjs')
-  await fs.writeFile(entry, `
-    import fs from 'node:fs/promises';
-    import {fork} from 'node:child_process';
-    import {once} from 'node:events';
-    import {openHostOwnership} from ${JSON.stringify(new URL('../src/host-ownership.js', import.meta.url).href)};
-    import {createCentralAuth} from ${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)};
-    import {initializeHostAuthentication} from ${JSON.stringify(new URL('../src/native-auth.js', import.meta.url).href)};
-    globalThis.fetch=()=>{throw new Error('External network forbidden')};
-    const directory=${JSON.stringify(directory)};
-    const guard=await openHostOwnership({directory});
-    if(process.argv[2]==='host'){
-      await guard.claimHost(process.argv[3]);
-      const authority=await initializeHostAuthentication(directory);
-      const receipt=await authority.begin();
-      await authority.uncertain(receipt.requestId);
-      await fs.writeFile(directory+'/request.json',JSON.stringify({id:receipt.requestId}));
-      process.disconnect();
-    }else{
-      await guard.commission(async()=>true);
-      const auth=await createCentralAuth({directory:directory+'/.pshermes-auth',provider:{login:async()=>({
-        clientId:'fixture-client',issuer:'https://auth.openai.com',subject:'fixture-subject',email:'',
-        tokens:{accessToken:'private-fixture-access',refreshToken:'private-fixture-refresh',idToken:'private-fixture-id',
-          expiresAt:Date.now()+3600000,scopes:['chatgpt.tokens.use.direct'],earliestRefreshAt:null}})}});
-      await auth.login({expectedGeneration:(await auth.status()).generation});
-      const nonce=await guard.reserve('startup');
-      const child=fork(${JSON.stringify(entry)},['host',nonce],{stdio:['ignore','ignore','inherit','ipc']});
-      const [code]=await once(child,'exit');
-      if(code!==0)throw new Error('Synthetic owner failed');
-    }
-  `)
-  const run = promisify(execFile)
-  await run(process.execPath, [entry], { timeout: 80000 })
-  const id = JSON.parse(await fs.readFile(join(directory, 'request.json'), 'utf8')).id
-  const authFile = join(directory, '.pshermes-auth/state.json')
-  const before = await fs.readFile(authFile, 'utf8')
-  await fs.writeFile(join(directory, 'native-history.jsonl'), 'retained fixture history\n')
-  const { stdout, stderr } = await run(process.execPath, [fileURLToPath(new URL('../src/startup.js', import.meta.url)),
-    'recover', 'abandon', '--config-dir', directory, '--request', id, '--acknowledge-possible-remote-completion-and-billing'], { timeout: 30000 })
-  const result = JSON.parse(stdout)
-  assert.deepEqual(result.requestIds, [id])
-  assert.equal(result.outcome, 'unknown')
-  assert.doesNotMatch(stdout + stderr, /private-|accessToken|refreshToken|nonce/)
-  assert.equal(await fs.readFile(authFile, 'utf8'), before)
-  assert.equal(await fs.readFile(join(directory, 'native-history.jsonl'), 'utf8'), 'retained fixture history\n')
-  const state = JSON.parse(await fs.readFile(join(directory, '.pshermes-ownership/state.json'), 'utf8'))
-  assert.equal(state.owner, null)
-  assert.equal(state.abandonments[0].owner.requests[0].id, id)
-  assert.equal(state.abandonments[0].owner.requests[0].phase, 'uncertain')
-})
-
 test('request abandonment checks real protected authentication and never changes its bytes', async t => {
   const f = await fixture(t, true)
   const file = join(f.directory, '.pshermes-auth/state.json')

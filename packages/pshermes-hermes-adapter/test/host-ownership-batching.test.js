@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { registerHooks } from 'node:module'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
-import { createRequestAuthority } from '../src/central-request.js'
 import { createCentralAuth, inspectAbandonmentAuthentication } from '../src/central-auth.js'
 
 // Module mocking preserves the native-default identity comparison that enables Windows batching.
@@ -248,9 +247,6 @@ test('owner-null second reboot excludes simultaneous public logins, startup and 
       createAuth: async () => assert.fail('Competing auth must not open'), write: () => {},
     }), { code: 'auth/owner-busy' })
     await assert.rejects(f.guard.reserve('startup'), { code: 'auth/owner-busy' })
-    const stale = createRequestAuthority({ guard: f.guard, nonce: f.owner.nonce, ticket: 'fixture-consumer',
-      binding: f.owner.authentication, auth: { resolve: async () => assert.fail('Stale native authority cannot refresh') } })
-    await assert.rejects(stale.begin(), { code: 'auth/owner-lost' })
   } finally { release() }
   await assert.rejects(login, { code: 'auth/operation-failed' })
   assert.equal(await fs.readFile(f.authFile, 'utf8'), f.authBefore)

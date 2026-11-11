@@ -66,20 +66,11 @@ class NodeLease:
         self.writer.close()
         self.reader.close()
 
-    def settle(self, operation):
-        try:
-            self.writer.write(json.dumps({'operation': operation, 'requestId': self.request_id}) + '\n')
-            self.writer.flush()
-            if self.read() != {'ok': True}:
-                raise RuntimeError('Authentication settlement refused')
-        finally:
-            self.close()
-
     def finish(self):
-        self.settle('finish')
+        self.close()
 
     def uncertain(self):
-        self.settle('uncertain')
+        self.close()
 
 
 open_lease = NodeLease
@@ -94,7 +85,6 @@ class PlanStream:
         try:
             for event in self.response:
                 if event.type in ('response.completed', 'response.failed', 'response.incomplete'):
-                    self.lease.finish()
                     self.settled = True
                     if event.type != 'response.completed':
                         raise RuntimeError('Managed ChatGPT request failed')

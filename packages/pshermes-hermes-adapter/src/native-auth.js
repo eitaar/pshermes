@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { authError } from './central-auth-store.js'
 import { createCentralAuth } from './central-auth.js'
-import { createRequestAuthority } from './central-request.js'
+import { createCredentialAuthority } from './central-request.js'
 import { openHostOwnership } from './host-ownership.js'
 
 async function open(directory, initialize, requestOwnerPid) {
@@ -17,10 +17,7 @@ async function open(directory, initialize, requestOwnerPid) {
   const binding = { generation: status.generation, registrationId: status.active }
   if (initialize) await guard.bindAuthentication(context.nonce, binding)
   else if (binding.generation !== context.binding.generation || binding.registrationId !== context.binding.registrationId) throw authError('adoption-required')
-  return createRequestAuthority({ guard, ...context, binding, auth,
-    // If a dispatched outcome cannot be recorded, death of its OS owner fences every peer.
-    onSettlementFailure: () => process.exit(1),
-  })
+  return createCredentialAuthority({ binding, auth })
 }
 
 export const initializeHostAuthentication = directory => open(directory, true)

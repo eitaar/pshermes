@@ -37,47 +37,19 @@ async function fixture(t) {
 }
 
 test('input admission returns only the account binding and leaves no dispatched provider request', async t => {
-  const { createRequestAuthority } = await import('../src/central-request.js')
+  const { createCredentialAuthority } = await import('../src/central-request.js')
   const f = await fixture(t)
-  const authority = createRequestAuthority({ ...f, ticket: null })
+  const authority = createCredentialAuthority(f)
   assert.deepEqual(await authority.preflight(), f.binding)
   assert.equal(f.refreshes(), 0)
   await f.guard.sealHost(f.nonce)
   await f.guard.confirmShutdown(f.nonce)
 })
 
-test('failed uncertainty publication poisons admission and invokes native fail-closed termination', async t => {
-  const { createRequestAuthority } = await import('../src/central-request.js')
-  const f = await fixture(t)
-  let terminated = false
-  const authority = createRequestAuthority({ ...f, ticket: null,
-    guard: { ...f.guard, markRequestUncertain: async () => { throw new Error('fixture publication failed') } },
-    onSettlementFailure: () => { terminated = true; f.identities.delete(100000201) } })
-  const receipt = await authority.begin()
-  await assert.rejects(authority.uncertain(receipt.requestId), /fixture publication failed/)
-  assert.equal(terminated, true)
-  await assert.rejects(authority.begin(), { code: 'auth/request-uncertain' })
-  const peer = createRequestAuthority({ ...f, ticket: null })
-  await assert.rejects(peer.begin(), { code: 'auth/owner-lost' })
-  await assert.rejects(f.launcher.reserve('repair'), { code: 'auth/owner-busy' })
-})
-
-test('an issued receipt with an uncertain provider outcome refuses reuse and normal shutdown', async t => {
-  const { createRequestAuthority } = await import('../src/central-request.js')
-  const f = await fixture(t)
-  const authority = createRequestAuthority({ ...f, ticket: null })
-  const receipt = await authority.begin()
-  await authority.uncertain(receipt.requestId)
-  await assert.rejects(authority.begin(), { code: 'auth/request-uncertain' })
-  await assert.rejects(authority.finish(receipt.requestId), { code: 'auth/request-uncertain' })
-  await f.guard.sealHost(f.nonce)
-  await assert.rejects(f.guard.confirmShutdown(f.nonce), { code: 'auth/owner-busy' })
-})
-
 for (const failure of ['refresh', 'replacement', 'cancelled']) test(`input admission refuses ${failure} before native mutation without leaving a provider request`, async t => {
-  const { createRequestAuthority } = await import('../src/central-request.js')
+  const { createCredentialAuthority } = await import('../src/central-request.js')
   const f = await fixture(t)
-  const authority = createRequestAuthority({ ...f, ticket: null })
+  const authority = createCredentialAuthority(f)
   let signal
   if (failure === 'refresh') {
     f.advance()
@@ -101,10 +73,10 @@ for (const failure of ['refresh', 'replacement', 'cancelled']) test(`input admis
 for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'http429', 'quota-sse', 'http500', 'transport-lost', 'refresh-refused', 'background', 'wrong-route']) test(`managed provider ${outcome} preserves native request boundaries and metadata does not refresh`, {
   skip: !process.env.PSHERMES_PI_CLI, timeout: 180000,
 }, async t => {
-  const { createRequestAuthority } = await import('../src/central-request.js')
+  const { createCredentialAuthority } = await import('../src/central-request.js')
   const { createManagedSiwcProvider } = await import('../src/siwc-node-provider.js')
   const f = await fixture(t)
-  const authority = createRequestAuthority({ ...f, ticket: null })
+  const authority = createCredentialAuthority(f)
   const root = dirname(dirname(dirname(process.env.PSHERMES_PI_CLI)))
   const aiRoot = join(dirname(root), 'pi-ai/dist')
   const { lazyStream, normalizeContext } = await import(pathToFileURL(join(aiRoot, 'index.js')))
@@ -174,9 +146,8 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'http429',
   if (['http401', 'http429', 'quota-sse', 'http500', 'transport-lost'].includes(outcome)) {
     assert.equal(second.errorMessage, 'Managed ChatGPT request failed')
     assert.equal(JSON.stringify(second).includes('fixture-access-renewed'), false, 'provider errors must not expose the access token')
-    const peer = createRequestAuthority({ ...f, ticket: null })
-    if (uncertain) await assert.rejects(peer.preflight(), { code: 'auth/request-uncertain' })
-    else await peer.preflight()
+    const peer = createCredentialAuthority(f)
+    await peer.preflight()
     if (outcome === 'http429') assert.deepEqual(second.pshermesRequestFailure, { phase: 'http', httpStatus: 429, terminalSeen: true })
     // The raw observer sees this code before the pinned SDK swallows the named SSE error; it does not infer settlement.
     if (outcome === 'quota-sse') assert.deepEqual(second.pshermesRequestFailure, { phase: 'stream', httpStatus: 200,
@@ -196,30 +167,25 @@ for (const outcome of ['completed', 'truncated', 'failed', 'http401', 'http429',
     if (outcome === 'refresh-refused') assert.equal(failedRefreshes, 1)
   }
   await f.guard.sealHost(f.nonce)
-  if (uncertain) await assert.rejects(f.guard.confirmShutdown(f.nonce), { code: 'auth/owner-busy' })
-  else await f.guard.confirmShutdown(f.nonce)
+  await f.guard.confirmShutdown(f.nonce)
 })
 
-test('request authority renews once through the real core and returns access-only receipts under durable ownership', async t => {
-  const { createRequestAuthority } = await import('../src/central-request.js')
+test('the credential authority renews once and hands out access-only credentials', async t => {
+  const { createCredentialAuthority } = await import('../src/central-request.js')
   const f = await fixture(t)
-  const authority = createRequestAuthority({ ...f, ticket: null })
+  const authority = createCredentialAuthority(f)
   f.advance()
-  const [first, second] = await Promise.all([authority.begin(), authority.begin()])
+  const [first, second] = await Promise.all([authority.admit(), authority.admit()])
   assert.equal(f.refreshes(), 1)
-  for (const receipt of [first, second]) {
-    assert.deepEqual(Object.keys(receipt).sort(), ['accessToken', 'epoch', 'expiresAt', 'generation', 'registrationId', 'requestId'])
-    assert.equal(receipt.accessToken, 'fixture-access-renewed')
-    assert.equal(receipt.epoch, 1)
-    assert.equal(receipt.expiresAt, f.now() + 3600000)
-    assert.equal(receipt.generation, f.binding.generation)
-    assert.equal(receipt.registrationId, f.binding.registrationId)
+  for (const credential of [first, second]) {
+    assert.deepEqual(Object.keys(credential).sort(), ['accessToken', 'epoch', 'expiresAt', 'generation', 'registrationId'])
+    assert.equal(credential.accessToken, 'fixture-access-renewed')
+    assert.equal(credential.epoch, 1)
+    assert.equal(credential.expiresAt, f.now() + 3600000)
+    assert.equal(credential.generation, f.binding.generation)
+    assert.equal(credential.registrationId, f.binding.registrationId)
   }
-  assert.notEqual(first.requestId, second.requestId)
-  await authority.finish(first.requestId)
   await f.guard.sealHost(f.nonce)
-  await assert.rejects(f.guard.confirmShutdown(f.nonce), { code: 'auth/owner-busy' })
-  await authority.finish(second.requestId)
   await f.guard.confirmShutdown(f.nonce)
   f.identities.delete(100000201)
   await f.launcher.release(f.nonce, { requireShutdown: true })
