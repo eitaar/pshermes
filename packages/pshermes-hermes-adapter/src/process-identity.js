@@ -109,20 +109,20 @@ export async function inspectSystemProcesses(pids) {
 }
 
 /** null means OS-confirmed exit; inspection failures must never mean dead. */
-// Each Windows inspection spawns PowerShell (~550 ms) and callers routinely ask for
-// the same pid several times inside one logical operation. Identity pins pid + start
-// time + boot, so a 50 ms memo cannot let a different process answer for this pid:
-// every transaction's duplicates land inside a few milliseconds.
-const recent = new Map()
-const RECENT_MS = 50
+// Each Windows inspection spawns PowerShell (~550 ms), so an exit is remembered: a pid
+// that was gone stays gone, and answering "dead" can never be wrong about a live
+// process. An answer of "alive" is never reused, because that is the answer a process
+// can falsify by dying.
+const exits = new Map()
 
 export async function inspectSystemProcess(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw authError('owner-unknown')
-  const cached = recent.get(pid)
-  if (cached && Date.now() - cached.at < RECENT_MS) return cached.value
+  if (exits.has(pid)) return null
   const value = await inspectUncached(pid)
-  recent.set(pid, { at: Date.now(), value })
-  if (recent.size > 64) for (const [key, entry] of recent) if (Date.now() - entry.at >= RECENT_MS) recent.delete(key)
+  if (value === null) {
+    exits.set(pid, true)
+    if (exits.size > 256) exits.delete(exits.keys().next().value)
+  }
   return value
 }
 

@@ -231,6 +231,24 @@ test('loss of the transaction permission checker refuses the read and leaves no 
   assert.deepEqual(await children(), [])
 })
 
+test('a lock is reclaimed only when its recorded holder is gone', async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const directory = join(root, 'auth')
+  const store = await openAuthStore(directory)
+  const lockPath = join(directory, 'login.lock')
+  await fs.mkdir(lockPath, { mode: 0o700 })
+  // A live holder keeps its lock.
+  await fs.writeFile(join(lockPath, 'owner'), `held${String.fromCharCode(10)}${process.pid}`, { mode: 0o600 })
+  await assert.rejects(store.withLogin(() => assert.fail('a live holder was evicted')), { code: 'auth/login-busy' })
+  // A holder that no longer exists cannot release its lock, so the next login takes it.
+  await fs.writeFile(join(lockPath, 'owner'), `dead${String.fromCharCode(10)}${2 ** 22 + 7}`, { mode: 0o600 })
+  let ran = false
+  await store.withLogin(async () => { ran = true })
+  assert.equal(ran, true)
+  assert.equal(await fs.readdir(directory).then(names => names.some(name => name.includes('.stale-'))), false)
+})
+
 test('competing login is rejected before callback execution', async t => {
   const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))

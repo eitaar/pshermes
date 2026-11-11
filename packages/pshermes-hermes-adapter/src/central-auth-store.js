@@ -45,16 +45,20 @@ async function protect(path, directory) {
 // transaction, and spawning PowerShell costs ~1.4 s. They may reuse one helper; a failed
 // check drops it so the next call starts a fresh one. One-shot readers keep spawning.
 let reusedChecker
-async function withReusedAcl(fn) {
+async function withReusedAcl(fn, mayRetry = () => true) {
   if (process.platform !== 'win32') return fn(undefined)
   for (let attempt = 0; ; attempt += 1) {
     reusedChecker ??= createWindowsAclChecker(await sid())
     try { return await fn(reusedChecker) }
     catch (error) {
+      const dead = reusedChecker
       reusedChecker = undefined
-      // A helper that died is replaced and the work retried once; any other failure,
-      // including a lost lock or a changed store, must surface untouched.
-      if (attempt > 0 || !/permission inspection/i.test(String(error?.message ?? ''))) throw error
+      await dead?.close().catch(() => {})
+      // A helper that died is replaced and the work retried once, but only while the
+      // work has not committed anything: repeating a committed transaction would apply
+      // it twice. Any other failure, including a lost lock or a changed store, surfaces
+      // untouched.
+      if (attempt > 0 || !mayRetry() || !/permission inspection/i.test(String(error?.message ?? ''))) throw error
     }
   }
 }
@@ -68,7 +72,13 @@ async function staleLock(path) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false
   try { process.kill(pid, 0); return false }
   catch (error) { if (error.code !== 'ESRCH') return false }
-  await fs.rm(path, { recursive: true, force: true })
+  // Two processes can read the same dead holder. Renaming the directory is the claim:
+  // only one move of a given path can succeed, and the loser finds nothing to take, so
+  // a fresh lock acquired by the winner is never the one removed.
+  const claim = `${path}.stale-${process.pid}-${Date.now()}`
+  try { await fs.rename(path, claim) }
+  catch { return false }
+  await fs.rm(claim, { recursive: true, force: true })
   return true
 }
 
@@ -204,7 +214,10 @@ export async function openProtectedStore(directory, { validate, initialState, re
   }
   async function transaction(fn, options) {
     try {
-      const withChecker = reuseChecker ? withReusedAcl : withAclChecker
+      let committed = false
+      const withChecker = reuseChecker
+        ? (run) => withReusedAcl(run, () => !committed)
+        : withAclChecker
       return await lock('state', fence => withChecker(async checker => {
         let before = await raw(checker)
         if (before === undefined && !mayInitialize) throw authError('store-invalid')
@@ -227,6 +240,7 @@ export async function openProtectedStore(directory, { validate, initialState, re
             if (await raw(checker) !== before) throw authError('store-changed')
             await fence()
             await fs.rename(temporary, file)
+            committed = true
             before = content
             mayInitialize = false
             tx.state = structuredClone(next)
