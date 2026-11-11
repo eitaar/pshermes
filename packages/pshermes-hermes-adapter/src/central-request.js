@@ -4,7 +4,9 @@ import { authError } from './central-auth-store.js'
 export function createRequestAuthority({ guard, nonce, ticket, binding, auth, now = Date.now, onSettlementFailure }) {
   const expected = { ...binding }
   let poisoned = false
+  let cached, admission, stale = true
   const settle = async (method, requestId) => {
+    stale = true
     try { await guard[method](nonce, ticket, requestId) }
     catch (error) {
       poisoned = true
@@ -43,14 +45,25 @@ export function createRequestAuthority({ guard, nonce, ticket, binding, auth, no
       return status.generation === expected.generation && status.active === expected.registrationId && status.state === 'stored'
     },
     async preflight({ signal } = {}) {
-      // Preflight proves the authority can admit a request; it never dispatches one, so it
-      // must not take the three durable receipt writes an actual request needs.
+      // Admission repeats on every prompt. Both stores are durable and each transaction
+      // costs about a second here, so answer from the last proof while the owner, the
+      // registration and the credential are unchanged. Any receipt activity (a finished
+      // or uncertain request) invalidates it, so uncertainty is still seen immediately.
       signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000)
       signal.throwIfAborted()
+      const now = Date.now()
+      if (!stale && admission && admission.expiresAt > now && cached?.expiresAt > now
+        && cached.generation === expected.generation && cached.registrationId === expected.registrationId) {
+        return { generation: admission.generation, registrationId: admission.registrationId }
+      }
       const credential = await auth.resolve({ expectedGeneration: expected.generation, signal })
       if (!credential || credential.generation !== expected.generation || credential.registrationId !== expected.registrationId
         || typeof credential.accessToken !== 'string' || !credential.accessToken) throw authError('token-invalid')
       const binding = await guard.assertAdmission(nonce, ticket, expected)
+      cached = { generation: credential.generation, registrationId: credential.registrationId,
+        expiresAt: Math.min(credential.expiresAt, now + 30000) }
+      admission = { generation: binding.generation, registrationId: binding.registrationId, expiresAt: now + 30000 }
+      stale = false
       return { generation: binding.generation, registrationId: binding.registrationId }
     },
     finish: requestId => settle('finishRequest', requestId),
