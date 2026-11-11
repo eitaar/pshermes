@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
+import { atLeastVersion } from './pi-rpc.js'
 import { defect } from './model-registry.js'
 
 /** Reuse the installed native schemas; no model discovery, credentials or inference. */
@@ -21,7 +22,7 @@ export async function validateNativeConfiguration(plan, dshEntry) {
     const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
     // Pi prunes superseded releases, so an exact version cannot be a contract. The
     // capability checks below are the real compatibility gate.
-    if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) {
+    if (!/^\d+\.\d+\.\d+$/.test(version) || !atLeastVersion(version, '1.4.0')) {
       defect('native.pi', 'a Pi installation of 1.4.0 or newer is required')
     }
     const agent = join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent')

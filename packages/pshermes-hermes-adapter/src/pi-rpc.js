@@ -57,6 +57,13 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
 
 const piCliIn = (root, version) => join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
 
+/** Semver triple compare: 1.3.10 is older than 1.4.0, which digit concatenation gets wrong. */
+export function atLeastVersion(version, minimum) {
+  const [a, b] = [version.split('.').map(Number), minimum.split('.').map(Number)]
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] > b[i]
+  return true
+}
+
 /** The first configured or default install holding a usable (>= 1.4.0) Pi CLI. */
 export async function resolvePiCli({ cliPath, roots }) {
   const isFile = async path => { try { await access(path); return true } catch { return false } }
@@ -65,7 +72,7 @@ export async function resolvePiCli({ cliPath, roots }) {
     if (!root) continue
     try {
       const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
-      if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) continue
+      if (!/^\d+\.\d+\.\d+$/.test(version) || !atLeastVersion(version, '1.4.0')) continue
       const cli = piCliIn(root, version)
       if (await isFile(cli)) return cli
     } catch { /* an unusable root is simply not a candidate */ }

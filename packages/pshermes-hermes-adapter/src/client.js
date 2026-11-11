@@ -304,7 +304,9 @@ window.__ModuleLoader__.load({
         directory.sessions = { async selectModel(selection) {
           try {
             const route = routes.find(route => route.model === selection.model && route.provider === selection.provider)
-            if (!route) throw new Error('このモデルのハーネス対応表が未設定です')
+            // A native model outside the routing table stays native: the picker still
+            // offers it, so refusing it here would break the ordinary dsh selector.
+            if (!route) return nativeSessions.selectModel(selection)
             const current = directory.projected.getSnapshot().next ?? directory.projected.getSnapshot().lastUsed
             if (current?.model === selection.model && current.provider === selection.provider) {
               if (route.harness === 'dsh') return nativeSessions.selectModel(selection)
