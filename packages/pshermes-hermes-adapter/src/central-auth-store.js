@@ -47,9 +47,16 @@ async function protect(path, directory) {
 let reusedChecker
 async function withReusedAcl(fn) {
   if (process.platform !== 'win32') return fn(undefined)
-  reusedChecker ??= createWindowsAclChecker(await sid())
-  try { return await fn(reusedChecker) }
-  catch (error) { reusedChecker = undefined; throw error }
+  for (let attempt = 0; ; attempt += 1) {
+    reusedChecker ??= createWindowsAclChecker(await sid())
+    try { return await fn(reusedChecker) }
+    catch (error) {
+      reusedChecker = undefined
+      // A helper that died is replaced and the work retried once; any other failure,
+      // including a lost lock or a changed store, must surface untouched.
+      if (attempt > 0 || !/permission inspection/i.test(String(error?.message ?? ''))) throw error
+    }
+  }
 }
 
 async function withAclChecker(fn) {
@@ -138,7 +145,12 @@ export async function openProtectedStore(directory, { validate, initialState, re
       const info = await verify([directory, file], checker)
       if (!info.isFile() || info.size > 1024 * 1024) throw authError('store-invalid')
       return await fs.readFile(file, 'utf8')
-    } catch (error) { if (error.code === 'ENOENT' && error.path === file) return undefined; throw authError('store-invalid') }
+    } catch (error) {
+      if (error.code === 'ENOENT' && error.path === file) return undefined
+      // Keep a dead permission helper distinguishable so the caller can replace it.
+      if (/permission inspection/i.test(String(error?.message ?? ''))) throw error
+      throw authError('store-invalid')
+    }
   }
   async function lock(name, fn, { signal, wait = true } = {}) {
     const timeout = AbortSignal.timeout(name === 'login' ? 600000 : 12000)
