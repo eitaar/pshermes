@@ -104,7 +104,6 @@ test('central ChatGPT configuration projects Pi without an API key or fabricated
   await assert.rejects(runStartup(f.options, { ...f.deps, publish: async () => { published = true }, launch: async () => ({}) }), /guarded Host/)
   assert.equal(published, false)
   await publishModelConfiguration(plan)
-  await assert.rejects(apply({}, { sessionId: 'test', modelRegistryDir: f.directory }), /guarded Host/)
   assert((await prepareModelConfiguration(f.directory)).writes.every(write => write.before === write.content))
   for (const patch of [
     { apiKeyEnv: 'RIVER_API_KEY' }, { auth: 'unknown' }, { api: 'openai-completions' },

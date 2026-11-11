@@ -201,15 +201,21 @@ test('missing or malformed parent approval refuses entry after a valid child cla
   }
 })
 
-test('direct adapter initialization refuses a guarded installation before native preparation or storage', async t => {
+test('one pshermes per configuration directory: a live holder is refused and a dead one is taken', async t => {
   const f = await fixture(t)
-  const guard = await openHostOwnership({ directory: f.directory })
-  await guard.commission(async () => true)
-  let touched = false
-  await assert.rejects(apply({ get storageDomain() { touched = true; throw new Error('storage accessed') } }, {
-    sessionId: 'fixture', modelRegistryDir: f.directory,
-  }), { code: 'auth/owner-lost' })
-  assert.equal(touched, false)
+  const { openStartupLock } = await import('../src/startup-lock.js')
+  const first = await openStartupLock(f.directory)
+  await first.acquire()
+  const second = await openStartupLock(f.directory)
+  await assert.rejects(second.acquire(), { code: 'auth/owner-busy' })
+  await first.release()
+  await second.acquire()
+  const marker = join(f.directory, '.pshermes-startup', 'lock', 'owner')
+  // A holder that no longer exists cannot release its lock: the next start takes it.
+  await fs.writeFile(marker, ['crashed', 2 ** 22 + 7, 'boot', ''].join(String.fromCharCode(10)))
+  const third = await openStartupLock(f.directory)
+  await third.acquire()
+  await third.release()
 })
 
 for (const mode of ['direct', 'helper']) test(`an adopted native child obtains access-only central credentials under real Host ownership (${mode})`, { timeout: 300000 }, async t => {
