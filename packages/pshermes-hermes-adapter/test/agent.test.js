@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountAgent } from '../src/agent.js'
+import { historyFingerprint } from '../src/mapping.js'
 
 const sessionId = 'hermes-formal-test'
 const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user', rpcId: 'rpc-' + text }, content: [{ type: 'text', text }] })
@@ -31,7 +32,8 @@ async function host(shared = state(), overrides = {}, config = {}) {
       }
       if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id,
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
-      if (method === 'session.history') return { count: shared.rows.length, messages: structuredClone(shared.rows) }
+      if (method === 'session.history') return overrides.history?.()
+        ?? { count: shared.rows.length, messages: structuredClone(shared.rows) }
       if (method === 'config.get') return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
       if (method === 'config.set') { shared.effort = params.value; return { value: params.value } }
       if (method === 'session.interrupt') {
@@ -50,6 +52,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
       throw new Error(`Unexpected RPC ${method}`)
     },
   }
+  if (overrides.readCanonicalHistory) gateway.readCanonicalHistory = overrides.readCanonicalHistory
   const ctx = {
     logger: () => ({ info() {}, error() {} }),
     get: name => name === 'skills' ? shared.skills : name === 'commands' ? shared.commands : undefined,
@@ -117,6 +120,40 @@ test('a model-routed Hermes session applies its pin at creation and preserves it
     assert.equal(resumed.shared.requests.filter(r => r.method === 'session.resume').length, 1)
   } finally { await resumed.dispose() }
 })
+
+for (const change of ['hidden row edit', 'visible edit during export']) {
+  test(`canonical fallback refuses ${change} before input or pending-state mutation`, async () => {
+    const shared = state()
+    shared.rows.push({ row_id: 1, role: 'user', text: 'original' })
+    const canonical = { count: 2, messages: [
+      { id: 1, session_id: 'stored-1', active: 1, role: 'user', content: 'original' },
+      { id: 2, session_id: 'stored-1', active: 1, role: 'user', content: '[System: model switched]' },
+    ] }
+    const saved = { storedId: 'stored-1', fingerprint: historyFingerprint(canonical), pending: false }
+    shared.mapping.set(sessionId, structuredClone(saved))
+    let reads = 0
+    const h = await host(shared, {
+      nativeInfo: { model: 'chosen', provider: 'p' },
+      history: () => ({ count: 2, messages: structuredClone(shared.rows) }),
+      readCanonicalHistory: async (storedId, count) => {
+        assert.equal(storedId, 'stored-1')
+        assert.equal(count, 2)
+        if (++reads === 2 && change === 'visible edit during export') shared.rows[0].text = 'changed'
+        return structuredClone(canonical)
+      },
+    })
+    try {
+      assert.equal((await h.readSettings()).status, 'ready')
+      if (change === 'hidden row edit') canonical.messages[1].content = '[System: different instructions]'
+      h.agent.followup(message('must not dispatch'))
+      await h.agent.whenIdle()
+      assert.equal(shared.requests.some(request => request.method === 'prompt.submit'), false)
+      assert.deepEqual(shared.mapping.get(sessionId), saved)
+      assert.equal(shared.events.length, 0)
+      assert(h.notifications.some(event => event.name === 'agent/error' && /history.*changed|unverified/.test(event.error.message)))
+    } finally { await h.dispose() }
+  })
+}
 
 test('effort changes stay in the Hermes conversation, persist per view and restore without global writes', async () => {
   const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }

@@ -81,6 +81,118 @@ test('complete preflight prepares valid native files without publishing or leaki
   assert.equal((await readFile(join(f.pi, '.env'), 'utf8')).includes('old-key'), true)
 })
 
+test('central ChatGPT configuration projects Pi without an API key or fabricated OAuth grant', async t => {
+  const f = await fixture(t)
+  f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol', exclude: ['hermes'],
+    capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
+    native: { pi: { reasoning: { high: 'high' } }, dsh: { reasoning: { high: 'high' } } } }
+  f.registry.modelRoutes['gpt-6.1-sol'] = { harness: 'pi', provider: 'openai', reasoningEfforts: ['high'] }
+  f.registry.defaults.pi = 'openai/sol'
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  const provider = JSON.parse(output(plan, 'models.json')).providers.openai
+  assert.equal(provider.api, 'openai-responses')
+  const dshProvider = parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers.openai
+  assert.equal(dshProvider.apiKeyEnv, 'PSHERMES_CHATGPT_ACCESS')
+  assert.deepEqual(dshProvider.retryPolicy, { mode: 'normal', maxRetries: 0 })
+  assert.equal(Object.hasOwn(provider, 'apiKey'), false)
+  assert.equal(JSON.parse(output(plan, 'settings.json')).defaultProvider, 'openai')
+  assert.deepEqual(plan.environments.pi, { RIVER_API_KEY: 'canonical-test-secret' })
+  assert(plan.writes.every(write => !/\$undefined|undefined=|refreshToken|accessToken/.test(write.content)))
+  let published = false
+  await assert.rejects(runStartup(f.options, { ...f.deps, publish: async () => { published = true }, launch: async () => ({}) }), /guarded Host/)
+  assert.equal(published, false)
+  await publishModelConfiguration(plan)
+  await assert.rejects(apply({}, { sessionId: 'test', modelRegistryDir: f.directory }), /guarded Host/)
+  assert((await prepareModelConfiguration(f.directory)).writes.every(write => write.before === write.content))
+  for (const patch of [
+    { apiKeyEnv: 'RIVER_API_KEY' }, { auth: 'unknown' }, { api: 'openai-completions' },
+    { baseUrl: 'https://foreign.invalid/v1' }, { native: { pi: 'alias' } },
+  ]) {
+    const invalid = structuredClone(f.registry)
+    Object.assign(invalid.providers.openai, patch)
+    assert.throws(() => validateRegistry(invalid, { RIVER_API_KEY: 'fixture' }), /Model configuration:/)
+  }
+})
+
+test('ChatGPT preflight reads existing grants without initialization, refresh or publication', { timeout: 180000 }, async t => {
+  const { createCentralAuth } = await import('../src/central-auth.js')
+  const { openAuthStore } = await import('../src/central-auth-store.js')
+  const { openHostOwnership } = await import('../src/host-ownership.js')
+  const f = await fixture(t)
+  f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  await f.save()
+  const directory = join(f.directory, '.pshermes-auth')
+  const nativeBefore = await Promise.all([f.dsh, join(f.pi, 'models.json'), join(f.hermes, 'config.yaml')].map(path => readFile(path, 'utf8')))
+  let published = 0, launched = 0
+  const deps = { ...f.deps, publish: async () => { published++ }, launch: async () => { launched++; return {} } }
+  const check = () => runStartup({ ...f.options, check: true }, deps)
+  await assert.rejects(check(), /auth\//)
+  await assert.rejects(stat(directory), { code: 'ENOENT' })
+  const auth = await createCentralAuth({ directory, provider: {
+    login: async () => ({ clientId: 'fixture-client', issuer: 'https://auth.openai.com', subject: 'fixture', email: '',
+      tokens: { accessToken: 'dummy-access', refreshToken: 'dummy-refresh', idToken: 'dummy-id',
+        expiresAt: 1, scopes: ['chatgpt.tokens.use.direct'], earliestRefreshAt: null } }),
+    refresh: async () => { throw new Error('preflight must not refresh') },
+  } })
+  const guard = await openHostOwnership({ directory: f.directory })
+  await guard.commission(async () => true)
+  const refuse = async () => {
+    await assert.rejects(check(), /auth\//)
+    await assert.rejects(runStartup({ ...f.options, guarded: true }, deps), /auth\//)
+    assert.equal(published + launched, 0)
+    assert.deepEqual(await Promise.all([f.dsh, join(f.pi, 'models.json'), join(f.hermes, 'config.yaml')].map(path => readFile(path, 'utf8'))), nativeBefore)
+  }
+  await refuse()
+  await auth.login({ expectedGeneration: (await auth.status()).generation })
+  const before = await readFile(join(directory, 'state.json'), 'utf8')
+  assert.equal((await check()).checked, true)
+  assert.equal(await readFile(join(directory, 'state.json'), 'utf8'), before)
+  const store = await openAuthStore(directory)
+  await store.transaction(tx => tx.commit({ ...tx.state, registrations: { ...tx.state.registrations,
+    [tx.state.active]: { ...tx.state.registrations[tx.state.active], attempt: { kind: 'refresh', id: 'uncertain' } } } }))
+  await refuse()
+  await writeFile(join(directory, 'state.json'), 'malformed')
+  await refuse()
+})
+
+test('ChatGPT Hermes uses a private credential-free home without changing API-key projections', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const originalHome = await readFile(join(f.hermes, 'config.yaml'), 'utf8')
+  f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol', exclude: ['pi', 'dsh'],
+    capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
+    native: { hermes: { reasoning: { high: 'high' } } } }
+  f.registry.modelRoutes['gpt-6.1-sol'] = { harness: 'hermes', provider: 'custom:openai', reasoningEfforts: ['high'] }
+  f.registry.models['openai/astra'] = { ...structuredClone(f.registry.models['openai/sol']), model: 'gpt-6-astra' }
+  f.registry.models['openai/astra'].capabilities.contextWindow = 400000
+  f.registry.modelRoutes['gpt-6-astra'] = { harness: 'hermes', provider: 'custom:openai', reasoningEfforts: ['high'] }
+  f.registry.defaults.hermes = 'openai/astra'
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  const privateConfig = plan.writes.find(write => write.file === join(plan.hermesAuthentication.home, 'config.yaml'))
+  const config = parse(privateConfig.content)
+  assert.deepEqual(Object.keys(config.providers), ['openai'])
+  assert.equal(config.providers.openai.base_url, 'pshermes-siwc://openai:managed')
+  assert.equal(config.providers.openai.key_env, undefined)
+  assert.equal(config.model.provider, 'custom:openai')
+  assert.equal(config.model.default, 'gpt-6-astra')
+  assert.equal(config.model.context_length, 400000)
+  assert.equal(config.auxiliary?.background_review.enabled, false)
+  assert.equal(config.auxiliary?.title_generation.enabled, false)
+  assert.equal(config.dashboard?.turn_isolation, false)
+  assert.equal(output(plan, 'config.yaml'), originalHome)
+  assert.equal(parse(originalHome).model.provider, 'custom:river')
+  assert.equal(parse(originalHome).model.default, 'basic')
+  assert(!privateConfig.content.includes('canonical-test-secret'))
+  await publishModelConfiguration(plan)
+  const changed = (await prepareModelConfiguration(f.directory)).writes.filter(write => write.before !== write.content)
+  for (const write of changed) assert.equal(write.content, write.before, write.file)
+  assert.deepEqual(changed.map(write => write.file), [])
+})
+
 test('publication is idempotent, records only owned fields, and preserves unrelated native model metadata', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))

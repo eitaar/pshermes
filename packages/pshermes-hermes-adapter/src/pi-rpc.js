@@ -1,26 +1,111 @@
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { prepareManagedConsumer, consumerEnvironment } from './host-lifecycle.js'
 
 // Pshermes-owned Pi children load this observer beside the owner's extensions;
 // it only records standard write/edit results and never runs or gates a tool.
 const CHANGE_EXTENSION = fileURLToPath(new URL('./pi-change-extension.js', import.meta.url))
+const AUTH_EXTENSION = fileURLToPath(new URL('./pi-auth-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
-export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir }) {
+export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
+  if (centralAuthentication && (!agentDir || modelRoute.provider !== 'openai')) throw new Error('Managed ChatGPT requires its dedicated Pi configuration and OpenAI route')
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
-  const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
-  if (version !== '1.4.0') throw new Error('Pi adapter requires the verified Pi 1.4.0 RPC protocol')
-  const cli = cliPath ?? join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
+  // A configured cliPath or managedRoot can point at a release the user's Pi has
+  // already pruned. Pi prunes superseded releases, so an exact version cannot be a
+  // contract: pick the first configured or default install whose current-version is
+  // 1.4.0 or newer and whose CLI exists, then let the RPC handshake verify it.
+  const cli = await resolvePiCli({ cliPath, roots: [root, process.env.PI_MANAGED_INSTALL_ROOT, join(homedir(), '.pi', 'agent', 'install')] })
   const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     '--extension', CHANGE_EXTENSION,
+    ...(centralAuthentication ? ['--no-extensions', '--no-mcp', '--extension', AUTH_EXTENSION] : []),
     '--provider', modelRoute.provider, '--model', modelRoute.model]
-  const child = spawn(process.execPath, args, { cwd, windowsHide: true,
-    env: { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }, stdio: ['pipe', 'pipe', 'pipe'] })
-  return connectPi(child, { onUI, onExit })
+  const reservation = await prepareManagedConsumer()
+  if (centralAuthentication && !reservation) throw new Error('Managed ChatGPT requires guarded Host ownership')
+  const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
+  for (const key of Object.keys(childEnv)) {
+    // Never let the launching Pi session's identity leak into a managed child: its own
+    // PI_SESSION_FILE/PI_PROVIDER/PI_MODEL would point the child at another conversation.
+    if (key.toUpperCase() === consumerEnvironment || (centralAuthentication && /^(OPENAI_|CHATGPT_|CODEX_)/i.test(key))
+      || (/^PI_/i.test(key) && !['PI_CODING_AGENT_DIR', 'PI_MANAGED_INSTALL_ROOT'].includes(key))) delete childEnv[key]
+  }
+  if (reservation) Object.assign(childEnv, reservation.environment)
+  let child
+  try {
+    child = spawn(process.execPath, reservation ? ['--import', new URL('./consumer-bootstrap.js', import.meta.url).href, ...args] : args,
+      { cwd, windowsHide: true, env: childEnv, stdio: reservation ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
+  } catch (error) { reservation?.fail(error); throw error }
+  // A Pi child that dies before the handshake keeps its only explanation on stderr,
+  // which used to be discarded. Keep a bounded, redacted tail for the refusal.
+  let stderrTail = ''
+  child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000) })
+  const client = connectPi(child, { onUI, onExit })
+  try {
+    const ready = centralAuthentication ? waitForAuthentication(child, modelRoute, () => stderrTail) : Promise.resolve()
+    await Promise.all([reservation?.adoptNode(child, () => client.closeAndWait()), ready])
+    return client
+  } catch (error) {
+    try { await client.closeAndWait() }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Pi admission and child cleanup failed') }
+    throw error
+  }
+}
+
+const piCliIn = (root, version) => join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
+
+/** The first configured or default install holding a usable (>= 1.4.0) Pi CLI. */
+export async function resolvePiCli({ cliPath, roots }) {
+  const isFile = async path => { try { await access(path); return true } catch { return false } }
+  if (cliPath && await isFile(cliPath)) return cliPath
+  for (const root of roots) {
+    if (!root) continue
+    try {
+      const version = (await readFile(join(root, 'current-version'), 'utf8')).trim()
+      if (!/^\d+\.\d+\.\d+$/.test(version) || BigInt(version.replaceAll('.', '')) < 140n) continue
+      const cli = piCliIn(root, version)
+      if (await isFile(cli)) return cli
+    } catch { /* an unusable root is simply not a candidate */ }
+  }
+  throw new Error('Pi adapter requires an installed Pi RPC release of 1.4.0 or newer')
+}
+
+function waitForAuthentication(child, route, stderrTail = () => '') {
+  return new Promise((resolve, reject) => {
+    const finish = error => {
+      clearTimeout(timer)
+      child.off('message', message)
+      child.off('exit', exited)
+      child.off('error', exited)
+      if (error) reject(error)
+      else resolve()
+    }
+    const died = () => {
+      const lines = stderrTail().split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      const crash = lines.find(line => /^(?:Uncaught\s+)?(?:[A-Z]\w*Error|Error)\b/.test(line)) ?? lines.find(line => /^ERR_/.test(line)) ?? lines.at(-1) ?? ''
+      return crash.slice(0, 600).replace(/(token|key|secret)=\S+/gi, '$1=redacted')
+    }
+    const exited = (reason = '') => {
+      const detail = (/^[a-z-]{1,40}$/.test(reason) ? reason : '') || died()
+      finish(new Error(`Managed Pi authentication was not activated${detail ? `: ${detail}` : ''}`))
+    }
+    const message = value => {
+      if (value?.type === 'pshermes/consumer-ready') return
+      if (value?.type === 'pshermes/siwc-failed' && value.pid === child.pid) {
+        return exited(/^[a-z-]{1,40}$/.test(value.reason ?? '') ? value.reason : 'refused')
+      }
+      if (value?.type !== 'pshermes/siwc-ready' || value.pid !== child.pid || value.provider !== route.provider
+        || value.model !== route.model || Object.keys(value).sort().join(',') !== 'model,pid,provider,type') return exited()
+      finish()
+    }
+    const timer = setTimeout(exited, 90000)
+    child.on('message', message)
+    child.once('exit', exited)
+    child.once('error', exited)
+  })
 }
 
 export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs = 90_000 } = {}) {

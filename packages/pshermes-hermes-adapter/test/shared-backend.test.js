@@ -19,6 +19,33 @@ test('concurrent conversations share readiness and cannot stop the owned backend
   await assert.rejects(pool.start(), /disposed/)
 })
 
+test('only the shared owner can request shutdown and disposal waits for verified async exit', async () => {
+  let finish
+  let stops = 0
+  const exit = new Promise(resolve => { finish = resolve })
+  const pool = shareBackend(async () => ({ owned: true, stop() { assert.fail('unverified stop used') },
+    stopAndWait() { stops++; return exit } }), async () => undefined)
+  const borrowed = await pool.start('binary', 'fixture-token', {})
+  const borrowedStop = borrowed.stopAndWait()
+  assert.equal(stops, 0)
+  await borrowedStop
+  let disposed = false
+  const disposal = pool.dispose().then(() => { disposed = true })
+  assert.equal(stops, 1)
+  await Promise.resolve()
+  assert.equal(disposed, false)
+  finish()
+  await disposal
+  assert.equal(disposed, true)
+})
+
+test('async shutdown failure is propagated rather than claimed as a completed disposal', async () => {
+  const failure = new Error('exit unverified')
+  const pool = shareBackend(async () => ({ owned: true, stop() {}, stopAndWait: async () => { throw failure } }), async () => undefined)
+  await pool.start('binary', 'fixture-token', {})
+  await assert.rejects(pool.dispose(), error => error === failure)
+})
+
 test('an external owner disappearing is reported, not replaced', async () => {
   let starts = 0
   const pool = shareBackend(async () => { starts++; return { port: 1, owned: false, stop() {} } }, async () => undefined)

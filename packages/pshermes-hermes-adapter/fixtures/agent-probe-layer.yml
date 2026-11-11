@@ -1,6 +1,4 @@
 # Explicit coexisting-Agent experiment; not the default ADR-0133 composition.
-- id: pshermes-prompt-router
-  disabled: true
 - id: pshermes-hermes-adapter
   disabled: true
 - id: pshermes-session

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { test } from 'node:test'
 import { discoverBackend } from '../src/backend.js'
 
@@ -43,6 +43,12 @@ test('authenticated native discovery attaches without acquiring shutdown ownersh
   assert.deepEqual(h.requests, ['/api/host/identity'])
   backend.stop()
   assert.equal((await discoverBackend()).port, h.record.port)
+})
+
+test('dedicated Hermes discovery does not attach the ambient backend', async t => {
+  const h = await fixture(t)
+  assert.equal(await discoverBackend({ ...process.env, HERMES_GATEWAY_LOCK_DIR: join(dirname(h.recordFile), 'private') }), undefined)
+  assert.deepEqual(h.requests, [])
 })
 
 test('a forged owner identity is refused', async t => {

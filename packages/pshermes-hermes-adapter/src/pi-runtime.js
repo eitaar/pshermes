@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { startPi } from './pi-rpc.js'
+import { openNativeAuthentication } from './native-auth.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
@@ -58,9 +59,26 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let rejectActive
   let onOutput
   let recoveryRequired = false
+  let authenticationError
+  let startFailure
+  const replyable = error => String(error?.code ?? error?.message ?? error)
+    .slice(0, 400).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
   let revision = 0
   const route = () => config.modelRoute
   const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
+  const centralAuthentication = config.pi?.centralAuthentication === true
+    || (config.pi?.centralAuthenticationProvider === 'openai' && route()?.provider === 'openai')
+  const admit = async signal => {
+    if (!centralAuthentication) return
+    try {
+      const authority = await openNativeAuthentication(config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR)
+      await authority.preflight({ signal })
+    } catch (error) {
+      // Only this public refusal code is safe to expose; transport diagnostics can contain credentials.
+      if (error.code === 'auth/request-uncertain') authenticationError = error.code
+      throw error
+    }
+  }
   const history = async savedFingerprint => {
     let entries = await client.request('get_entries')
     if (!Array.isArray(entries?.entries) || !('leafId' in entries)) throw new Error('Incomplete Pi history')
@@ -90,6 +108,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
+      await admit()
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
         if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
@@ -97,7 +116,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         await mappings.put(id, saved)
       }
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
-        modelRoute: route(), ...config.pi,
+        modelRoute: route(), ...config.pi, centralAuthentication,
         onUI: request => {
           if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
             let text
@@ -142,7 +161,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
         ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
       status = 'ready'
       return client
-    })().catch(error => { status = 'unavailable'; client?.close(); throw error })
+    })().catch(error => {
+      status = 'unavailable'
+      startFailure = replyable(error)
+      client?.close()
+      throw error
+    })
     return opening
   }
   // Settlement must keep the abandoned record; only the active checkpoint is retired.
@@ -183,7 +207,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!opening && !disposed) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), ...discarded, dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication ? { startFailure } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
@@ -232,6 +256,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async submit(request) {
+      if (request.signal?.aborted) return
       if (running || disposed) throw new Error('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
       const text = request.content.map(part => part.text).join('')
@@ -276,6 +301,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       try {
         await start()
         if (disposed || request.signal?.aborted || stopRequested) return
+        await admit(request.signal)
         state = await client.request('get_state')
         verifyState(state)
         if (await history() !== mappings.get(id).fingerprint) { recoveryRequired = true; throw new Error('Pi history changed; no prompt sent') }
@@ -364,7 +390,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 }))
               }
               else if (record.type === 'agent_settled') {
-                aborted ||= record.aborted
+                // An auth extension aborts the loop after provider failure; that is not a user Stop.
+                aborted = !failure && (aborted || record.aborted)
                 await publish(() => {
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)

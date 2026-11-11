@@ -180,9 +180,10 @@ window.__ModuleLoader__.load({
             .map(slot => `${scope} [data-slot="${slot}"]`).join(',') + '{display:none!important}' }),
           !routed && jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `モデル: ${model}` }),
           jsx('span', { role: 'status', children: harness === 'pi'
-            ? value?.status === 'starting' || !value ? 'Pi 起動中… 初回は20〜40秒ほどかかります'
-              : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
-                : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
+            ? value?.authenticationError === 'auth/request-uncertain' ? '中央認証 · 以前のリクエスト結果が未確定です。再送せず管理者に確認してください'
+              : value?.status === 'starting' || !value ? 'Pi 起動中… 初回は20〜40秒ほどかかります'
+                : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
+                  : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
             : `承認: ${approval} · Hermes / 読み取り専用` }),
           !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
             jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),
@@ -237,7 +238,10 @@ window.__ModuleLoader__.load({
       const adapted = new WeakSet()
       const directoryFor = function (sessionId) {
         const directory = originalDirectoryFor.call(this, sessionId)
-        if ((!sessionId.startsWith('session-pshermes-model-') && !sessionId.startsWith('session-pshermes-pi-')) || adapted.has(directory)) return directory
+        // Routed models must be selectable from any session: choosing one creates the
+        // owned Harness session, which is the only entry point into that route. Only a
+        // directory exposing the ModelDirectory surface can carry that override.
+        if (!directory || typeof directory.store?.update !== 'function' || !directory.catalog || adapted.has(directory)) return directory
         adapted.add(directory)
         const manualPi = sessionId.startsWith('session-pshermes-pi-')
         const nativeCatalog = directory.catalog
@@ -256,10 +260,11 @@ window.__ModuleLoader__.load({
           store: { getSnapshot: () => {
             const state = nativeCatalog.store.getSnapshot()
             if (!state.value) return state
-            const groups = (manualPi ? [] : state.value.groups).map(group => ({ ...group, models: group.models.map(model => {
-              const route = routes.find(route => route.harness !== 'dsh' && route.provider === group.id && route.model === model.id)
-              return route ? { ...model, reasoning: route.reasoning } : model
-            }) }))
+            // A routed model belongs to its Harness provider: keep the native entry out of
+            // its dsh group so one model is offered once, under the route that serves it.
+            const groups = (manualPi ? [] : state.value.groups).map(group => ({ ...group,
+              models: group.models.filter(model => !routes.some(route => route.harness !== 'dsh' && route.model === model.id)),
+            })).filter(group => group.models.length > 0)
             for (const route of routes) {
               let group = groups.find(group => group.id === route.provider)
               if (!group) { group = { id: route.provider, name: route.provider, models: [] }; groups.push(group) }

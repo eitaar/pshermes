@@ -1,0 +1,95 @@
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index 15cd862..f079691 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -1896,2 +1896 @@ def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
+-    A profile that raises is logged and skipped: a third-party plugin must not be able to take
+-    the turn down, it can only fail to provide a client."""
++    Optional profile failures fall back; required auth setup failures propagate."""
+@@ -1917,0 +1917,2 @@ def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
++        if profile.client_setup_required:
++            raise
+@@ -1987,8 +1988 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
+-    # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
+-    # leaks into later requests (a torn-down httpx transport got reused).
+-    # Callers pass agent._client_kwargs (or shallow copies of it) in; any in-place mutation leaks back into
+-    # the stored dict and is reused on subsequent requests. #10933 hit this by injecting an httpx.Client
+-    # transport that was torn down after the first request, so the next request wrapped a closed transport
+-    # and raised "Cannot send a request, as the client has been closed" on every retry. The revert resolved
+-    # that specific path; this copy locks the contract so future transport/keepalive work can't reintroduce
+-    # the same class of bug.
++    # Callers reuse this snapshot after interrupts; never retain a torn-down HTTP client in it (#10933).
+@@ -1997,0 +1992 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
++    profile = None
+@@ -2007,0 +2003,2 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
++        if profile is not None and profile.client_setup_required:
++            raise
+diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
+index 4df052c..f5b1d1e 100644
+--- a/agent/auxiliary_client.py
++++ b/agent/auxiliary_client.py
+@@ -5152,15 +5151,0 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
+-def _named_custom_openai_wire_client(custom_base: str, custom_key: Any, extra_headers: Optional[dict[str, str]] = None):
+-    """Plain OpenAI client on the /v1 equivalent of a named custom entry's base URL.
+-
+-    ``extra_headers`` is the entry's own header block (gateway routing tags, proxy auth): the main
+-    runtime lifts it onto every request, so aux must too (#109595). SECURITY: never log the values."""
+-    _clean_base, _dq = _extract_url_query_params(_to_openai_base_url(custom_base))
+-    _extra = {"default_query": _dq} if _dq else {}
+-    _headers = _apply_user_default_headers(None)
+-    if extra_headers:
+-        _headers = {**(_headers or {}), **extra_headers}
+-    if _headers:
+-        _extra["default_headers"] = _headers
+-    return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
+-
+-
+@@ -5169,0 +5155 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
++    from agent.auxiliary_named_custom import named_custom_openai_wire_client
+@@ -5232 +5218 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
+-            return _route_client(req, _named_custom_openai_wire_client(custom_base, custom_key, entry_headers), final_model)
++            return _route_client(req, named_custom_openai_wire_client(custom_base, custom_key, entry_headers, provider=provider), final_model)
+@@ -5236 +5222 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
+-    client = _named_custom_openai_wire_client(custom_base, custom_key, entry_headers)
++    client = named_custom_openai_wire_client(custom_base, custom_key, entry_headers, provider=provider)
+diff --git a/agent/auxiliary_named_custom.py b/agent/auxiliary_named_custom.py
+new file mode 100644
+index 0000000..807e7ba
+--- /dev/null
++++ b/agent/auxiliary_named_custom.py
+@@ -0,0 +1,25 @@
++"""OpenAI client construction for named custom auxiliary providers."""
++
++from typing import Any
++
++
++def named_custom_openai_wire_client(
++    custom_base: str, custom_key: Any, extra_headers: dict[str, str] | None = None,
++    *, provider: str,
++):
++    """Preserve provider client defaults beneath explicit named-entry settings."""
++    from agent import auxiliary_client as origin
++    from providers import get_provider_profile
++
++    clean_base, query = origin._extract_url_query_params(origin._to_openai_base_url(custom_base))
++    profile = get_provider_profile(provider)
++    # Required auth hooks must not silently fall back to an unprotected client.
++    extra = dict(profile.build_client_kwargs_extras(base_url=clean_base)) if profile is not None else {}
++    if query:
++        extra["default_query"] = query
++    headers = origin._apply_user_default_headers(None)
++    if extra_headers:
++        headers = {**(headers or {}), **extra_headers}
++    if headers:
++        extra["default_headers"] = headers
++    return origin._create_openai_client(**{**extra, "api_key": custom_key, "base_url": clean_base})
+diff --git a/providers/base.py b/providers/base.py
+index 9183cf3..a2e3a4f 100644
+--- a/providers/base.py
++++ b/providers/base.py
+@@ -16 +16 @@ from dataclasses import dataclass, field
+-from typing import TYPE_CHECKING, Any, Callable
++from typing import TYPE_CHECKING, Any, Callable, ClassVar
+@@ -134,0 +135,2 @@ class ProviderProfile:
++    # Auth-enforcing profiles opt out of fallback when client setup fails.
++    client_setup_required: ClassVar[bool] = False

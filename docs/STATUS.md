@@ -4,6 +4,88 @@ This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
 
+## PR #22 review corrections (2026-11-05)
+
+The fresh independent review identified an original-Hermes-home default overwrite,
+append-only consumer inspection exhaustion and unconsumed dsh error-response bodies.
+All three have regression-first corrections and independent source-review clearance.
+The complete pinned offline suite passes **504 tests, zero failures, ten browser
+skips (514 total, exit 0)**. [Correction evidence and interrupted-run limits](verification/2026-11-05-pr22-review-corrections.md).
+This supersedes the test counts below, not their native-version or rollout limits.
+
+## Central authentication integration: earlier local verification (2026-11-04)
+
+Central `auth: chatgpt` now connects the real adapter to Pi, dsh and a dedicated
+Hermes home. Generated-configuration composition passed with native Hermes serve,
+Pi RPC, two concurrent dsh Controller sessions, one renewal, exact persisted
+rotation, logout refusal and verified shutdown/released ownership. Account CLI
+usage and recovery restrictions are in [managed authentication](central-authentication.md).
+Independent product-source re-review found no remaining code issues. The complete
+version-pinned aggregate now passes: **497 passed, zero failed, 10 browser skips**
+(507 total, exit 0). No native authentication contract is skipped.
+
+[Final evidence and qualification limits](verification/2026-11-04-central-auth-integration.md).
+Verification uses isolated dsh 0.2.1-rc.5 and Pi 1.4.0. A reproduced Python WMI
+fallback defect was corrected in fixture setup with RED/GREEN coverage preserving
+the native child-process prohibition. The two earlier interrupted-run failures
+pass in both complete aggregates; their missing historical assertion stacks are
+not retroactively explained by the separate WMI fix.
+
+This is local integration acceptance, not rollout approval. Browser acceptance,
+real login, POSIX and native rc.1/Pi 1.5 compatibility are not claimed. No owner
+deployment or native-installation modification was performed by this work.
+
+## Native consumer lifecycle: earlier local checkpoint (2026-11-02)
+
+Guarded Pi startup now gates native entry on consumer enrollment. Guarded Hermes
+registers its launcher and authenticated server OS identities; Windows ancestry
+and expected-identity checks refuse replacement processes. Shutdown seals new
+starts, awaits registered children and requires a separate durable completion
+acknowledgement before launcher release. Busy or uncertain cleanup retains
+ownership, even when the Host catches the failure and exits zero.
+
+Fresh full regression: **395/476 passed, 81 skipped, zero failures**.
+[Evidence and qualification limits](verification/2026-11-02-native-consumer-lifecycle.md).
+At that earlier checkpoint the Hermes lifecycle proof used synthetic retirement
+responses and real isolated Python processes, not the installed Gateway lifecycle.
+The integration checkpoint above supersedes its unfinished per-request authentication,
+account CLI and final-review status. The running owner environment remains unchanged.
+
+## Guarded startup wiring: earlier local checkpoint (2026-11-02)
+
+Startup now acquires ownership before preparation/publication, and a Node preload
+hands it to the child before native entry. Adapter initialization refuses a
+missing claim; a stopped-operation wrapper shares repair exclusion. Fresh
+regression: **385/466 passed, 81 skipped, zero failures**, with 9 new tests.
+[Evidence and limits](verification/2026-11-02-guarded-startup.md).
+At that checkpoint ownership was retained after every launch. The newer lifecycle
+work above permits release only after verified shutdown, without making the
+integration rollout-ready. No live installation was activated; full native-profile
+readiness, auth CLI/UI and per-request central OAuth integration remain unqualified.
+
+## Host ownership foundation: earlier local checkpoint (2026-11-02)
+
+A private ownership boundary now serializes startup/repair, binds the actual Host
+and consumers to OS boot/process-start identity, and refuses stale, orphaned or
+uncertain ownership. Eight new tests include actual separate Node processes;
+fresh default regression is **376/457 passed, 81 skipped, zero failures**.
+[Evidence and limits](verification/2026-11-02-host-ownership.md).
+Startup handoff and registered-consumer cleanup now have the bounded evidence
+above. Legacy cutover, full native-worker integration and per-request admission
+remain unfinished. The running owner
+Host has not acquired this new protection.
+
+## Central OAuth core: local implementation (2026-11-02)
+
+The central authentication Module now implements verified SIWC login, saved
+registrations, protected cross-process storage, serialized renewal and logout.
+Fresh regression: **368/449 passed, 81 skipped, zero failures**, including 34
+new core tests. Independent-review defects received a regression-first
+correction pass. See [core delivery and limits](verification/2026-11-02-central-auth-core.md).
+This is local source, not a live login or deployed capability. Host lifetime
+exclusion, auth CLI/UI and actual Pi/dsh/Hermes product integration remain
+separate work; the running owner environment was not changed.
+
 ## Central model/provider configuration: Phase 1 preview (PR #19)
 
 The startup-only [Central Model Registry workflow](central-model-configuration.md)

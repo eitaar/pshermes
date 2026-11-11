@@ -35,7 +35,7 @@ export function connectGateway({ port, token, host = '127.0.0.1' }) {
         reject(new Error(`hermes gateway refused the upgrade: ${response.statusCode}`))
         return
       }
-      const client = new GatewayClient(socket)
+      const client = new GatewayClient(socket, { host, port, token })
       if (head.length > 0) client.feed(head)
       resolve(client)
     })
@@ -55,14 +55,57 @@ class GatewayClient {
   #nextId = 1
   #pending = new Map()
   #closed = false
+  #address
 
   get closed() { return this.#closed }
 
-  constructor(socket) {
+  constructor(socket, address) {
+    this.#address = address
     this.#socket = socket
     socket.on('data', chunk => this.feed(chunk))
     socket.on('close', () => this.#fail(new Error('hermes gateway closed the socket')))
     socket.on('error', error => this.#fail(error))
+  }
+
+  /** Verify raw native rows when the display transcript hides canonical scaffolding. */
+  async readCanonicalHistory(storedId, count) {
+    if (typeof storedId !== 'string' || !storedId || !Number.isSafeInteger(count) || count < 0) {
+      throw new Error('Hermes canonical history identity/count is invalid')
+    }
+    const { host, port, token } = this.#address
+    const address = host === '::1' ? `[${host}]` : host
+    const response = await fetch(`http://${address}:${port}/api/sessions/${encodeURIComponent(storedId)}/export`, {
+      headers: { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`Hermes canonical history export failed (${response.status})`)
+    }
+    const chunks = []
+    let bytes = 0
+    for await (const chunk of response.body) {
+      bytes += chunk.length
+      if (bytes > 16 * 1024 * 1024) throw new Error('Hermes canonical history export exceeds 16 MiB')
+      chunks.push(chunk)
+    }
+    let exported
+    try { exported = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+    catch { throw new Error('Hermes canonical history export is not valid JSON') }
+    // shortcut: a single-session export cannot prove a compression lineage; refuse until native lineage export is available.
+    if (exported?.id !== storedId || exported.parent_session_id || !Array.isArray(exported.messages)) {
+      throw new Error('Hermes canonical history export identity/lineage is unverified')
+    }
+    let previous = 0
+    for (const row of exported.messages) {
+      if (!row || !Number.isSafeInteger(row.id) || row.id <= previous || row.session_id !== storedId
+        || ![0, 1].includes(row.active) || typeof row.role !== 'string' || !Object.hasOwn(row, 'content')) {
+        throw new Error('Hermes canonical history export contains invalid rows')
+      }
+      previous = row.id
+    }
+    const messages = exported.messages.filter(row => row.active === 1)
+    if (messages.length !== count) throw new Error('Hermes canonical history export is incomplete or changed')
+    return { count, messages }
   }
 
   /** Accept raw bytes from the socket and dispatch complete frames. */
