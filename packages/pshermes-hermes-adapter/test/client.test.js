@@ -318,9 +318,12 @@ test('native ModelDirectory is adapted only for pshermes; catalog, actions and t
   assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions', body: { model: 'solar', workspaceId: 'work' } })
   assert.deepEqual(h.opened, ['session-pshermes-model-next'])
   const before = calls.length
-  assert.equal((await directory.sessions.selectModel({ model: 'unmapped', provider: 'p' })).ok, false)
-  assert.equal((await directory.sessions.selectModel({ model: 'solar', provider: 'wrong' })).ok, false)
+  // A model outside the routing table stays a native selection, so the ordinary dsh
+  // picker keeps working; it must not create a pshermes session.
+  assert.equal((await directory.sessions.selectModel({ model: 'unmapped', provider: 'p' })).ok, true)
+  assert.equal((await directory.sessions.selectModel({ model: 'solar', provider: 'wrong' })).ok, true)
   assert.equal(calls.length, before)
+  assert.equal(nativeSelections.length, 3, 'both unmatched selections reached the native selector')
   h.dispose()
   assert.equal(h.modelDirectories.directoryFor, h.originalDirectoryFor)
   assert.equal(directory.catalog, catalog)

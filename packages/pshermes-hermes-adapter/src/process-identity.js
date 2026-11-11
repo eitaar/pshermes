@@ -109,8 +109,24 @@ export async function inspectSystemProcesses(pids) {
 }
 
 /** null means OS-confirmed exit; inspection failures must never mean dead. */
+// Each Windows inspection spawns PowerShell (~550 ms), so an exit is remembered: a pid
+// that was gone stays gone, and answering "dead" can never be wrong about a live
+// process. An answer of "alive" is never reused, because that is the answer a process
+// can falsify by dying.
+const exits = new Map()
+
 export async function inspectSystemProcess(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw authError('owner-unknown')
+  if (exits.has(pid)) return null
+  const value = await inspectUncached(pid)
+  if (value === null) {
+    exits.set(pid, true)
+    if (exits.size > 256) exits.delete(exits.keys().next().value)
+  }
+  return value
+}
+
+async function inspectUncached(pid) {
   if (process.platform === 'win32') {
     const script = `$ErrorActionPreference='Stop'; try {$p=[System.Diagnostics.Process]::GetProcessById(${pid})} catch [System.ArgumentException] {'null'; exit 0}; `
       + `$started=$p.StartTime.ToUniversalTime().Ticks.ToString(); $boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks.ToString(); `

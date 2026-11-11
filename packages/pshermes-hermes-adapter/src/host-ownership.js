@@ -101,17 +101,30 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
     return state
   }
   const store = await openProtectedStore(join(directory, '.pshermes-ownership'), {
-    validate, initialState: () => ({ version: 1, installation, bootId: self.bootId, commissioned: false, owner: null }),
+    validate, reuseChecker: true, initialState: () => ({ version: 1, installation, bootId: self.bootId, commissioned: false, owner: null }),
   })
-  async function transaction(fn, allowPriorBoot = false, mode = 'batch') {
+  // Process identity is a startup/ownership fence: it matters when an owner, launcher or
+  // consumer is admitted or released. A per-request receipt is already fenced by the
+  // owner nonce and the store lock, so it must not pay a PowerShell/WMI round trip
+  // (~550 ms each) on every prompt.
+  async function transaction(fn, allowPriorBoot = false, mode = 'batch', verifyProcesses = true) {
     return store.transaction(async tx => {
       if (tx.state.bootId !== self.bootId && !allowPriorBoot) throw authError('boot-changed')
+      if (!verifyProcesses) return fn(tx)
       const execute = async () => {
         if (!same(await inspect(self.pid), self) || (!same(executor, self) && !same(await inspect(executor.pid), executor))) throw authError('owner-lost')
         return fn(tx)
       }
       if (mode === 'probe' && inspectProcess === inspectSystemProcess) return snapshots.run({ probe: true }, execute)
       if (process.platform !== 'win32' || inspectProcess !== inspectSystemProcess) return execute()
+      if (!verifyProcesses) {
+        // Receipts still need liveness, but one batch snapshot serves every check inside
+        // this transaction instead of a PowerShell spawn per owner, request and executor.
+        const live = [tx.state.owner?.host?.pid, ...(tx.state.owner?.requests ?? []).flatMap(item => [item.process?.pid, item.executor?.pid])]
+          .filter(pid => pid !== undefined)
+        if (!live.length) return execute()
+        return snapshots.run(await inspectSystemProcesses([...new Set(live)]), execute)
+      }
       const owner = tx.state.owner
       const snapshotOwner = allowPriorBoot && tx.state.bootId !== self.bootId && owner
         && priorWindowsOwner(tx.state.bootId, self, owner) ? null : owner
@@ -301,6 +314,14 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
       const owner = await requestOwner(tx.state, nonce, ticket)
       return owner.authentication && { ...owner.authentication }
     }),
+    // Admission proof only: no receipt is created, so nothing needs a durable write and
+    // the whole check runs without a commit or a process inspection.
+    assertAdmission: (nonce, ticket, binding) => transaction(async tx => {
+      const owner = await requestOwner(tx.state, nonce, ticket)
+      if (!sameAuth(owner.authentication, binding)) throw authError('adoption-required')
+      await assertRequestsKnown(owner)
+      return { generation: owner.authentication.generation, registrationId: owner.authentication.registrationId }
+    }, false, 'batch', false),
     beginRequest: (nonce, ticket, binding) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket)
       if (!sameAuth(owner.authentication, binding)) throw authError('adoption-required')
@@ -309,27 +330,27 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
       await tx.commit({ ...tx.state, owner: { ...owner, requests: [...owner.requests, { id, ticket, process: self, phase: 'reserved',
         ...(!same(executor, self) ? { executor } : {}) }] } })
       return id
-    }),
+    }, false, 'batch', false),
     markRequestDispatched: (nonce, ticket, id) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket)
       const request = ownRequest(owner, ticket, id)
       if (!request || request.phase !== 'reserved') throw authError('request-invalid')
       await assertRequestsKnown(owner)
       await tx.commit({ ...tx.state, owner: { ...owner, requests: owner.requests.map(value => value === request ? { ...value, phase: 'dispatched' } : value) } })
-    }),
+    }, false, 'batch', false),
     markRequestUncertain: (nonce, ticket, id) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket, true)
       const request = ownRequest(owner, ticket, id)
       if (!request || !['dispatched', 'uncertain'].includes(request.phase)) throw authError('request-invalid')
       await tx.commit({ ...tx.state, owner: { ...owner, requests: owner.requests.map(value => value === request ? { ...value, phase: 'uncertain' } : value) } })
-    }),
+    }, false, 'batch', false),
     finishRequest: (nonce, ticket, id) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket, true)
       const request = ownRequest(owner, ticket, id)
       if (!request) throw authError('request-invalid')
       if (request.phase === 'uncertain') throw authError('request-uncertain')
       await tx.commit({ ...tx.state, owner: { ...owner, requests: owner.requests.filter(value => value !== request) } })
-    }),
+    }, false, 'batch', false),
     sealHost: nonce => transaction(async tx => {
       const owner = await hostOwner(tx.state, nonce, true)
       if (!same(owner.host, self)) throw authError('owner-lost')
