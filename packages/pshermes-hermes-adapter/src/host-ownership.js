@@ -225,39 +225,23 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
     reserve: (mode, accountIntent) => transaction(async tx => {
       if (!['startup', 'repair'].includes(mode)) throw authError('arguments-invalid')
       if (!tx.state.commissioned) throw authError('cutover-required')
+      if (tx.state.owner !== null) throw authError('owner-busy')
       if (tx.state.bootId !== self.bootId) {
-        // Geometry is the proof: a stale boot id must be strictly older than this one and
-        // this process must have started after it. Anything else keeps the hard refusal.
+        const record = tx.state.abandonments?.findLast(record => record.bootId !== record.operator.bootId)
         if (process.platform !== 'win32' || !windowsTicks(tx.state.bootId) || !windowsTicks(self.bootId)
           || BigInt(tx.state.bootId) >= BigInt(self.bootId)
           || [self, executor].some(value => value.bootId !== self.bootId || !windowsTicks(value.started)
             || BigInt(value.started) < BigInt(self.bootId))) throw authError('boot-changed')
-        const owner = tx.state.owner
-        if (owner) {
-          // No process from a previous Windows boot can still be running, so the retained
-          // owner is dead. Preserve it verbatim in the audit instead of stranding the
-          // installation; a retained request still demands a fresh sign-in before use.
-          const audit = { id: randomUUID(), at: Date.now(), bootId: tx.state.bootId, operator: self, owner,
-            outcome: owner.requests.length ? 'unknown' : 'no-pending-requests',
-            acknowledgment: owner.requests.length ? 'possible-remote-completion-and-billing' : 'prior-boot-owner-retirement' }
-          await tx.commit({ ...tx.state, bootId: self.bootId, owner: null, abandonments: [...(tx.state.abandonments ?? []), audit] })
-          if (owner.requests.length) throw authError('reauth-required')
-        } else {
-          const record = tx.state.abandonments?.findLast(item => item.bootId !== item.operator.bootId)
-          if (record) {
-            if (!windowsTicks(record.operator.bootId) || BigInt(record.operator.bootId) > BigInt(tx.state.bootId)
-              || accountIntent.registrationId !== record.owner.authentication.registrationId) throw authError('reauth-required')
-            if (!same(executor, self) && !same(await inspectDescendant(executor.pid, self), executor)) throw authError('owner-lost')
-            await assertPendingReturningAuthentication(join(directory, '.pshermes-auth'), record.owner.authentication, record.operator.bootId)
-          } else await tx.commit({ ...tx.state, bootId: self.bootId })
-        }
+        if (!record || !windowsTicks(record.operator.bootId) || BigInt(record.operator.bootId) > BigInt(tx.state.bootId)
+          || accountIntent.registrationId !== record.owner.authentication.registrationId) throw authError('reauth-required')
+        if (!same(executor, self) && !same(await inspectDescendant(executor.pid, self), executor)) throw authError('owner-lost')
+        await assertPendingReturningAuthentication(join(directory, '.pshermes-auth'), record.owner.authentication, record.operator.bootId)
       }
-      if (tx.state.owner !== null) throw authError('owner-busy')
       if (mode === 'startup' && await pendingRecoveryRegistration(tx.state)) throw authError('reauth-required')
       const nonce = randomUUID()
       await tx.commit({ ...tx.state, bootId: self.bootId, owner: { nonce, mode, launcher: self, host: null, consumers: [], closing: false, drained: false, authentication: null, requests: [] } })
       return nonce
-    }, true),
+    }, mode === 'repair' && accountIntent?.operation === 'login' && accountIntent.consent === true && text(accountIntent.registrationId)),
     assertLauncher: nonce => transaction(async tx => {
       const owner = owned(tx.state, nonce)
       if (owner.mode !== 'startup' || owner.host !== null || !same(owner.launcher, self)) throw authError('owner-lost')
