@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted by explicit operator decision on 2026-11-08; implementation and operational execution remain subject to tests and independent review.
+Superseded by [ADR-0140](0140-one-startup-lock-instead-of-an-ownership-ledger.md). A startup lock whose holder is gone is taken by the next start, so no retirement command exists.
 
 ## Context
 

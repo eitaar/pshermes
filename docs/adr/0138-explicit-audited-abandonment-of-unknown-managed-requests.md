@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by 0140
 ---
 
 # Explicitly abandon unknown managed requests without inventing their outcome
