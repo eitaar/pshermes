@@ -42,10 +42,16 @@ export function createRequestAuthority({ guard, nonce, ticket, binding, auth, no
       const status = await auth.status()
       return status.generation === expected.generation && status.active === expected.registrationId && status.state === 'stored'
     },
-    async preflight(options) {
-      const receipt = await authority.begin(options)
-      await authority.finish(receipt.requestId)
-      return { generation: receipt.generation, registrationId: receipt.registrationId }
+    async preflight({ signal } = {}) {
+      // Preflight proves the authority can admit a request; it never dispatches one, so it
+      // must not take the three durable receipt writes an actual request needs.
+      signal = signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000)
+      signal.throwIfAborted()
+      const credential = await auth.resolve({ expectedGeneration: expected.generation, signal })
+      if (!credential || credential.generation !== expected.generation || credential.registrationId !== expected.registrationId
+        || typeof credential.accessToken !== 'string' || !credential.accessToken) throw authError('token-invalid')
+      const binding = await guard.assertAdmission(nonce, ticket, expected)
+      return { generation: binding.generation, registrationId: binding.registrationId }
     },
     finish: requestId => settle('finishRequest', requestId),
     uncertain: requestId => settle('markRequestUncertain', requestId),

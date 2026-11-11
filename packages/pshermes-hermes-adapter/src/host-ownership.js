@@ -334,6 +334,14 @@ export async function openHostOwnership({ directory }, { inspectProcess = inspec
       const owner = await requestOwner(tx.state, nonce, ticket)
       return owner.authentication && { ...owner.authentication }
     }),
+    // Admission proof only: no receipt is created, so nothing needs a durable write and
+    // the whole check runs without a commit or a process inspection.
+    assertAdmission: (nonce, ticket, binding) => transaction(async tx => {
+      const owner = await requestOwner(tx.state, nonce, ticket)
+      if (!sameAuth(owner.authentication, binding)) throw authError('adoption-required')
+      await assertRequestsKnown(owner)
+      return { generation: owner.authentication.generation, registrationId: owner.authentication.registrationId }
+    }, false, 'batch', false),
     beginRequest: (nonce, ticket, binding) => transaction(async tx => {
       const owner = await requestOwner(tx.state, nonce, ticket)
       if (!sameAuth(owner.authentication, binding)) throw authError('adoption-required')
