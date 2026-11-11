@@ -6,7 +6,6 @@ import { connectPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
 import { installConversations } from '../src/conversations.js'
-import { guardOwnedCreation } from '../src/owned-creation.js'
 
 const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
@@ -820,30 +819,6 @@ test('Pi prompt acknowledgement can wait for a long native command while control
     child.emit('exit', 1)
     await assert.rejects(interrupted, /exited/)
   } finally { child.emit('exit', 1); await prompt }
-})
-
-test('native blank restoration keeps external ownership and native creation never reuses its identity', async () => {
-  const calls = []
-  let cleanup
-  const agent = { session: { header: { cwd: '/work', agentPreset: 'pshermes-pi-owned' } } }
-  const controller = { async create(request) { calls.push(request); return { sessionId: request.sessionId ?? 'native-fresh' } } }
-  const original = controller.create
-  const ctx = { sessionController: controller, agents: { get: id => id === 'owned' ? agent : undefined },
-    workspaceRegistry: { get: id => id === 'work' ? { path: '/work', sessionIds: ['owned'] } : undefined },
-    effect: setup => { cleanup = setup() } }
-  guardOwnedCreation(ctx, id => id === 'owned' ? 'pshermes-pi-owned' : undefined)
-  assert.deepEqual(await controller.create({ sessionId: 'owned', workspaceId: 'work', agentPreset: 'pshermes-pi-owned' }),
-    { sessionId: 'owned', agentPreset: 'pshermes-pi-owned' })
-  assert.equal(calls.length, 0, 'initial native restoreBlank must not compose or fall back')
-  assert.deepEqual(await controller.create({ sessionId: 'owned', workspaceId: 'work' }), { sessionId: 'native-fresh' })
-  assert.deepEqual(calls, [{ workspaceId: 'work' }])
-  for (const request of [
-    { sessionId: 'owned', agentPreset: 'standard' },
-    { sessionId: 'owned', agentPreset: 'pshermes-pi-owned', workspaceId: 'missing' },
-    { sessionId: 'owned', agentPreset: 'pshermes-pi-owned', cwd: '/elsewhere' },
-  ]) await assert.rejects(controller.create(request), /owner|workspace/)
-  cleanup()
-  assert.equal(controller.create, original)
 })
 
 test('Pi owner endpoints preserve preset identity and reject forged dialog responses', async () => {

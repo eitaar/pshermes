@@ -4,7 +4,6 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { prepareManagedConsumer, consumerEnvironment } from './host-lifecycle.js'
 
 // Pshermes-owned Pi children load this observer beside the owner's extensions;
 // it only records standard write/edit results and never runs or gates a tool.
@@ -24,21 +23,19 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
     '--extension', CHANGE_EXTENSION,
     ...(centralAuthentication ? ['--no-extensions', '--no-mcp', '--extension', AUTH_EXTENSION] : []),
     '--provider', modelRoute.provider, '--model', modelRoute.model]
-  const reservation = await prepareManagedConsumer()
-  if (centralAuthentication && !reservation) throw new Error('Managed ChatGPT requires guarded Host ownership')
   const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
   for (const key of Object.keys(childEnv)) {
     // Never let the launching Pi session's identity leak into a managed child: its own
     // PI_SESSION_FILE/PI_PROVIDER/PI_MODEL would point the child at another conversation.
-    if (key.toUpperCase() === consumerEnvironment || (centralAuthentication && /^(OPENAI_|CHATGPT_|CODEX_)/i.test(key))
+    if ((centralAuthentication && /^(OPENAI_|CHATGPT_|CODEX_)/i.test(key))
       || (/^PI_/i.test(key) && !['PI_CODING_AGENT_DIR', 'PI_MANAGED_INSTALL_ROOT'].includes(key))) delete childEnv[key]
   }
-  if (reservation) Object.assign(childEnv, reservation.environment)
   let child
   try {
-    child = spawn(process.execPath, reservation ? ['--import', new URL('./consumer-bootstrap.js', import.meta.url).href, ...args] : args,
-      { cwd, windowsHide: true, env: childEnv, stdio: reservation ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
-  } catch (error) { reservation?.fail(error); throw error }
+    // The managed auth extension reports readiness over the child's IPC channel.
+    child = spawn(process.execPath, args, { cwd, windowsHide: true, env: childEnv,
+      stdio: centralAuthentication ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
+  } catch (error) { throw error }
   // A Pi child that dies before the handshake keeps its only explanation on stderr,
   // which used to be discarded. Keep a bounded, redacted tail for the refusal.
   let stderrTail = ''
@@ -46,7 +43,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   const client = connectPi(child, { onUI, onExit })
   try {
     const ready = centralAuthentication ? waitForAuthentication(child, modelRoute, () => stderrTail) : Promise.resolve()
-    await Promise.all([reservation?.adoptNode(child, () => client.closeAndWait()), ready])
+    await ready
     return client
   } catch (error) {
     try { await client.closeAndWait() }

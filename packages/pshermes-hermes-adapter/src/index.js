@@ -9,14 +9,13 @@ import { installModelRouting } from './model-routing.js'
 import { createPiRuntime } from './pi-runtime.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
-import { guardOwnedCreation } from './owned-creation.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { assertManagedHost, hasHostOwnership, installManagedHostLifetime } from './host-lifecycle.js'
 import { initializeHostAuthentication } from './native-auth.js'
 import { hermesAuthenticationEnvironment } from './hermes-auth-configuration.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 import { hostModule } from './host-modules.js'
+import { openStartupLock } from './startup-lock.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -27,8 +26,17 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
 export async function apply(ctx, config = {}) {
   if (typeof config.sessionId !== 'string' || !config.sessionId) throw new Error('Hermes config.sessionId is required')
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
-  await assertManagedHost(registryDirectory)
-  installManagedHostLifetime(ctx)
+  // One pshermes per configuration directory. A lock whose holder is gone is free,
+  // so a crash, an aborted sign-in and a reboot all start the same way.
+  const startupLock = registryDirectory === undefined ? undefined : await openStartupLock(registryDirectory)
+  if (startupLock) {
+    // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
+    // a plugin loaded into a dsh started any other way takes the lock itself.
+    const inherited = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
+    if (inherited) await startupLock.adopt(inherited)
+    else await startupLock.acquire()
+    ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
+  }
   let authority
   const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
   if (central) {
@@ -36,7 +44,6 @@ export async function apply(ctx, config = {}) {
       throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
     }
     if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
-      if (!await hasHostOwnership(registryDirectory)) throw new Error('ChatGPT requires guarded Host ownership')
       authority = await initializeHostAuthentication(registryDirectory)
       const models = central.entries.dsh.filter(entry => entry.definition.auth === 'chatgpt').map(entry => entry.model)
       if (models.length) {
@@ -116,12 +123,6 @@ export async function apply(ctx, config = {}) {
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
     mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
   }))
-  guardOwnedCreation(ctx, id => {
-    if (piMappings.deletion(id)) throw new Error('Pi session deletion is pending')
-    if (piHandles.has(id)) return 'pshermes-pi-owned'
-    if (handles.has(id)) return 'pshermes-hermes-owned'
-    return undefined
-  })
   installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
 

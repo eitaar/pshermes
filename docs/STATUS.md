@@ -1,5 +1,38 @@
 # Current implementation status
 
+## Guard removal: one startup lock (2026-11-11)
+
+pshermes now does three things and states them plainly: use dsh, Pi and Hermes from the
+dsh WebUI; hand each harness the managed ChatGPT credential; choose the harness by model.
+[ADR-0140](adr/0140-one-startup-lock-instead-of-an-ownership-ledger.md) replaces the
+ownership ledger, the request ledger, the abandonment audit and the recovery commands with
+one startup lock, and supersedes ADR-0138 and ADR-0139.
+
+What a user notices:
+
+- Admission before a prompt writes nothing and resolves one credential. Measured on the
+  live preview: 5,428 ms to 216-374 ms from Enter to session acceptance (PR #23), and the
+  remaining per-prompt store read is gone with the ledger.
+- A crash, an aborted sign-in or a reboot no longer leaves an installation that needs a
+  repair command. The next start takes the lock.
+- The plugin applies to an ordinary dsh with no launcher and no ownership store; the
+  package is installable as a tarball ([install](install.md)).
+- The credential store keeps its lock, atomic rename and owner-only file mode; ACL
+  verification and its PowerShell helper are removed.
+
+What is no longer guaranteed:
+
+- pshermes does not track whether a managed request completed remotely. The harness
+  reports its outcome; the operator decides whether to resend.
+- There is no audit trail of prior owners.
+
+Test suite: **542 tests**, 434 pass, 88 skipped, 20 failures in this environment. All 20
+are environment gaps, verified by running the same tests against the pre-change tree: the
+change-capture suite pins Pi 1.4.0 while this box has 1.5.2, one test pins an older dsh
+composition snapshot, and the Hermes native-loop tests need a Hermes source tree that is
+not installed here. With `PSHERMES_DSH_ENTRY`, `PSHERMES_PI_CLI` and
+`PSHERMES_HERMES_PYTHON` set, 529 tests run instead of 471.
+
 This checkpoint distinguishes source already on `main`, locally verified preview
 changes, and work still to specify. Historical verification reports retain their
 original test counts; they are not automatically the current acceptance status.
@@ -156,11 +189,22 @@ the separate native RPC record cap and budgets optional evidence against full
 encoded history, resolving the old aggregate-RPC blocker/TODO. See the
 [failure-matrix follow-up](verification/2026-10-26-pi-change-failure-matrix.md).
 
-Recorded browser/reload/Host-restart evidence covers one creation turn and
-historical native cards, not the complete acceptance matrix. Remaining gates:
+Offline disposable-browser verification reproduced a cold-restoration defect:
+converted `tool/call` arguments differed from the assistant's advertisement.
+The local projection fix now aligns both the advertisement and saved stream with
+final arguments. The installed SDK regression is red before the fix and green
+after it. A **fresh six-case matrix passes initial/reload 1/1 and cold-Host
+replay/reload 1/1**, with no resend and unchanged native transcripts. Partial
+errors and excluded/no-op evidence retain their distinctions. The default suite
+passes **291/302**, zero failures and eleven opt-in skips; browser passes ran
+separately. The fix/fixtures/report remain **uncommitted and undeployed**; the
+original invalid display logs are preserved, not repaired or migrated.
+[Reproduction, fix and boundaries](verification/2026-10-30-pi-change-browser-matrix.md)
 
-- Disposable-browser edit/overwrite/no-op/error/partial/limit coverage, with
-  retained historical vs current-file previews after reload and idle restart.
+Remaining gates:
+
+- Review and publish the local argument-consistency fix and its regressions;
+  fresh-capture replay does not establish recovery of existing invalid logs.
 - A fresh native dsh turn's aggregate summary through the installed bridge,
   rather than only its historical per-tool cards.
 - Custom-tool shadowing, permission/extension composition, hostile filesystem
@@ -172,7 +216,8 @@ historical native cards, not the complete acceptance matrix. Remaining gates:
 
 [#9](https://github.com/eitaar/pshermes/issues/9) remains open; no acceptance
 checkbox is marked complete by this documentation checkpoint. The next bounded
-check is the disposable browser matrix, not another owner-profile deployment.
+step is review/publication of the locally verified consistency repair, not
+another owner-profile deployment.
 
 ## Historical delivery boundary
 

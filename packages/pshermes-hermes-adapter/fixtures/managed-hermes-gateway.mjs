@@ -7,12 +7,10 @@ import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { prepareHermesAuthentication, hermesAuthenticationEnvironment } from '../src/hermes-auth-configuration.js'
 import { publishModelConfiguration } from '../src/model-configuration.js'
-import { prepareManagedConsumer } from '../src/host-lifecycle.js'
 import { createRuntime } from '../src/runtime.js'
 import { connectGateway } from '../src/gateway.js'
 import { createCentralAuth } from '../src/central-auth.js'
 import { openAuthStore } from '../src/central-auth-store.js'
-import { inspectSystemDescendant, terminateSystemProcessTree } from '../src/process-identity.js'
 
 export async function runManagedHermesGateway(root, authority, python, source) {
   const configuration = await prepareHermesAuthentication(root, [{ model: 'gpt-6.1-sol', name: 'Fixture',
@@ -23,24 +21,17 @@ export async function runManagedHermesGateway(root, authority, python, source) {
     PSHERMES_TEST_TIMINGS: '1',
     HOME: configuration.home, USERPROFILE: configuration.home, APPDATA: configuration.home, LOCALAPPDATA: configuration.home,
     TEMP: configuration.home, TMP: configuration.home, PYTEST_CURRENT_TEST: 'managed-hermes-gateway-isolation' }
-  const reservation = await prepareManagedConsumer()
-  const native = await prepareManagedConsumer()
   const child = spawn(python, ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), source, 'siwc-central-gateway'],
     { env: environment, cwd: configuration.home, stdio: ['pipe', 'ignore', 'pipe'] })
   let diagnostics = ''
   child.stderr.on('data', value => { diagnostics = (diagnostics + value).slice(-16000) })
   const exited = once(child, 'exit')
-  let launcherIdentity
   const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      if (launcherIdentity) await terminateSystemProcessTree(launcherIdentity)
-      else child.kill()
-    }
+    if (child.exitCode === null && child.signalCode === null) child.kill()
     await exited
   }
   let runtime
   try {
-    launcherIdentity = await reservation.adopt(child.pid, stop)
     child.stdin.end('go\n')
     let ready
     const deadline = performance.now() + 30000
@@ -52,8 +43,6 @@ export async function runManagedHermesGateway(root, authority, python, source) {
       if (!ready) await delay(50)
     }
     assert.equal(ready.role, 'serve')
-    const identity = await inspectSystemDescendant(ready.pid, launcherIdentity)
-    await native.adopt(ready.pid, stop, identity)
     await fs.writeFile(join(configuration.home, 'gateway-ready.json'), JSON.stringify({ port: ready.port }))
     const events = []
     let saved
@@ -111,7 +100,6 @@ export async function runManagedHermesGateway(root, authority, python, source) {
     try { timings = (await fs.readFile(join(root, 'wire.ndjson'), 'utf8')).split('\n').filter(line => line.includes('process-timing')).slice(-24).join('\n') }
     catch { timings = 'No timing records' }
     const reported = new Error(error.message + '\nGateway diagnostics: ' + diagnostics + '\n' + timings, { cause: error })
-    native.fail(reported)
     throw reported
   }
   finally { runtime?.dispose(); await stop() }

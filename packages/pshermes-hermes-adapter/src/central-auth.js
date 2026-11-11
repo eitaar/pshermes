@@ -11,7 +11,7 @@ const budget = (signal, ms) => signal ? AbortSignal.any([signal, AbortSignal.tim
 // The Windows query spawns PowerShell (~500 ms). A boot id cannot change under a
 // running process, so resolve it once per process.
 let bootIdInFlight
-function systemBootId() {
+export function systemBootId() {
   bootIdInFlight ??= readSystemBootId().catch(error => { bootIdInFlight = undefined; throw error })
   return bootIdInFlight
 }

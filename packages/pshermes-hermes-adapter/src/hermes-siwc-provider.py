@@ -31,14 +31,13 @@ class NodeLease:
         self.reader, self.writer = self.child.stdout, self.child.stdin
         try:
             # Startup includes several fenced OS/store operations, each with its own deadline.
-            receipt = self.read(timeout=90)
-            if set(receipt) != {'requestId', 'accessToken', 'epoch', 'expiresAt', 'generation', 'registrationId'}:
-                raise RuntimeError('Invalid authentication receipt')
-            token = receipt['accessToken']
+            credential = self.read(timeout=90)
+            if set(credential) != {'accessToken', 'epoch', 'expiresAt', 'generation', 'registrationId'}:
+                raise RuntimeError('Invalid authentication credential')
+            token = credential['accessToken']
             if not isinstance(token, str) or not token or any(ord(c) <= 32 or ord(c) == 127 for c in token):
-                raise RuntimeError('Invalid authentication receipt')
+                raise RuntimeError('Invalid authentication credential')
             self.access_token = token
-            self.request_id = receipt['requestId']
         except BaseException:
             self.close()
             raise RuntimeError('Managed authentication refused') from None
@@ -66,20 +65,11 @@ class NodeLease:
         self.writer.close()
         self.reader.close()
 
-    def settle(self, operation):
-        try:
-            self.writer.write(json.dumps({'operation': operation, 'requestId': self.request_id}) + '\n')
-            self.writer.flush()
-            if self.read() != {'ok': True}:
-                raise RuntimeError('Authentication settlement refused')
-        finally:
-            self.close()
-
     def finish(self):
-        self.settle('finish')
+        self.close()
 
     def uncertain(self):
-        self.settle('uncertain')
+        self.close()
 
 
 open_lease = NodeLease
@@ -94,7 +84,6 @@ class PlanStream:
         try:
             for event in self.response:
                 if event.type in ('response.completed', 'response.failed', 'response.incomplete'):
-                    self.lease.finish()
                     self.settled = True
                     if event.type != 'response.completed':
                         raise RuntimeError('Managed ChatGPT request failed')

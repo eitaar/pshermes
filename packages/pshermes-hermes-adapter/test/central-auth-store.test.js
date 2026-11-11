@@ -157,78 +157,13 @@ test('read-only transaction refuses loss of ownership before returning credentia
   }), { code: 'auth/lock-lost' })
 })
 
-test('unsafe credential permissions and linked secret directories are refused', async t => {
+test('a linked secret directory is refused', async t => {
   const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const directory = join(root, 'auth')
-  const store = await openAuthStore(directory)
-  const file = join(directory, 'state.json')
-  const before = await fs.readFile(file, 'utf8')
+  await openAuthStore(directory)
   await fs.symlink(directory, join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(openAuthStore(join(root, 'linked')), { code: 'auth/permissions' })
-  if (process.platform === 'win32') await promisify(execFile)(join(process.env.SystemRoot, 'System32/icacls.exe'),
-    [file, '/grant', '*S-1-1-0:(R)'], { windowsHide: true })
-  else await fs.chmod(file, 0o644)
-  await assert.rejects(store.read(), { code: 'auth/store-invalid' })
-  assert.equal(await fs.readFile(file, 'utf8'), before)
-})
-
-test('central reads refuse unsafe directory permissions even when the state file stays private', async t => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
-  const directory = join(root, 'auth')
-  const store = await openAuthStore(directory)
-  const before = await fs.readFile(join(directory, 'state.json'), 'utf8')
-  if (process.platform === 'win32') await promisify(execFile)(join(process.env.SystemRoot, 'System32/icacls.exe'),
-    [directory, '/grant', '*S-1-1-0:(R)'], { windowsHide: true })
-  else await fs.chmod(directory, 0o755)
-  await assert.rejects(store.read())
-  assert.equal(await fs.readFile(join(directory, 'state.json'), 'utf8'), before)
-})
-
-test('permission changes during a transaction refuse its return without changing stored bytes', async t => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
-  const directory = join(root, 'auth')
-  const store = await openAuthStore(directory)
-  const file = join(directory, 'state.json')
-  const before = await fs.readFile(file, 'utf8')
-  await assert.rejects(store.transaction(async tx => {
-    if (process.platform === 'win32') await promisify(execFile)(join(process.env.SystemRoot, 'System32/icacls.exe'),
-      [file, '/grant', '*S-1-1-0:(R)'], { windowsHide: true })
-    else await fs.chmod(file, 0o644)
-    return tx.state
-  }), { code: 'auth/store-invalid' })
-  assert.equal(await fs.readFile(file, 'utf8'), before)
-})
-
-test('loss of the transaction permission checker refuses the read and leaves no helper behind', { skip: process.platform !== 'win32' }, async t => {
-  const { inspectSystemProcess, inspectSystemDescendant, terminateSystemProcessTree } = await import('../src/process-identity.js')
-  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-auth-store-'))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
-  const store = await openAuthStore(join(root, 'auth'))
-  const expected = await store.read()
-  const self = await inspectSystemProcess(process.pid)
-  let checkerStopped = false
-  const children = async () => {
-    const script = `$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${process.pid}' | Where-Object {$_.Name -eq 'powershell.exe' -and $_.ProcessId -ne $PID} | ForEach-Object {$_.ProcessId}) | ConvertTo-Json -Compress`
-    const { stdout } = await promisify(execFile)(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 5000, windowsHide: true })
-    return stdout.trim() ? [].concat(JSON.parse(stdout)) : []
-  }
-  await assert.rejects(store.transaction(async tx => {
-    const pids = await children()
-    assert.equal(pids.length, 1)
-    const identity = await inspectSystemDescendant(pids[0], self)
-    await terminateSystemProcessTree(identity)
-    const remaining = await inspectSystemProcess(identity.pid)
-    assert(!remaining || remaining.started !== identity.started || remaining.bootId !== identity.bootId)
-    checkerStopped = true
-    return tx.state
-  }), { code: 'auth/store-invalid' })
-  assert.equal(checkerStopped, true)
-  assert.deepEqual(await store.read(), expected)
-  assert.deepEqual(await children(), [])
 })
 
 test('a lock is reclaimed only when its recorded holder is gone', async t => {
