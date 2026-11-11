@@ -8,7 +8,14 @@ import { openAuthStore, readAuthSnapshot, authError } from './central-auth-store
 const directScope = 'chatgpt.tokens.use.direct'
 const string = value => typeof value === 'string' && value.length > 0 && value.length < 65536
 const budget = (signal, ms) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
-async function systemBootId() {
+// The Windows query spawns PowerShell (~500 ms). A boot id cannot change under a
+// running process, so resolve it once per process.
+let bootIdInFlight
+function systemBootId() {
+  bootIdInFlight ??= readSystemBootId().catch(error => { bootIdInFlight = undefined; throw error })
+  return bootIdInFlight
+}
+async function readSystemBootId() {
   if (process.platform === 'linux') return (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim()
   if (process.platform === 'win32') {
     const { stdout } = await promisify(execFile)(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
