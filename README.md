@@ -1,81 +1,85 @@
-# pshermes
+<div align="center">
 
-**One WebUI for dsh, Pi and Hermes. Pick a model and start working.**
+# <img src="packages/pshermes-hermes-adapter/assets/pshermes.svg" alt="pshermes" width="340">
 
-Use your existing dsh WebUI to work with all three harnesses. Choose a model,
-and pshermes starts the harness assigned to it in your configuration.
+**One WebUI for dsh, Pi and Hermes.**
+
+Pick a model. Its configured harness handles the conversation.
+
+[Install](#install) · [Quickstart](#quickstart) · [Current limits](#current-limits)
+
+</div>
+
+pshermes extends your existing dsh WebUI with model-based routing to dsh, Pi and
+Hermes. Assign each model a harness once, then work from the same composer and
+session list. Each harness keeps its native agent loop and conversation history.
 
 ## What you can do
 
-- **Use one interface:** chat with dsh, Pi and Hermes through the same composer
-  and session list.
-- **Choose by model:** configure each model's harness once, then select the model
-  in the composer. You can also choose a harness explicitly.
-- **Manage models together:** keep providers, models and routing in one
+- **Choose by model:** select a configured model and start a session with its
+  assigned harness, or choose a harness explicitly.
+- **Configure providers once:** keep providers, models and routing in one
   `models.yml` inventory, with API keys in an adjacent `.env`.
-- **Sign in once:** share a managed ChatGPT sign-in across configured dsh, Pi
-  and Hermes routes.
-- **Keep native behavior:** each harness runs its own agent loop and owns its
-  conversation history. The WebUI displays streamed replies, reasoning and tool
-  history, with Stop, supported effort settings, skills and runtime commands.
+- **Share a ChatGPT sign-in:** use one managed sign-in across configured dsh,
+  Pi and Hermes routes.
+- **Use familiar controls:** stream replies, reasoning and tool history; stop
+  generation, select supported effort settings, invoke skills and run native
+  commands from the WebUI.
 
 ## Install
 
-You need Node.js 22.19 or later in the 22.x line, or Node.js 24 or later, plus
-existing dsh, Pi and Hermes installations. The
-[latest recorded installation check](docs/verification/2026-11-12-ordinary-install.md)
+Requires Node.js 22.19+ in the 22.x line, or 24+, and existing dsh, Pi and Hermes
+installations. The [recorded installation check](docs/verification/2026-11-12-ordinary-install.md)
 used npm-installed dsh `0.2.2-rc.1`.
 
-Follow the [installation guide](docs/install.md) to:
+Follow the [installation guide](docs/install.md) for the profile and runtime setup:
 
-1. From the repository root, build both tarballs with
-   `npm pack ./packages/pshermes-session ./packages/pshermes-hermes-adapter`
-   and install them into your dsh profile.
-2. Load `@pshermes/session` before `@pshermes/hermes-adapter`.
-3. Configure your model inventory and sign in with `pshermes auth login` if
-   using ChatGPT. Put `auth login` before options such as `--config-dir`.
-4. Validate with `--check`, then publish and start with `--stopped`, following
-   the [central startup instructions](docs/central-model-configuration.md#installation-and-first-migration).
+1. From the repository root, build the two plugin tarballs:
 
-Both plugin packages are required. The `pshermes` CLI is profile-local under
-`node_modules/.bin`; it is not automatically added to your shell's `PATH`.
-The guide also covers profile configuration and first-time Hermes setup.
+   ```sh
+   npm pack ./packages/pshermes-session ./packages/pshermes-hermes-adapter
+   ```
+
+2. Install both into your dsh profile. Load `@pshermes/session` before
+   `@pshermes/hermes-adapter`.
+3. Configure your model inventory. For ChatGPT routes, run `pshermes auth login`,
+   with `auth login` before options such as `--config-dir`.
+4. Follow the [central startup instructions](docs/central-model-configuration.md#installation-and-first-migration):
+   validate with `--check`, then publish and start with `--stopped` while the
+   affected runtimes are stopped.
+
+The installed CLI is in your profile's `node_modules/.bin`; add that directory
+to `PATH` or invoke it by its full path. The installation guide also covers
+first-time Hermes provisioning.
 
 ## Quickstart
 
-After completing the installation guide:
+After setup, open the dsh WebUI:
 
-1. From the project workspace, start your configured dsh profile through
-   `pshermes` with `--stopped`, using the central startup instructions above.
-2. Open the dsh WebUI and select **pshermes** in the harness menu.
-3. Pick a configured model in the composer and send a prompt. Its assigned
-   harness handles the conversation.
-4. To use a harness explicitly, select **Hermes**, **Pi** or **DeepSeek Harness**
-   in the same menu.
+1. Select **pshermes** in the harness menu.
+2. Pick a configured model in the composer.
+3. Send a prompt. The assigned harness runs the conversation.
+
+To choose a harness directly, select **Hermes**, **Pi** or **DeepSeek Harness**
+in the same menu.
 
 ## Current limits
 
-- **Switching starts a new conversation.** Changing the model or harness does
-  not move an existing conversation or replay its history into another harness.
-  Effort-only changes stay in the current conversation.
-- **UI support varies by harness.** File-change cards, context inspection and
-  usage statistics do not yet have full parity. Terminal-only Pi interfaces
-  are not reproduced in the browser.
-- **Configuration changes require stopped runtimes.** Apply model/provider
-  changes through the startup CLI; live configuration editing is not supported.
-- **Cross-harness task delegation is unfinished.** Direct chat with each
-  harness works independently of that planned capability.
+| Action or feature | Current behavior |
+| --- | --- |
+| Change model or harness | Starts a new conversation; existing history stays with its original harness. Effort-only changes keep the current conversation. |
+| Inspect changes, context or usage | UI support varies by harness. Full parity and terminal-only Pi interfaces are not available. |
+| Edit model/provider configuration | Requires stopped runtimes and the startup CLI; live configuration editing is not supported. |
+| Delegate between harnesses | Unfinished. Direct chat with each harness works independently. |
 
-See [implementation status](docs/STATUS.md) for current boundaries and the
-verification history.
+See [implementation status](docs/STATUS.md) for verification details and remaining
+acceptance work.
 
 ## Roadmap
 
-The next focus is improving the experience across the existing three harnesses:
-
-- Improve tool and file-change presentation across harnesses.
+- Improve tool and file-change presentation across the existing three harnesses.
 - Close gaps in context and usage information.
-- Make installation and configuration easier.
+- Simplify installation and configuration.
 
 ## License
 
