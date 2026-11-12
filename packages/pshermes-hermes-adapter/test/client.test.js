@@ -128,7 +128,9 @@ test('read-only Hermes settings and friendly preset label never alter native dsh
   assert.equal(settings.props.children[1].props.children, 'モデル: native-model')
   assert.match(settings.props.children[2].props.children, /YOLO（承認省略）/)
   assert.match(settings.props.children[0].props.children, /\[data-conversation-session="a"\]/)
-  assert.match(settings.props.children[0].props.children, /conversation.input.model/)
+  // The model seat stays usable: the picker serves this harness's catalogue.
+  assert.doesNotMatch(settings.props.children[0].props.children, /conversation.input.model/)
+  assert.match(settings.props.children[0].props.children, /conversation.input.permission/)
   assert.equal(h.renderPreset().props.children.at(-1), 'Hermes')
   const native = await load({ sessions: { a: { projectionValues: { agentPreset: 'standard' } } } })
   assert.equal(native.renderSettings(), null)
@@ -422,3 +424,36 @@ test('a refused creation surfaces its error without opening or retrying', async 
   assert.deepEqual(h.opened, [])
 })
 
+
+test('an owned view keeps dsh selection identity and serves its harness catalogue', async () => {
+  const id = 'session-pshermes-hermes-owned'
+  const calls = []
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+  async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) })
+    if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+      { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    ] })
+    if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+    if (url === '/api/pshermes/hermes/reasoning') return Response.json({ reasoningEffort: 'high' })
+    return Response.json({ sessionId: 'session-pshermes-hermes-new' }, { status: 201 })
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  // The picker shows the harness catalogue, not dsh's global one.
+  assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['nous'])
+  assert.equal(directory.projected.getSnapshot().next.model, 'solar')
+  // An effort change on the current model stays in the conversation.
+  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
+  assert(calls.some(call => call.url === '/api/pshermes/hermes/reasoning'))
+  assert.deepEqual(h.opened, [])
+  h.dispose()
+  assert.equal(directory.sessions, directory.sessions)
+})
