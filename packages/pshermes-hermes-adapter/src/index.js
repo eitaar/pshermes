@@ -65,11 +65,16 @@ export async function apply(ctx, config = {}) {
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   // The managed route is a native provider row, so the gateway runs in the user's own home with
   // the ambient environment: no projected home and no scrubbed-environment variant.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings,
-    authentication: central ? authority : undefined }
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
   const handles = new Map()
   const mount = async options => {
-    const handle = await mountAgent(ctx, options, deps)
+    const selected = central?.entries.hermes.find(entry => options.modelRoute
+      ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
+      : entry.id === central.registry.defaults.hermes)
+    // Only a managed ChatGPT route may depend on the central registration: an API-key session
+    // must keep working when that registration is missing or revoked.
+    const handle = await mountAgent(ctx, options,
+      needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
     handles.set(options.sessionId, handle)
     return handle
   }
@@ -116,6 +121,9 @@ export async function apply(ctx, config = {}) {
   }))
   installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
+
+/** Only a ChatGPT entry carries the managed credential; everything else brings its own key. */
+export const needsManagedAuthentication = entry => entry?.definition?.auth === 'chatgpt'
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */
 export function install(ctx, config, deps) {

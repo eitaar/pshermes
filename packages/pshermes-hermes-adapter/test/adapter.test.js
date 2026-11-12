@@ -414,3 +414,10 @@ test('a native Agent on the target session is refused', async () => {
   const { listeners } = harness({ nativeAgent: { id: sessionId } })
   await assert.rejects(listeners[0](attemptFor('x')), /native Agent/)
 })
+
+test('only a ChatGPT entry depends on the managed registration', async () => {
+  const { needsManagedAuthentication } = await import('../src/index.js')
+  assert.equal(needsManagedAuthentication({ definition: { auth: 'chatgpt' } }), true)
+  assert.equal(needsManagedAuthentication({ definition: { auth: 'api-key' } }), false)
+  assert.equal(needsManagedAuthentication(undefined), false)
+})
