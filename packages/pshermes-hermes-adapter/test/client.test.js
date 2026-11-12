@@ -607,7 +607,7 @@ test('a shared provider keeps one identity between the picker and an effort-only
   const calls = []
   const reasoning = { efforts: [{ id: 'high', name: 'High' }] }
   const h = await load({ directories: { [id]: directory }, sessions: { [id]: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } } },
-    async (url, options) => {
+    async url => {
       calls.push(url)
       return Response.json(url === '/api/pshermes/models'
         ? { models: [{ model: 'shared', harness: 'dsh', provider: 'openai' },
