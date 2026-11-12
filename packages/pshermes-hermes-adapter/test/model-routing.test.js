@@ -138,3 +138,27 @@ test('invalid routing tables fail at activation and an absent table offers no im
   const h = host({})
   assert.equal((await h.post({ model: 'anything' })).status, 400)
 })
+
+test('a model declared on several harnesses offers one route per harness and honours the chosen one', async () => {
+  const h = host({
+    'gpt-6-sol': [
+      { harness: 'hermes', provider: 'custom:openai', reasoningEfforts: ['high', 'low'] },
+      { harness: 'pi', provider: 'openai', reasoningEfforts: ['high'] },
+    ],
+  })
+  const catalog = await (await h.routes.get('/api/pshermes/models').fetch()).json()
+  assert.deepEqual(catalog.models.map(({ model, harness, provider }) => ({ model, harness, provider })), [
+    { model: 'gpt-6-sol', harness: 'hermes', provider: 'custom:openai' },
+    { model: 'gpt-6-sol', harness: 'pi', provider: 'openai' },
+  ])
+  // Without a harness the first declared route is the model-only default.
+  assert.equal((await h.post({ model: 'gpt-6-sol' })).status, 201)
+  assert.deepEqual(h.calls.at(-1), ['hermes', undefined, { model: 'gpt-6-sol', provider: 'custom:openai' }])
+  assert.equal((await h.post({ model: 'gpt-6-sol', harness: 'pi', reasoningEffort: 'high' })).status, 201)
+  assert.deepEqual(h.calls.at(-1), ['pi', undefined, { model: 'gpt-6-sol', provider: 'openai', reasoningEffort: 'high' }])
+  const refused = await h.post({ model: 'gpt-6-sol', harness: 'dsh' })
+  assert.equal(refused.status, 400)
+  assert.match((await refused.json()).error, /cannot run the chosen model/)
+  // A harness-specific effort that the model does not declare is refused, not coerced.
+  assert.equal((await h.post({ model: 'gpt-6-sol', harness: 'pi', reasoningEffort: 'low' })).status, 400)
+})

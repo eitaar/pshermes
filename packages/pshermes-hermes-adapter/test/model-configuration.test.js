@@ -660,3 +660,27 @@ test('pure validation does not mutate a caller registry', async t => {
   validateRegistry(f.registry, { RIVER_API_KEY: 'key' })
   assert.deepEqual(f.registry, original)
 })
+
+test('a model routed to several harnesses projects into each of them', async t => {
+  const f = await fixture(t)
+  f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol',
+    capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
+    native: { pi: { reasoning: { high: 'high' } }, hermes: { reasoning: { high: 'high' } }, dsh: { reasoning: { high: 'high' } } } }
+  f.registry.modelRoutes['gpt-6.1-sol'] = [
+    { harness: 'hermes', provider: 'custom:openai', reasoningEfforts: ['high'] },
+    { harness: 'pi', provider: 'openai', reasoningEfforts: ['high'] },
+  ]
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  // Each harness receives the model it declares, not only the harness of a single route.
+  assert.deepEqual(JSON.parse(output(plan, 'models.json')).providers.openai.models.map(model => model.id), ['gpt-6.1-sol'])
+  assert.deepEqual(Object.keys(parse(output(plan, 'config.yaml')).providers.openai.models), ['gpt-6.1-sol'])
+  // A duplicated harness on the same model is a configuration defect, not a silent second route.
+  f.registry.modelRoutes['gpt-6.1-sol'] = [
+    { harness: 'pi', provider: 'openai', reasoningEfforts: ['high'] },
+    { harness: 'pi', provider: 'openai', reasoningEfforts: ['high'] },
+  ]
+  await f.save()
+  await assert.rejects(prepareModelConfiguration(f.directory), /duplicate harness route/)
+})

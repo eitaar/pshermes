@@ -54,6 +54,19 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
 written by the startup CLI, not by the plugin.
 
+A model may name several harnesses, so the same model is offered by every harness that can run it:
+
+```yaml
+modelRoutes:
+  gpt-6-sol:
+    - { harness: dsh, provider: openai }
+    - { harness: hermes, provider: custom:openai, reasoningEfforts: [high, low] }
+    - { harness: pi, provider: openai, reasoningEfforts: [high, low] }
+```
+
+The first declared route is what a model chosen without a harness starts on; a request that names a
+harness uses that harness's route and is refused when the model does not declare one.
+
 ## 4. Sign in once
 
 ```text

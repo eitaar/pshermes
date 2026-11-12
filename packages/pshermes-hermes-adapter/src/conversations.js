@@ -10,12 +10,15 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   harness = 'hermes', defaultModel, respondUI, discard }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
+  const routesOf = value => Array.isArray(value) ? value : [value]
   const defaultRoute = () => {
-    const entry = Object.entries(config.modelRoutes ?? {}).find(([model, route]) => route.harness === harness && (defaultModel === undefined || model === defaultModel))
+    const entry = Object.entries(config.modelRoutes ?? {}).find(([model, routes]) => (defaultModel === undefined || model === defaultModel)
+      && routesOf(routes).some(route => route.harness === harness))
     // A workspace without a routed model keeps the native default: only a configured route is
     // pinned, so an unconfigured harness still mounts the way it always did.
-    return entry === undefined ? undefined
-      : { model: entry[0], provider: entry[1].provider, reasoningEffort: entry[1].reasoningEfforts?.[0] }
+    if (entry === undefined) return undefined
+    const route = routesOf(entry[1]).find(route => route.harness === harness)
+    return { model: entry[0], provider: route.provider, reasoningEffort: route.reasoningEfforts?.[0] }
   }
   const publications = new Map()
   const attach = async (sessionId, cwd, modelRoute) => {
@@ -51,10 +54,11 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     await attach(sessionId, cwd, modelRoute)
     return { sessionId }
   }
-  const models = Object.entries(config.modelRoutes ?? {}).filter(([, route]) => route.harness === harness)
-    .map(([model, route]) => ({ model, harness, provider: route.provider,
+  const models = Object.entries(config.modelRoutes ?? {}).flatMap(([model, routes]) => routesOf(routes)
+    .filter(route => route.harness === harness)
+    .map(route => ({ model, harness, provider: route.provider,
       reasoning: { efforts: (route.reasoningEfforts ?? []).map(id => ({ id, name: id === 'off' ? 'Off' : id })) },
-    }))
+    })))
   if (harness === 'pi') ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/models`, methods: ['GET'], requestBody: 'buffered',
     fetch: () => Response.json({ models }, { headers: { 'cache-control': 'no-store' } }),
@@ -129,7 +133,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
       }
       const view = typeof input?.sessionId === 'string' && mappings.views().find(([id]) => id === input.sessionId)?.[1]
-      const route = view?.modelRoute && config.modelRoutes?.[view.modelRoute.model]
+      const declared = view?.modelRoute && config.modelRoutes?.[view.modelRoute.model]
+      // A model may declare routes for several harnesses; this view uses the one for its own.
+      const route = Array.isArray(declared) ? declared.find(candidate => candidate.harness === harness) : declared
       if (!input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => !['sessionId', 'reasoningEffort'].includes(key))
         || !view || route?.harness !== harness || route.provider !== view.modelRoute.provider
