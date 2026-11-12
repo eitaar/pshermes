@@ -12,7 +12,6 @@ import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { initializeHostAuthentication } from './native-auth.js'
-import { hermesAuthenticationEnvironment } from './hermes-auth-configuration.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
@@ -64,21 +63,13 @@ export async function apply(ctx, config = {}) {
   const backend = shareBackend(central
     ? (...args) => startBackend(...args, { ...unset, ...central.environments.hermes }) : startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
-  let authenticatedBackend
-  let authenticatedDeps
-  if (central?.hermesAuthentication) {
-    const environment = hermesAuthenticationEnvironment(registryDirectory, central.hermesAuthentication)
-    authenticatedBackend = shareBackend((...args) => startBackend(...args, environment), () => discoverBackend(environment))
-    authenticatedDeps = { ...deps, authentication: authority, startBackend: authenticatedBackend.start, discoverBackend: authenticatedBackend.start }
-    ctx.effect(() => () => authenticatedBackend.dispose(), 'pshermes-hermes.auth-backend')
-  }
+  // The managed route is a native provider row, so the gateway runs in the user's own home with
+  // the ambient environment: no projected home and no scrubbed-environment variant.
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings,
+    authentication: central ? authority : undefined }
   const handles = new Map()
   const mount = async options => {
-    const selected = central?.entries.hermes.find(entry => options.modelRoute
-      ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
-      : entry.id === central.registry.defaults.hermes)
-    const handle = await mountAgent(ctx, options, selected?.definition.auth === 'chatgpt' ? authenticatedDeps : deps)
+    const handle = await mountAgent(ctx, options, deps)
     handles.set(options.sessionId, handle)
     return handle
   }

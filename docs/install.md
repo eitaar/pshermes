@@ -85,17 +85,11 @@ Two facts about the first start:
 - **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
   to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
   that happens anyway, the error names the session id and the directory to remove.
-- **A Hermes route needs a provisioned Hermes home.** `runtimes.hermes.directory` must be your normal
-  Hermes home, and the projected home (`<config>/generated/hermes-chatgpt`) must be provisioned once:
-
-  ```text
-  HERMES_HOME=<config>/generated/hermes-chatgpt hermes pm repair
-  ```
-
-  Without it `hermes serve` refuses to start there ("no dependency environment is committed for this
-  install") and the Hermes route has no backend. The gateway binary is `hermesBinary`,
-  `PSHERMES_HERMES_BIN`, the packaged `%LOCALAPPDATA%\hermesin\hermes.exe` when it exists, or
-  `hermes` from `PATH`.
+- **The Hermes route adds one provider row to your own Hermes config.** pshermes writes
+  `providers.openai` (base URL `https://api.openai.com/v1`, `api_mode: codex_responses`) plus its
+  models, and sets `key_cmd` to the credential helper. Hermes' own `key_cmd` extension point mints
+  the token per request, so no provider plugin is installed and there is no second Hermes home.
+  Your `model.default` and every other provider stay yours; a pshermes session pins its model.
 
 ## What pshermes does not do
 

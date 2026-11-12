@@ -35,7 +35,7 @@ else:
         Thread(target=await_host_exit, daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
         def answer(self, value):
@@ -59,12 +59,21 @@ else:
         def do_POST(self):
             if not self.authorized():
                 return
-            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            if body['action'] == 'prepare':
+            try:
+                length = int(self.headers.get('Content-Length', ''))
+            except ValueError:
+                self.send_error(400, 'length required')
+                return
+            try:
+                body = json.loads(self.rfile.read(length))
+            except (ValueError, UnicodeDecodeError):
+                self.send_error(400, 'invalid body')
+                return
+            if body.get('action') == 'prepare':
                 idle = os.environ.get('PSHERMES_BACKEND_FIXTURE_BUSY') != '1'
                 self.answer({'ok': idle, 'idle': idle, 'token': 'fixture-retirement'})
             else:
-                self.answer({'ok': body['action'] == 'commit' and body.get('token') == 'fixture-retirement'})
+                self.answer({'ok': body.get('action') == 'commit' and body.get('token') == 'fixture-retirement'})
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     print(f'HERMES_BACKEND_READY port={server.server_port}', flush=True)
