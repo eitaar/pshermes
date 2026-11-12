@@ -42,8 +42,11 @@ export async function prepareHermesAuthentication(directory, entries, defaultMod
   for (const [relative, content] of Object.entries(files)) {
     const file = join(home, relative)
     const old = await optional(file)
-    if (old !== undefined && hash(old) !== previous[relative]) throw new Error('Managed Hermes configuration was changed outside central configuration')
-    if (old === undefined && previous[relative] !== undefined) throw new Error('Managed Hermes configuration is missing')
+    // config.yaml is a generated file in a generated home, and Hermes rewrites it whenever it
+    // serves a turn: the projection wins there. The plugin pshermes installs is worth guarding.
+    const guarded = relative !== 'config.yaml'
+    if (guarded && old !== undefined && hash(old) !== previous[relative]) throw new Error('Managed Hermes configuration was changed outside central configuration')
+    if (guarded && old === undefined && previous[relative] !== undefined) throw new Error('Managed Hermes configuration is missing')
     writes.push({ file, content, before: old })
   }
   writes.push({ file: manifest, content: JSON.stringify(Object.fromEntries(Object.entries(files).map(([key, value]) => [key, hash(value)]))) + '\n', before })

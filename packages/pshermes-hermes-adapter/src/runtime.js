@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createProjection } from './projection.js'
 import { historyFingerprint } from './mapping.js'
@@ -11,8 +12,12 @@ export function createRuntime(ctx, config, deps, emit) {
   const session = ctx.sessions.get(sessionId)
   if (!session) throw new Error(`Hermes session ${sessionId} is not live`)
   const log = ctx.logger('pshermes')
+  // The packaged path is a convenience only: a redirected LOCALAPPDATA (test home,
+  // container, second profile) points at nothing and the gateway never starts, while
+  // `hermes` on PATH is the normal installation.
+  const packaged = `${process.env.LOCALAPPDATA ?? ''}\\hermes\\bin\\hermes.exe`
   const binary = config.hermesBinary ?? process.env.PSHERMES_HERMES_BIN
-    ?? `${process.env.LOCALAPPDATA ?? ''}\\hermes\\bin\\hermes.exe`
+    ?? (existsSync(packaged) ? packaged : 'hermes')
   const token = randomBytes(24).toString('hex')
   const mappings = deps.mappings
   let backend

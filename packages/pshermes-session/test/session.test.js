@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { syncBuiltinESMExports } from 'node:module'
 import { after, mock, test } from 'node:test'
 import { apply } from '../src/index.js'
@@ -98,6 +100,28 @@ test('resume markers are stored without duplicating history before session annou
   await apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' })
   assert.equal(state.stored.length, 3)
   assert.equal(state.stored.at(-1)?.type, 'session/end-seed')
+})
+
+test('a persisted session is restored when its cwd is the same directory through a link', async t => {
+  const { ctx, handle } = host()
+  const root = fs.mkdtempSync(join(tmpdir(), 'pshermes-session-link-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const real = join(root, 'real')
+  fs.mkdirSync(real)
+  const link = join(root, 'link')
+  fs.symlinkSync(real, link, 'junction')
+  handle.header = { cwd: link }
+  await apply(ctx, { cwd: real, sessionId: 'session-pshermes-poc' })
+})
+
+test('a persisted session from another directory refuses with the session and the fix in the message', async t => {
+  const { ctx, handle } = host()
+  handle.header = { cwd: '/elsewhere' }
+  await assert.rejects(apply(ctx, { cwd: '/poc', sessionId: 'session-pshermes-poc' }), error => {
+    assert.match(error.message, /session-pshermes-poc/)
+    assert.match(error.message, /remove that session directory/)
+    return true
+  })
 })
 
 test('setup and cleanup failures both reach the caller', async () => {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { mountAgent } from '../src/agent.js'
 import { historyFingerprint } from '../src/mapping.js'
@@ -100,6 +102,21 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
 }
 const tick = () => new Promise(setImmediate)
+
+test('the gateway binary falls back to PATH when the packaged path does not exist', async () => {
+  const saved = process.env.LOCALAPPDATA
+  process.env.LOCALAPPDATA = join(tmpdir(), 'pshermes-no-such-profile')
+  let binary
+  try {
+    const h = await host(state(), { startBackend: async value => { binary = value; return { port: 1, owned: false, stop() {} } } })
+    h.agent.followup(message('start the gateway'))
+    await tick()
+    assert.equal(binary, 'hermes')
+  } finally {
+    if (saved === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = saved
+  }
+})
 
 test('a model-routed Hermes session applies its pin at creation and preserves it on native resume', async () => {
   const modelRoute = { model: 'chosen-model', provider: 'chosen-provider' }

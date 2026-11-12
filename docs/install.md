@@ -57,12 +57,21 @@ written by the startup CLI, not by the plugin.
 ## 4. Sign in once
 
 ```text
-node packages/pshermes-hermes-adapter/src/startup.js --config-dir <dir> --dsh-entry <path-to-dsh-entry.js> --profile <profile> --check
-```text
+pshermes --config-dir <dir> auth login --consent
+pshermes --config-dir <dir> auth status
+```
 
-`--check` validates the projection without publishing anything or starting dsh. Sign-in itself uses the
-same central auth store the plugin reads at request time; the credential never leaves that store except
-as an access token for one managed request.
+`auth login` opens the browser and stores the ChatGPT credential in `<dir>/.pshermes-auth`;
+`auth status` prints the redacted registration without tokens. The plugin reads that same store at
+request time and the credential never leaves it except as an access token for one managed request.
+
+Then check the projection before starting anything:
+
+```text
+pshermes --config-dir <dir> --dsh-entry <path-to-dsh-entry.js> --profile <profile> --check
+```
+
+`--check` validates the projection without publishing anything or starting dsh.
 
 ## 5. Start dsh
 
@@ -70,6 +79,23 @@ Start dsh the way you normally do. The plugin takes the startup lock in the conf
 releases it on dispose. Two instances against one configuration directory are refused; a lock whose
 holder is gone (a crash, an aborted sign-in, a reboot) is taken by the next start without any repair
 command.
+
+Two facts about the first start:
+
+- **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
+  to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
+  that happens anyway, the error names the session id and the directory to remove.
+- **A Hermes route needs a provisioned Hermes home.** `runtimes.hermes.directory` must be your normal
+  Hermes home, and the projected home (`<config>/generated/hermes-chatgpt`) must be provisioned once:
+
+  ```text
+  HERMES_HOME=<config>/generated/hermes-chatgpt hermes pm repair
+  ```
+
+  Without it `hermes serve` refuses to start there ("no dependency environment is committed for this
+  install") and the Hermes route has no backend. The gateway binary is `hermesBinary`,
+  `PSHERMES_HERMES_BIN`, the packaged `%LOCALAPPDATA%\hermesin\hermes.exe` when it exists, or
+  `hermes` from `PATH`.
 
 ## What pshermes does not do
 

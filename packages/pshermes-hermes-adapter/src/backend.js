@@ -112,7 +112,13 @@ export async function startBackend(binary, token, log, environment = {}) {
   try {
     port = await new Promise((resolve, reject) => {
       let output = ''
-      const timer = setTimeout(() => { stop(); reject(new Error('Hermes backend readiness timed out')) }, 90_000)
+      const diagnostic = () => {
+        const lines = output.split(String.fromCharCode(10)).map(line => line.trim())
+          .filter(line => line !== '' && !line.startsWith('HERMES_') && !/^Node\.js v/.test(line))
+        const last = lines.find(line => /error|cannot|refus|no dependency|pm repair/i.test(line)) ?? lines.at(-1)
+        return last === undefined ? '' : `: ${last.slice(0, 300)}`
+      }
+      const timer = setTimeout(() => { stop(); reject(new Error(`Hermes backend readiness timed out${diagnostic()}`)) }, 90_000)
       const scan = chunk => {
         output = (output + chunk.toString('utf8')).slice(-8192)
         const match = /HERMES_BACKEND_READY port=(\d+)/.exec(output)
@@ -123,8 +129,8 @@ export async function startBackend(binary, token, log, environment = {}) {
         else resolve(value)
       }
       child.stdout.on('data', scan); child.stderr.on('data', scan)
-      child.on('error', error => { clearTimeout(timer); reject(error) })
-      child.on('exit', () => { clearTimeout(timer); reject(new Error('Hermes exited before readiness')) })
+      child.on('error', error => { clearTimeout(timer); reject(new Error(`Hermes backend could not start: ${error.message}`)) })
+      child.on('exit', () => { clearTimeout(timer); reject(new Error(`Hermes exited before readiness${diagnostic()}`)) })
     })
     return { host: '127.0.0.1', port, token, owned: true, stop, stopAndWait, pid: identity?.pid, exited: () => exited }
   } catch (error) {
