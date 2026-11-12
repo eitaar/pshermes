@@ -39,8 +39,7 @@ window.__ModuleLoader__.load({
     function HermesHarness({ useWorkspaces, useSessions, onStart, rail = false }) {
       const workspaces = useWorkspaces(state => state.items)
       const active = useSessions(state => Object.values(state.byId).find(session => session.retainedBy.mainView > 0))
-      const owner = !active || active.id.startsWith('session-pshermes-model-') ? 'pshermes'
-        : runtimeFor(active) ?? 'deepseek harness'
+      const owner = active ? ownedHarness(active.id, active) ?? 'dsh' : 'dsh'
       const workspaceId = currentWorkspace(workspaces, active?.id)
       const [open, setOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
@@ -68,7 +67,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const letter = owner === 'pshermes' ? 'P' : owner === 'hermes' ? 'H' : owner === 'pi' ? 'Pi' : 'D'
+      const letter = owner === 'hermes' ? 'H' : owner === 'pi' ? 'Pi' : 'D'
       let trigger
       if (rail) {
         trigger = jsxs('button', {
@@ -83,13 +82,13 @@ window.__ModuleLoader__.load({
         trigger = jsxs('button', {
           type: 'button', onClick: toggle, 'aria-haspopup': 'menu',
           'aria-expanded': open, 'aria-label': `現在のモード: ${owner}。新しい会話を開始`,
-          title: 'pshermes はモデルからハーネスを決定。dsh / Hermes / Pi は明示指定',
+          title: 'ハーネスを明示指定して新しい会話を開始',
           style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 4px', cursor: 'pointer',
             color: 'inherit', background: 'transparent', border: 'none', font: 'inherit', letterSpacing: 'inherit' },
           children: [
-            owner === 'hermes' || owner === 'pshermes'
-              ? jsx('img', { src: owner === 'pshermes' ? '/api/pshermes/wordmark.svg' : '/api/pshermes/hermes/wordmark.svg', alt: '', 'data-pshermes-brand': '',
-                width: owner === 'pshermes' ? 92 : 86, height: owner === 'pshermes' ? 26 : 20, style: { display: 'block', flexShrink: 0 } })
+            owner === 'hermes'
+              ? jsx('img', { src: '/api/pshermes/hermes/wordmark.svg', alt: '', 'data-pshermes-brand': '',
+                width: 86, height: 20, style: { display: 'block', flexShrink: 0 } })
               : owner === 'pi' ? jsx('span', { children: 'Pi' }) : jsx(BrandWordmark, { size: 24, includeMark: false }),
             jsx('span', { 'aria-hidden': 'true', style: { fontSize: '10px' }, children: '▾' }),
           ],
@@ -103,7 +102,6 @@ window.__ModuleLoader__.load({
         onSelect: value => { void start(value) },
         items: [
           { id: 'heading', type: 'label', text: '新しい会話を開始' },
-          { id: 'pshermes', label: 'pshermes', disabled: busy },
           { id: 'hermes', label: busy ? '作成中…' : 'Hermes', disabled: busy },
           { id: 'dsh', label: 'DeepSeek Harness', disabled: busy },
           { id: 'pi', label: 'Pi', disabled: busy },
@@ -341,15 +339,20 @@ window.__ModuleLoader__.load({
       }
       ctx.uiWorkspace.restoreBlank = restoreBlank
       const originalStartSession = ctx.uiWorkspace.startSession
-      // No model-to-harness routing: a plain new conversation is dsh's own.
-      const startPshermes = async workspaceId => originalStartSession.call(ctx.uiWorkspace, workspaceId)
+      // dsh reuses any blank Session in the workspace, and an owned Hermes/Pi conversation stays
+      // blank until its first turn, so a new dsh conversation must not adopt it.
+      const startFresh = async workspaceId => {
+        const sessionId = await ctx.sessions.create({ workspaceId })
+        ctx.uiWorkspace.openSession(sessionId)
+        return sessionId
+      }
       const defaultStartSession = function (workspaceId, options) {
         if (options?.agentPreset !== undefined || options?.prompt !== undefined || options?.clearPreviousDraft === true) {
           return originalStartSession.call(this, workspaceId, options)
         }
         const active = Object.values(ctx.sessions.list.getSnapshot().byId).find(session => session.retainedBy?.mainView > 0)
         const target = workspaceId ?? currentWorkspace(ctx.workspaces.list.getSnapshot().items, active?.id)
-        return startPshermes(target).catch(error => {
+        return startFresh(target).catch(error => {
           this.notify({ kind: 'createFailed', message: error.message })
         })
       }
@@ -361,11 +364,7 @@ window.__ModuleLoader__.load({
       }, 'pshermes.native-model-selector')
       const onStart = async (harness, workspaceId) => {
         if (harness === 'dsh') {
-          originalStartSession.call(ctx.uiWorkspace, workspaceId)
-          return
-        }
-        if (harness === 'pshermes') {
-          await startPshermes(workspaceId)
+          await startFresh(workspaceId)
           return
         }
         if (!['hermes', 'pi'].includes(harness)) throw new Error('会話モードを選択してください')
