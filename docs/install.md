@@ -36,7 +36,8 @@ profile's bundle list, session first:
 
 If your profile uses an explicit patch file, copy the rows into it:
 
-- `pshermes-session` — the harness selector seat
+- `pshermes-session` — the harness selector seat; it publishes a conversation only when a
+  caller names one, so no session id and no working directory is configured here
 - `pshermes-hermes-adapter` — the plugin itself
 - the isolate and insert rows in the file, unchanged
 

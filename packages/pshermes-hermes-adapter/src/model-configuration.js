@@ -345,7 +345,6 @@ export async function prepareModelConfiguration(directory) {
   configOf(bridge); configOf(nativeDefaultBridge)
   const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
   const adapterConfig = configOf(adapter)
-  if (typeof adapterConfig.sessionId !== 'string' || !adapterConfig.sessionId) defect('native.dsh.adapter', 'existing sessionId required')
   adapter.set('config', syncNode(adapter.get('config', true), { ...adapterConfig, modelRegistryDir: directory, modelRoutes: registry.modelRoutes }, dshDocument))
   adapter.setIn(['config', 'modelRegistryDir'], dshDocument.createNode(directory))
   adapter.setIn(['config', 'modelRoutes'], dshDocument.createNode(registry.modelRoutes))

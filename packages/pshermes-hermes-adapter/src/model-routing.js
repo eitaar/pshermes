@@ -63,7 +63,7 @@ export function installModelRouting(ctx, config, { createHermes, createPi }) {
           stage = 'create'
           const sessionId = `session-pshermes-model-${randomUUID()}`
           result = await ctx.sessionController.create({ sessionId,
-            ...(input.workspaceId === undefined ? { cwd: config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd() } : { workspaceId: input.workspaceId }),
+            ...(input.workspaceId === undefined ? { cwd: config.cwd ?? process.cwd() } : { workspaceId: input.workspaceId }),
           })
           if (result.sessionId !== sessionId) throw new Error('Native session identity was not preserved')
           stage = 'select'

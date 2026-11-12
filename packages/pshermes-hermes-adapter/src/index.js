@@ -23,7 +23,6 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
-  if (typeof config.sessionId !== 'string' || !config.sessionId) throw new Error('Hermes config.sessionId is required')
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
   // One pshermes per configuration directory. A lock whose holder is gone is free,
   // so a crash, an aborted sign-in and a reboot all start the same way.
@@ -78,14 +77,18 @@ export async function apply(ctx, config = {}) {
     handles.set(options.sessionId, handle)
     return handle
   }
-  // A seat that already has a durable mapping keeps its original route: only a fresh seat follows
-  // the current registry default, so changing that default does not re-point an established one.
-  const storedSeat = [...mappings.views()].find(([id]) => id === config.sessionId)?.[1]
-  // An explicit route on the plugin row wins, then the seat's own durable mapping, then the
-  // registry default; with none of those the seat keeps whatever Hermes itself defaults to.
-  const seat = config.modelRoute ?? storedSeat?.modelRoute
-    ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
-  await mount({ ...config, modelRoute: seat })
+  // A conversation is mounted only when this row names one. The plugin creates no permanent
+  // seat, so nothing is pinned to a session id or to a working directory.
+  if (typeof config.sessionId === 'string' && config.sessionId) {
+    // A conversation that already has a durable mapping keeps its original route: only a fresh
+    // one follows the current registry default, so changing that default does not re-point it.
+    const storedSeat = [...mappings.views()].find(([id]) => id === config.sessionId)?.[1]
+    // An explicit route on the plugin row wins, then the conversation's own durable mapping,
+    // then the registry default; with none of those it keeps whatever Hermes defaults to.
+    const seat = config.modelRoute ?? storedSeat?.modelRoute
+      ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
+    await mount({ ...config, modelRoute: seat })
+  }
   // Which model a new manual conversation starts on is the registry's decision, not whichever
   // Hermes route happens to come first.
   const hermesDefaultModel = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)?.model

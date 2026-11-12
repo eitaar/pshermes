@@ -43,7 +43,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   const create = async (workspaceId, modelRoute, manual = false) => {
     const workspace = workspaceId === undefined ? undefined : ctx.workspaceRegistry.get(workspaceId)
     if (workspaceId !== undefined && !workspace) throw new Error('Workspace is no longer available')
-    const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
+    const cwd = workspace?.path ?? config.cwd ?? process.cwd()
     let mode = harness
     if (modelRoute && !manual) mode = harness === 'pi' ? 'model-pi' : 'model'
     // Both harnesses pin the registry default for a new view: the native config's own
