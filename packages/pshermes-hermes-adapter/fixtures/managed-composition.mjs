@@ -26,7 +26,6 @@ export async function prepareComposition(root) {
       capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
       native: Object.fromEntries(['pi', 'hermes', 'dsh'].map(name => [name, { reasoning: { high: 'high' } }])) } },
     defaults: { pi: 'openai/sol', hermes: 'openai/sol', dsh: 'openai/sol' },
-    modelRoutes: { [model]: { harness: 'dsh', provider: 'openai' } },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }))
 }
 

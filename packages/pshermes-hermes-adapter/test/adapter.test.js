@@ -427,3 +427,13 @@ test('the seat pins the registry default instead of the native one', async () =>
   assert.deepEqual(seatRoute({ model: 'gpt-6-sol', provider: 'custom:openai' }), { model: 'gpt-6-sol', provider: 'custom:openai' })
   assert.equal(seatRoute(undefined), undefined)
 })
+
+test('a declared Hermes off level survives while Pi keeps only representable levels', async () => {
+  const { allowedEfforts } = await import('../src/index.js')
+  const entry = { reasoning: { none: null, high: 'high' } }
+  assert.deepEqual(allowedEfforts(entry, 'hermes'), ['none', 'high'])
+  // Pi maps an unavailable level to null, so it offers only what the provider can represent.
+  assert.deepEqual(allowedEfforts(entry, 'pi'), ['high'])
+  assert.deepEqual(allowedEfforts({ reasoning: { off: null } }, 'pi'), ['off'])
+  assert.equal(allowedEfforts(undefined, 'hermes'), undefined)
+})

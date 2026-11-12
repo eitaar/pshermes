@@ -127,7 +127,7 @@ test('real Pi RPC exits before its mapped transcript is deleted without replacin
   const requests = []
   const runtime = createPiRuntime({ sessions: { get: () => ({ header: h.header }) }, sessionQuery: { readSession: async () => ({ events: [] }) } }, {
     sessionId: h.id, modelRoute: { model: 'gpt-4o', provider: 'openai', reasoningEffort: 'off' },
-    modelRoutes: { 'gpt-4o': { reasoningEfforts: ['off'] } },
+    efforts: ['off'],
   }, { mappings: h.mappings, async startPi({ onExit }) {
     child = spawn(process.execPath, [process.env.PSHERMES_PI_CLI, '--mode', 'rpc', '--session', h.nativeFile,
       '--provider', 'openai', '--model', 'gpt-4o', '--no-extensions', '--no-skills', '--no-prompt-templates'], {

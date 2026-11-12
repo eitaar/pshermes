@@ -7,18 +7,20 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning,
-  harness = 'hermes', defaultModel, respondUI, discard }) {
+  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
-  const routesOf = value => Array.isArray(value) ? value : [value]
+  // The harness decides which models it can run; there is no model-to-harness routing table.
+  // The same wire model may reach one harness through several providers, so the provider belongs
+  // to the identity: a model alone is only usable when exactly one entry serves it.
+  const routeFor = (model, provider) => catalog.find(entry => entry.model === model
+    && (provider === undefined || entry.provider === provider))
+  const ambiguous = model => catalog.filter(entry => entry.model === model).length > 1
   const defaultRoute = () => {
-    const entry = Object.entries(config.modelRoutes ?? {}).find(([model, routes]) => (defaultModel === undefined || model === defaultModel)
-      && routesOf(routes).some(route => route.harness === harness))
-    // A workspace without a routed model keeps the native default: only a configured route is
-    // pinned, so an unconfigured harness still mounts the way it always did.
-    if (entry === undefined) return undefined
-    const route = routesOf(entry[1]).find(route => route.harness === harness)
-    return { model: entry[0], provider: route.provider, reasoningEffort: route.reasoningEfforts?.[0] }
+    const selected = defaultEntry === undefined ? undefined : routeFor(defaultEntry.model, defaultEntry.provider)
+    // A harness without a configured default keeps whatever its native configuration says.
+    return selected === undefined ? undefined
+      : { model: selected.model, provider: selected.provider, reasoningEffort: selected.reasoning?.efforts[0]?.id }
   }
   const publications = new Map()
   const attach = async (sessionId, cwd, modelRoute) => {
@@ -54,15 +56,12 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     await attach(sessionId, cwd, modelRoute)
     return { sessionId }
   }
-  const models = Object.entries(config.modelRoutes ?? {}).flatMap(([model, routes]) => routesOf(routes)
-    .filter(route => route.harness === harness)
-    .map(route => ({ model, harness, provider: route.provider,
-      reasoning: { efforts: (route.reasoningEfforts ?? []).map(id => ({ id, name: id === 'off' ? 'Off' : id })) },
-    })))
-  if (harness === 'pi') ctx.effect(() => ctx.connection.fetch.register({
+  const models = catalog.map(entry => ({ model: entry.model, harness, provider: entry.provider,
+    reasoning: { efforts: entry.reasoning?.efforts ?? [] } }))
+  ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/models`, methods: ['GET'], requestBody: 'buffered',
     fetch: () => Response.json({ models }, { headers: { 'cache-control': 'no-store' } }),
-  }), 'pshermes-pi.models-route')
+  }), `pshermes-${harness}.models-route`)
   ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/sessions`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
@@ -74,7 +73,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: 'Invalid JSON' }, { status: 400 })
       }
       if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => !(harness === 'pi' ? ['workspaceId', 'model', 'reasoningEffort'] : ['workspaceId']).includes(key))
+        || Object.keys(input).some(key => !['workspaceId', 'model', 'provider', 'reasoningEffort'].includes(key))
         || (input.workspaceId !== undefined && (typeof input.workspaceId !== 'string' || !input.workspaceId || input.workspaceId.length > 256))) {
         return Response.json({ error: 'Expected an optional workspaceId' }, { status: 400 })
       }
@@ -82,10 +81,15 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: 'Workspace is no longer available' }, { status: 400 })
       }
       let modelRoute
-      if (harness === 'pi' && input.model !== undefined) {
-        const selected = models.find(entry => entry.model === input.model)
+      if (input.model !== undefined) {
+        // The same wire model can reach one harness through several providers; without a provider
+        // the first match would silently decide which one is used.
+        if (input.provider === undefined && ambiguous(input.model)) {
+          return Response.json({ error: `Choose a ${harness} provider for this model` }, { status: 400 })
+        }
+        const selected = routeFor(input.model, input.provider)
         if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
-          return Response.json({ error: 'Choose an eligible Pi model and reasoning effort' }, { status: 400 })
+          return Response.json({ error: `Choose an eligible ${harness} model and reasoning effort` }, { status: 400 })
         }
         modelRoute = { model: selected.model, provider: selected.provider,
           ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
@@ -133,14 +137,13 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
       }
       const view = typeof input?.sessionId === 'string' && mappings.views().find(([id]) => id === input.sessionId)?.[1]
-      const declared = view?.modelRoute && config.modelRoutes?.[view.modelRoute.model]
-      // A model may declare routes for several harnesses; this view uses the one for its own.
-      const route = Array.isArray(declared) ? declared.find(candidate => candidate.harness === harness) : declared
+      // The view's own model decides which efforts this harness accepts.
+      const route = view?.modelRoute && routeFor(view.modelRoute.model)
       if (!input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => !['sessionId', 'reasoningEffort'].includes(key))
-        || !view || route?.harness !== harness || route.provider !== view.modelRoute.provider
-        || !route.reasoningEfforts?.length
-        || (input.reasoningEffort !== undefined && !route.reasoningEfforts.includes(input.reasoningEffort))) {
+        || !view || route === undefined || route.provider !== view.modelRoute.provider
+        || !route.reasoning?.efforts.length
+        || (input.reasoningEffort !== undefined && !route.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
         return Response.json({ error: `Choose an available ${harness} view and configured effort` }, { status: 400, headers })
       }
       try {

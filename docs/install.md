@@ -55,18 +55,21 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
 written by the startup CLI, not by the plugin.
 
-A model may name several harnesses, so the same model is offered by every harness that can run it:
+There is no model-to-harness routing table. A harness carries every model whose
+`native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
+starts on:
 
 ```yaml
-modelRoutes:
-  gpt-6-sol:
-    - { harness: dsh, provider: openai }
-    - { harness: hermes, provider: custom:openai, reasoningEfforts: [high, low] }
-    - { harness: pi, provider: openai, reasoningEfforts: [high, low] }
+defaults:
+  pi: gpt-6-luna
+  hermes: gpt-6-sol
+  dsh: gpt-6.1-sol
 ```
 
-The first declared route is what a model chosen without a harness starts on; a request that names a
-harness uses that harness's route and is refused when the model does not declare one.
+The harness is therefore chosen explicitly (the brand menu, or
+`POST /api/pshermes/<harness>/sessions`), and the harness decides which models and reasoning levels
+it accepts. The shared ChatGPT credential and the shared model inventory are unaffected: every
+harness projects the models it declares from the same `models.yml`.
 
 ## 4. Sign in once
 

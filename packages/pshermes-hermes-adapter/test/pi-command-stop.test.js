@@ -19,7 +19,7 @@ test('real Pi Stop ends a waiting extension command but keeps its outcome unknow
     const mappings = { get: () => saved, put: async (_id, value) => { saved = structuredClone(value) } }
     const runtime = createPiRuntime({ sessions: { get: () => session }, sessionQuery: { readSession: async () => ({ events: [] }) } },
       { sessionId: id, modelRoute: { provider: 'pshermes-file-fixture', model: 'scripted', reasoningEffort: 'off' },
-        modelRoutes: { scripted: { reasoningEfforts: ['off'] } } },
+        efforts: ['off'] },
       { mappings, startPi: async () => rpc }, () => {})
     const stop = new AbortController()
     let run

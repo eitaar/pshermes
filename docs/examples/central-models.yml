@@ -27,12 +27,6 @@ defaults:
   pi: example/basic-v1
   hermes: example/basic-v1
   dsh: example/basic-v1
-# Existing exact-native-ID routing; independent from distribution eligibility.
-modelRoutes:
-  example-model:
-    harness: pi
-    provider: example
-    reasoningEfforts: [off]
 runtimes:
   # Windows paths: replace USER/profile with your existing native homes.
   # On POSIX use absolute /home/... paths instead.
