@@ -81,7 +81,10 @@ export async function apply(ctx, config = {}) {
   // A seat that already has a durable mapping keeps its original route: only a fresh seat follows
   // the current registry default, so changing that default does not re-point an established one.
   const storedSeat = [...mappings.views()].find(([id]) => id === config.sessionId)?.[1]
-  const seat = storedSeat?.modelRoute ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
+  // An explicit route on the plugin row wins, then the seat's own durable mapping, then the
+  // registry default; with none of those the seat keeps whatever Hermes itself defaults to.
+  const seat = config.modelRoute ?? storedSeat?.modelRoute
+    ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
   await mount({ ...config, modelRoute: seat })
   // Which model a new manual conversation starts on is the registry's decision, not whichever
   // Hermes route happens to come first.
