@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded-by: 0142
 ---
 
 # Use an explicit model–harness lookup table as routing authority

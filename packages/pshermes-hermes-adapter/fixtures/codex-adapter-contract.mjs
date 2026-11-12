@@ -198,7 +198,7 @@ async function piProbe(root) {
   const nativeProvider = 'openai-codex'
   const makeRuntime = () => createPiRuntime(shared.ctx, { sessionId: 'fixture-pi-view',
     modelRoute: { model, provider: nativeProvider, reasoningEffort: 'high' },
-    modelRoutes: { [model]: { harness: 'pi', provider: nativeProvider, reasoningEfforts: ['high'] } },
+    efforts: ['high'],
   }, { mappings: shared.mappings,
     startPi: async options => {
       await auth.admit()

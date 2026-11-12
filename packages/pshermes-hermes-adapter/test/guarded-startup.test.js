@@ -313,7 +313,7 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
         const makeRuntime=()=>createPiRuntime({sessions:{get:()=>session,flush:async()=>{}},
           sessionQuery:{readSession:async()=>({events:structuredClone(events)})}},
           {sessionId:'managed-view',modelRoute:{provider:'openai',model:'gpt-6.1-sol',reasoningEffort:'high'},
-            modelRoutes:{'gpt-6.1-sol':{harness:'pi',provider:'openai',reasoningEfforts:['high']}},
+            efforts:['high'],
             pi:{cliPath:${JSON.stringify(process.env.PSHERMES_PI_CLI)},managedRoot:${JSON.stringify(managedRoot)},
               agentDir:${JSON.stringify(agentDir)},centralAuthenticationProvider:'openai'}},
           {mappings:{get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}}},()=>{});

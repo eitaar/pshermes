@@ -11,7 +11,7 @@ const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
   const id = 'session-pshermes-pi-test'
   const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
-    modelRoutes: { glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] } } }
+    efforts: ['off', 'high'] }
   shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
   const frames = []
   const requests = []
@@ -830,8 +830,10 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
     pshermesSessions: { publish: async (_ctx, view) => { published.push(view); return { dispose() {} } } },
     logger: () => ({ error() {} }),
   }
-  const service = await installConversations(ctx, { modelRoutes: { glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] } } }, {
-    harness: 'pi', mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
+  const service = await installConversations(ctx, {}, {
+    harness: 'pi', catalog: [{ model: 'glm', provider: 'river', reasoning: { efforts: [{ id: 'off' }] } }],
+    defaultModel: 'glm',
+    mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
     mount: async config => mounted.push(config), respondUI: async (id, input) => { replies.push([id, input]); return true },
   })
   const post = (path, body) => routes.get('/api/pshermes/pi/' + path).fetch(new Request('http://localhost/api/pshermes/pi/' + path, {

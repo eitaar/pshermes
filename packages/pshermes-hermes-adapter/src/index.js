@@ -5,7 +5,6 @@ import { openMappings } from './mapping.js'
 import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
-import { installModelRouting } from './model-routing.js'
 import { createPiRuntime } from './pi-runtime.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
@@ -51,8 +50,7 @@ export async function apply(ctx, config = {}) {
       }
     }
     const unset = Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
-    config = { ...config, modelRoutes: central.registry.modelRoutes,
-      pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory,
+    config = { ...config, pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory,
         centralAuthentication: false,
         centralAuthenticationProvider: central.entries.pi.find(entry => entry.definition.auth === 'chatgpt')?.provider } }
   }
@@ -72,7 +70,7 @@ export async function apply(ctx, config = {}) {
       : entry.id === central.registry.defaults.hermes)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
-    const handle = await mountAgent(ctx, options,
+    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected) },
       needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
     handles.set(options.sessionId, handle)
     return handle
@@ -92,7 +90,8 @@ export async function apply(ctx, config = {}) {
   // Which model a new manual conversation starts on is the registry's decision, not whichever
   // Hermes route happens to come first.
   const hermesDefaultModel = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)?.model
-  const conversations = await installConversations(ctx, config, { mappings, mount, defaultModel: hermesDefaultModel,
+  await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes),
+    defaultModel: hermesDefaultModel,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
@@ -107,15 +106,13 @@ export async function apply(ctx, config = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  // Explicit Pi choices use distribution eligibility, not the model-first routing preference.
-  const piConfig = central ? { ...config, modelRoutes: Object.fromEntries(central.entries.pi.map(entry => [entry.model, {
-    harness: 'pi', provider: entry.provider, reasoningEfforts: Object.keys(entry.reasoning).filter(level =>
-      entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null)),
-  }])) } : config
-  const pi = await installConversations(ctx, piConfig, { harness: 'pi', mappings: piMappings,
+  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
+    catalog: entryCatalog(central?.entries.pi),
     defaultModel: central?.entries.pi.find(entry => entry.id === central.registry.defaults.pi).model,
     mount: async options => {
-      const handle = await mountAgent(ctx, options, { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
+      const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model)
+      const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected) },
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
       piHandles.set(options.sessionId, handle)
       return handle
     },
@@ -132,7 +129,6 @@ export async function apply(ctx, config = {}) {
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
     mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
   }))
-  installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
 
 /**
@@ -141,6 +137,18 @@ export async function apply(ctx, config = {}) {
  */
 export const seatRoute = selected => selected === undefined ? undefined
   : { model: selected.model, provider: selected.provider }
+
+/** The reasoning levels one eligible model accepts on its own harness. */
+const allowedEfforts = entry => entry === undefined ? undefined : Object.keys(entry.reasoning)
+  .filter(level => entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null))
+
+/** What a harness can run: the registry's eligible entries, with the efforts each accepts. */
+const entryCatalog = entries => (entries ?? []).map(entry => ({
+  model: entry.model, provider: entry.provider,
+  reasoning: { efforts: Object.keys(entry.reasoning)
+    .filter(level => entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null))
+    .map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) },
+}))
 
 /** Only a ChatGPT entry carries the managed credential; everything else brings its own key. */
 export const needsManagedAuthentication = entry => entry?.definition?.auth === 'chatgpt'

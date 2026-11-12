@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, modelRoutes,
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, catalog = [],
   harness = 'hermes', defaultModel, beforePublish, deleting = [] } = {}) {
   const routes = new Map()
   const views = new Map(saved)
@@ -24,10 +24,10 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
     effect: setup => { disposers.push(setup()) },
     logger: () => ({ error() {}, warn: (...args) => warnings.push(args) }),
   }
-  const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default', modelRoutes }, {
+  const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, discard, harness, defaultModel,
+    readSettings, setReasoning, discard, harness, defaultModel, catalog,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -65,14 +65,14 @@ test('owner create endpoint publishes two independent Hermes views without touch
 })
 
 test('explicit Pi catalogs eligible models, validates selection and preserves Pi identity across restore', async () => {
-  const modelRoutes = { deepseek: { harness: 'pi', provider: 'river', reasoningEfforts: ['off', 'high'] },
-    glm: { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] } }
-  const h = await host({ harness: 'pi', modelRoutes, defaultModel: 'glm' })
+  const catalog = [{ model: 'deepseek', provider: 'river', reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } },
+    { model: 'glm', provider: 'river', reasoning: { efforts: [{ id: 'off' }] } }]
+  const h = await host({ harness: 'pi', catalog, defaultModel: 'glm' })
   const catalogRoute = h.routes.get('/api/pshermes/pi/models')
-  assert(catalogRoute, 'explicit Pi needs a catalog independent of the global model-to-harness mapping')
-  const catalog = await catalogRoute.fetch()
-  assert.equal(catalog.headers.get('cache-control'), 'no-store')
-  assert.deepEqual((await catalog.json()).models.map(({ model, harness, provider }) => ({ model, harness, provider })), [
+  assert(catalogRoute, 'explicit Pi needs its own eligible catalog')
+  const response_ = await catalogRoute.fetch()
+  assert.equal(response_.headers.get('cache-control'), 'no-store')
+  assert.deepEqual((await response_.json()).models.map(({ model, harness, provider }) => ({ model, harness, provider })), [
     { model: 'deepseek', harness: 'pi', provider: 'river' }, { model: 'glm', harness: 'pi', provider: 'river' },
   ])
   const post = body => h.routes.get('/api/pshermes/pi/sessions').fetch(new Request('http://localhost/api/pshermes/pi/sessions', {
@@ -91,7 +91,7 @@ test('explicit Pi catalogs eligible models, validates selection and preserves Pi
   assert.match(sessionId, /^session-pshermes-pi-/)
   assert.deepEqual(h.views.get(sessionId).modelRoute, { model: 'deepseek', provider: 'river', reasoningEffort: 'high' })
   assert.equal(h.published.at(-1).agentPreset, 'pshermes-pi-owned')
-  const restored = await host({ harness: 'pi', modelRoutes, defaultModel: 'glm', saved: [[sessionId, h.views.get(sessionId)]] })
+  const restored = await host({ harness: 'pi', catalog, defaultModel: 'glm', saved: [[sessionId, h.views.get(sessionId)]] })
   assert.deepEqual(restored.mountedOptions[0].modelRoute, h.views.get(sessionId).modelRoute)
   await restored.disposeAll(); await h.disposeAll()
 })
@@ -143,10 +143,10 @@ test('settings are read-only, uncached and reject native/unknown selectors', asy
   assert.equal(h.routes.has(path), false)
 })
 
-test('reasoning writes accept only configured levels on indexed Hermes routes, never global/native selectors', async () => {
+test('reasoning writes accept only configured levels on an owned Hermes view, never global/native selectors', async () => {
   const calls = []
   const h = await host({ saved: [['owned', { cwd: '/work', modelRoute: { model: 'solar', provider: 'nous' } }]],
-    modelRoutes: { solar: { harness: 'hermes', provider: 'nous', reasoningEfforts: ['low', 'high'] } },
+    catalog: [{ model: 'solar', provider: 'nous', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }],
     setReasoning: async (id, effort) => { calls.push([id, effort]); return { reasoningEffort: effort } },
   })
   const route = h.routes.get('/api/pshermes/hermes/reasoning')
