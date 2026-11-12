@@ -71,17 +71,14 @@ export async function apply(ctx, config = {}) {
     const selected = central?.entries.hermes.find(entry => options.modelRoute
       ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
       : entry.id === central.registry.defaults.hermes)
-    // The native config's default belongs to the user, so an unqualified session pins the
-    // registry default itself; otherwise the seat would follow whatever Hermes was set to.
-    const pinned = pinRegistryDefault(options, selected)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
-    const handle = await mountAgent(ctx, pinned,
+    const handle = await mountAgent(ctx, options,
       needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
     handles.set(options.sessionId, handle)
     return handle
   }
-  await mount(config)
+  await mount({ ...config, modelRoute: seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)) })
   const conversations = await installConversations(ctx, config, { mappings, mount,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
@@ -125,10 +122,12 @@ export async function apply(ctx, config = {}) {
   installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
 
-/** The native config's default belongs to the user, so an unqualified session pins the registry's. */
-export const pinRegistryDefault = (options, selected) => options.modelRoute === undefined && selected !== undefined
-  ? { ...options, modelRoute: { model: selected.model, provider: selected.provider } }
-  : options
+/**
+ * The seat is a Hermes conversation too, so it pins the registry default rather than following
+ * whatever the user's own Hermes config defaults to.
+ */
+export const seatRoute = selected => selected === undefined ? undefined
+  : { model: selected.model, provider: selected.provider }
 
 /** Only a ChatGPT entry carries the managed credential; everything else brings its own key. */
 export const needsManagedAuthentication = entry => entry?.definition?.auth === 'chatgpt'

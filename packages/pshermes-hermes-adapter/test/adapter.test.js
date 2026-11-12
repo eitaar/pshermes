@@ -422,11 +422,8 @@ test('only a ChatGPT entry depends on the managed registration', async () => {
   assert.equal(needsManagedAuthentication(undefined), false)
 })
 
-test('an unqualified session pins the registry default instead of the native one', async () => {
-  const { pinRegistryDefault } = await import('../src/index.js')
-  const selected = { model: 'gpt-6-sol', provider: 'custom:openai' }
-  assert.deepEqual(pinRegistryDefault({ sessionId: 's' }, selected).modelRoute, { model: 'gpt-6-sol', provider: 'custom:openai' })
-  const explicit = { sessionId: 's', modelRoute: { model: 'other', provider: 'custom:river' } }
-  assert.equal(pinRegistryDefault(explicit, selected), explicit)
-  assert.equal(pinRegistryDefault({ sessionId: 's' }, undefined).modelRoute, undefined)
+test('the seat pins the registry default instead of the native one', async () => {
+  const { seatRoute } = await import('../src/index.js')
+  assert.deepEqual(seatRoute({ model: 'gpt-6-sol', provider: 'custom:openai' }), { model: 'gpt-6-sol', provider: 'custom:openai' })
+  assert.equal(seatRoute(undefined), undefined)
 })

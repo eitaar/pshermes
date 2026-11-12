@@ -12,8 +12,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   const basePath = `/api/pshermes/${harness}`
   const defaultRoute = () => {
     const entry = Object.entries(config.modelRoutes ?? {}).find(([model, route]) => route.harness === harness && (defaultModel === undefined || model === defaultModel))
-    if (!entry) throw new Error(`No model configured for ${harness}`)
-    return { model: entry[0], provider: entry[1].provider, reasoningEffort: entry[1].reasoningEfforts?.[0] }
+    // A workspace without a routed model keeps the native default: only a configured route is
+    // pinned, so an unconfigured harness still mounts the way it always did.
+    return entry === undefined ? undefined
+      : { model: entry[0], provider: entry[1].provider, reasoningEffort: entry[1].reasoningEfforts?.[0] }
   }
   const publications = new Map()
   const attach = async (sessionId, cwd, modelRoute) => {
@@ -41,7 +43,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     const cwd = workspace?.path ?? config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
     let mode = harness
     if (modelRoute && !manual) mode = harness === 'pi' ? 'model-pi' : 'model'
-    if (harness === 'pi') modelRoute ??= defaultRoute()
+    // Both harnesses pin the registry default for a new view: the native config's own
+    // default belongs to the user and must not decide what a pshermes conversation talks to.
+    modelRoute ??= defaultRoute()
     const sessionId = `session-pshermes-${mode}-${randomUUID()}`
     await mappings.rememberView(sessionId, { cwd, ...(modelRoute ? { modelRoute } : {}) })
     await attach(sessionId, cwd, modelRoute)
