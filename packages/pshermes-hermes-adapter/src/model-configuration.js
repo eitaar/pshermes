@@ -182,7 +182,7 @@ function configOf(entry) {
   if (!object(value)) defect('runtimes.dsh', 'managed row config must be an object')
   return value
 }
-function assignments(entries, harness) {
+function assignments(entries, harness, options = {}) {
   const fields = []
   const add = (path, value) => fields.push([path, value])
   for (const entry of entries) {
@@ -192,7 +192,10 @@ function assignments(entries, harness) {
     if (harness === 'pi') {
       for (const [key, value] of Object.entries({ baseUrl: definition.baseUrl, api: definition.api, apiKey: definition.auth === 'chatgpt' ? undefined : '$' + definition.apiKeyEnv })) add([...prefix, key], value)
     } else if (harness === 'hermes') {
-      for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: hermesUrl, base_url: hermesUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...prefix, key], value)
+      // A managed ChatGPT entry mints its token per invocation through the credential helper;
+      // a named key_cmd is the documented way to do that, so no provider plugin is needed.
+      const keyCommand = definition.auth === 'chatgpt' ? options.keyCommand?.(entry) ?? '' : ''
+      for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: hermesUrl, base_url: hermesUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: keyCommand, enabled: true, discover_models: false })) add([...prefix, key], value)
     } else {
       for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api,
         apiKeyEnv: definition.auth === 'chatgpt' ? dshAccessReference : definition.apiKeyEnv })) add([...prefix, key], value)
@@ -226,6 +229,7 @@ export async function prepareModelConfiguration(directory) {
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
+  const hermesAuthentication = prepareHermesAuthentication(directory)
   const targets = {
     pi: join(registry.runtimes.pi.directory, 'models.json'),
     piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
@@ -289,13 +293,14 @@ export async function prepareModelConfiguration(directory) {
   normalizeProviders(dsh, 'native.dsh')
   if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
   // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
-  const nativeHermesEntries = entries.hermes.filter(entry => entry.definition.auth !== 'chatgpt')
+  const nativeHermesEntries = entries.hermes
   const managedHermesProviders = new Set(nativeHermesEntries.map(entry => entry.provider.slice('custom:'.length)))
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
   for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {
     const nativeEntries = harness === 'hermes' ? nativeHermesEntries : entries[harness]
-    const generated = assignments(nativeEntries, harness)
+    const generated = assignments(nativeEntries, harness, harness === 'hermes'
+      ? { keyCommand: entry => hermesAuthentication?.keyCommandFor(entry) } : {})
     for (const entry of nativeEntries) {
       const provider = tree.providers?.[harness === 'hermes' ? entry.provider.slice('custom:'.length) : entry.provider]
       const model = provider?.models?.[entry.model]
@@ -377,8 +382,6 @@ export async function prepareModelConfiguration(directory) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
-  const hermesAuthentication = await prepareHermesAuthentication(directory, entries.hermes, defaults.hermes)
-  if (hermesAuthentication) writes.push(...hermesAuthentication.writes)
   return { registry, entries, environments, writes, hermesAuthentication, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],

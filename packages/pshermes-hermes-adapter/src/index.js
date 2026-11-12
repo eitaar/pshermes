@@ -12,7 +12,6 @@ import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { initializeHostAuthentication } from './native-auth.js'
-import { hermesAuthenticationEnvironment } from './hermes-auth-configuration.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
@@ -64,26 +63,33 @@ export async function apply(ctx, config = {}) {
   const backend = shareBackend(central
     ? (...args) => startBackend(...args, { ...unset, ...central.environments.hermes }) : startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
+  // The managed route is a native provider row, so the gateway runs in the user's own home with
+  // the ambient environment: no projected home and no scrubbed-environment variant.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
-  let authenticatedBackend
-  let authenticatedDeps
-  if (central?.hermesAuthentication) {
-    const environment = hermesAuthenticationEnvironment(registryDirectory, central.hermesAuthentication)
-    authenticatedBackend = shareBackend((...args) => startBackend(...args, environment), () => discoverBackend(environment))
-    authenticatedDeps = { ...deps, authentication: authority, startBackend: authenticatedBackend.start, discoverBackend: authenticatedBackend.start }
-    ctx.effect(() => () => authenticatedBackend.dispose(), 'pshermes-hermes.auth-backend')
-  }
   const handles = new Map()
   const mount = async options => {
     const selected = central?.entries.hermes.find(entry => options.modelRoute
       ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
       : entry.id === central.registry.defaults.hermes)
-    const handle = await mountAgent(ctx, options, selected?.definition.auth === 'chatgpt' ? authenticatedDeps : deps)
+    // Only a managed ChatGPT route may depend on the central registration: an API-key session
+    // must keep working when that registration is missing or revoked.
+    const handle = await mountAgent(ctx, options,
+      needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
     handles.set(options.sessionId, handle)
     return handle
   }
-  await mount(config)
-  const conversations = await installConversations(ctx, config, { mappings, mount,
+  // A seat that already has a durable mapping keeps its original route: only a fresh seat follows
+  // the current registry default, so changing that default does not re-point an established one.
+  const storedSeat = [...mappings.views()].find(([id]) => id === config.sessionId)?.[1]
+  // An explicit route on the plugin row wins, then the seat's own durable mapping, then the
+  // registry default; with none of those the seat keeps whatever Hermes itself defaults to.
+  const seat = config.modelRoute ?? storedSeat?.modelRoute
+    ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
+  await mount({ ...config, modelRoute: seat })
+  // Which model a new manual conversation starts on is the registry's decision, not whichever
+  // Hermes route happens to come first.
+  const hermesDefaultModel = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)?.model
+  const conversations = await installConversations(ctx, config, { mappings, mount, defaultModel: hermesDefaultModel,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
@@ -125,6 +131,16 @@ export async function apply(ctx, config = {}) {
   }))
   installModelRouting(ctx, config, { createHermes: conversations.create, createPi: pi.create })
 }
+
+/**
+ * The seat is a Hermes conversation too, so it pins the registry default rather than following
+ * whatever the user's own Hermes config defaults to.
+ */
+export const seatRoute = selected => selected === undefined ? undefined
+  : { model: selected.model, provider: selected.provider }
+
+/** Only a ChatGPT entry carries the managed credential; everything else brings its own key. */
+export const needsManagedAuthentication = entry => entry?.definition?.auth === 'chatgpt'
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */
 export function install(ctx, config, deps) {

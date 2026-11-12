@@ -11,8 +11,9 @@ source checkout, and all three harnesses answer from the WebUI:
 | Pi | `gpt-6-luna` | 4.4 s, `Pi RPC` |
 | Hermes | `gpt-6-sol` | 9.5 s, `Hermes` |
 
-Two requirements are documented in [install](install.md): start dsh inside the workspace
-the seat lives in, and provision the projected Hermes home once with `hermes pm repair`.
+One requirement is documented in [install](install.md): start dsh inside the workspace the
+seat lives in. The Hermes route is an ordinary `key_cmd` provider row in your own Hermes
+config — no provider plugin, no second home, no provisioning step.
 The Hermes gateway now falls back to `hermes` on PATH when the packaged path is absent,
 and a persisted session whose working directory moved says which session to remove.
 
