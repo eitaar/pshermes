@@ -4,7 +4,7 @@
 
 **Use dsh, Pi and Hermes from the same dsh WebUI**
 
-Choose a harness, pick its model, and work from one composer and session list.
+Switch harnesses without leaving your chat window.
 
 English · [日本語](README.ja.md)
 
@@ -12,18 +12,24 @@ English · [日本語](README.ja.md)
 
 </div>
 
-pshermes adds Hermes and Pi conversations to your existing dsh WebUI.
-Each harness runs its own agent loop and keeps its native conversation history.
-Share a model inventory, provider configuration and managed ChatGPT sign-in across the three.
+pshermes lets you chat with Hermes and Pi from the dsh WebUI you already use.
+Pick a harness in the sidebar, choose a model, and send a message.
+
+Each harness runs the conversation and keeps its own history.
+You can keep model and provider settings together, and use one ChatGPT sign-in across all three.
 
 ## Install
 
-Requires Node.js **22.19+ in the 22.x line, or 24+**, an existing dsh WebUI profile,
-a provisioned Hermes installation with `hermes serve`, and a managed Pi installation **1.4.0 or newer**.
-Pi must also pass the installed schema and RPC compatibility checks.
-The [recorded Windows installation](docs/verification/2026-11-12-ordinary-install.md) used npm-installed dsh `0.2.2-rc.1`.
+Add two plugins to an existing dsh WebUI profile. Before you start, you'll need:
 
-The packages are installed from this repository. From its root, create both tarballs:
+- Node.js **22.19+ in the 22.x line, or 24+**.
+- An installed dsh WebUI profile.
+- A working Hermes installation with `hermes serve`.
+- A managed Pi installation **1.4.0 or newer**. Its installed schemas and RPC must also be compatible; the version number alone is not enough.
+
+The [Windows installation record](docs/verification/2026-11-12-ordinary-install.md) uses npm-installed dsh `0.2.2-rc.1`.
+
+From this repository's root, package both plugins:
 
 ```sh
 npm pack ./packages/pshermes-session ./packages/pshermes-hermes-adapter
@@ -39,12 +45,12 @@ npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-
 
 In that profile's `package.json`, keep its existing `dsh.profile.bundles` entries and
 append `@pshermes/session`, then `@pshermes/hermes-adapter`, in that order.
-Both packages are required; installing the adapter alone leaves a missing patch entry.
+The session plugin must load first. The adapter cannot start on its own.
 
 ## Quickstart
 
-Set up the shared configuration before opening a managed conversation.
-The commands below continue the PowerShell example with a globally npm-installed dsh:
+Choose a folder outside Git for your model settings and sign-in information.
+Continue in the same PowerShell session; this example assumes dsh was installed globally with npm:
 
 ```powershell
 $env:PSHERMES_MODEL_CONFIG_DIR = Join-Path $env:LOCALAPPDATA "pshermes/config"
@@ -52,74 +58,87 @@ $pshermesCli = Join-Path $pshermesProfile "node_modules/.bin/pshermes.cmd"
 $pshermesDshEntry = Join-Path (npm root -g) "@deepseek-ai/dsh/lib/bin.js"
 ```
 
-1. Create that configuration directory outside Git. Use the [model inventory template](docs/examples/central-models.yml)
-   to write `models.yml` with your actual provider URLs, model IDs, capabilities and native configuration paths.
-   Set `defaults.dsh`, `defaults.pi` and `defaults.hermes` to eligible models.
-   API-key providers read their named keys from an adjacent `.env`.
-   The template's example endpoint must be replaced before use.
-2. For managed ChatGPT, declare provider `openai` with `auth: chatgpt`,
+1. **Add your models.** Create the folder above and use the [template](docs/examples/central-models.yml)
+   to write `models.yml` with your provider URLs, model IDs, capabilities and native configuration paths.
+   Choose an available default for each harness with `defaults.dsh`, `defaults.pi` and `defaults.hermes`.
+   Put API keys in `.env` in the same folder, and reference them by name from `models.yml`.
+   Replace the template's example endpoint before using it.
+2. **Sign in if you're using ChatGPT.** Set provider `openai` to `auth: chatgpt`,
    `api: openai-responses` and `baseUrl: https://api.openai.com/v1`, without `apiKeyEnv`.
-   Then sign in once. Skip this command for an API-key-only inventory:
+   Then run the command below. Skip this step if you only use API keys:
 
    ```powershell
    & $pshermesCli auth login --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --consent
    ```
 
-3. Back up the native settings, stop the affected runtimes, and validate before applying:
+3. **Check your settings and start dsh.** Back up the native settings and stop the affected harnesses.
+   From the project directory you want to work in, run these commands in order:
 
    ```powershell
    & $pshermesCli --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --dsh-entry "$pshermesDshEntry" --profile web --check
    & $pshermesCli --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --dsh-entry "$pshermesDshEntry" --profile web --stopped
    ```
 
-   `--check` validates without publishing settings or launching dsh.
-   `--stopped` writes the managed settings and launches the selected dsh profile.
-   Run this from the project directory you want to work in.
-4. Open the WebUI address printed by dsh. In the sidebar's harness menu, choose
+   `--check` only checks: it doesn't write settings or start dsh.
+   `--stopped` writes the settings for each harness and starts the `web` profile.
+4. **Start a conversation.** Open the WebUI address printed by dsh. In the sidebar's harness menu, choose
    **Hermes**, **Pi** or **DeepSeek Harness**. Pick a model in the composer and send a message.
 
-The harness is always an explicit choice. A model does not switch you to another harness,
-and there is no `pshermes` mode or `modelRoutes` table.
+The menu decides which harness you use. A model available in both Hermes and Pi
+runs in whichever harness you choose.
 The ordinary **New session** action creates a native dsh conversation.
 
 ## Conversation controls
 
-| Control | What happens |
-| --- | --- |
-| Streaming and Stop | Read replies, reasoning and tool output in the shared chat UI; stop the active turn or runtime command. |
-| Model and effort | Hermes and Pi offer their configured models and supported reasoning levels. Choosing a different model starts a new conversation; effort-only changes keep the current one. dsh keeps its native model-selection behavior. |
-| History | Reopen conversations with the same native harness and identity. Histories stay with their original harness. |
-| Skills and commands | Invoke available skills and native runtime commands from the composer. Terminal-only Pi interfaces are not reproduced. |
-| Pi questions and changes | Answer supported Pi dialogs in the composer and inspect retained evidence for supported direct file writes and edits. |
+Read replies, reasoning and tool output as they arrive. Use **Stop** to interrupt a turn
+or a running harness command.
+
+In Hermes and Pi, choose from your configured models and their supported reasoning levels.
+A different model starts a new conversation; changing only the effort keeps the current one.
+dsh keeps its own model-selection behavior.
+
+Reopen a conversation to return to the same harness and native history.
+You can also invoke available skills and runtime commands from the composer.
+For Pi, answer supported questions there and inspect recorded changes from supported direct file writes and edits.
 
 ## Shared configuration and sign-in
 
 | Setting | Purpose |
 | --- | --- |
-| `PSHERMES_MODEL_CONFIG_DIR` | Points the dsh process and CLI at the same configuration directory. The adapter row's `modelRegistryDir` can set this explicitly instead. |
-| `models.yml` | Defines providers, model capabilities, native reasoning maps and a default model per harness. `exclude` limits which harnesses receive a model. |
-| `.env` | Supplies the API keys referenced by `apiKeyEnv`. Keep it outside Git. |
-| `.pshermes-auth/` | Stores the managed ChatGPT registrations created by `auth login`. |
+| `PSHERMES_MODEL_CONFIG_DIR` | The settings folder used by dsh and the CLI. You can also set the adapter's `modelRegistryDir`. |
+| `models.yml` | Providers, models, reasoning levels and a default for each harness. Use a model's `exclude` to keep it out of a harness. |
+| `.env` | API keys referenced by `apiKeyEnv`. Keep it outside Git. |
+| `.pshermes-auth/` | ChatGPT sign-in information saved by `auth login`. |
 
-Use `auth status` or `auth logout` in place of `auth login` to inspect the redacted account state
-or remove local credentials; omit `--consent` for those commands.
+Replace `auth login` with `auth status` to check your account without displaying tokens,
+or with `auth logout` to remove local credentials. Omit `--consent` for both.
+
+When you change settings, stop the affected harnesses, run `--check`, then apply with `--stopped`.
+After that, you can start dsh as usual if it inherits the same settings folder and required API-key environment.
+Only one running pshermes instance can use a settings folder at a time.
+
+<details>
+<summary>How this fits with your Hermes settings</summary>
+
 Hermes uses its existing home and a native `key_cmd` provider entry to obtain a managed token.
 Selecting a managed ChatGPT default leaves Hermes's normal default unchanged;
-API-key defaults are projected to its native configuration. Each pshermes conversation pins its own selection.
+API-key defaults are also written to Hermes's configuration.
+Each pshermes conversation uses the model selected for that conversation.
 
-Apply configuration changes through `--check` and `--stopped` with affected runtimes stopped.
-After projection, ordinary dsh startup can load the plugin when it inherits the same configuration directory and required API-key environment.
-Only one running pshermes instance may use a configuration directory.
+</details>
 
 ## Current limits
 
-- **Local preview:** Windows has recorded live installation evidence; equivalent end-to-end qualification on other platforms is not established.
-- **UI coverage:** context, usage, attachments and rich tool presentation vary by harness. The shared UI does not imply identical capabilities or central permission enforcement.
-- **Session boundaries:** cross-harness history migration and Hermes delegation to Pi or dsh remain unfinished. Unknown-outcome turns are not automatically replayed.
-- **Optional Pi deletion:** if you install the separate [session deletion plugin](packages/pshermes-session-deletion/README.md), archiving an eligible managed Pi conversation permanently deletes its transcript and retained evidence. It is not part of the two-package install above.
+This is a local preview. Windows has recorded installation and live-reply checks;
+the same end-to-end checks haven't been completed on other platforms.
 
-Older design and verification documents describe their individual checkpoints.
-For the current selection model, see the [explicit harness decision](docs/adr/0142-the-harness-is-chosen-explicitly.md).
+- Context, usage, attachments and detailed tool views vary by harness. Permissions follow each harness's settings; Pi's terminal-only interfaces aren't recreated.
+- Moving history between harnesses and asking Hermes to delegate to Pi or dsh aren't available yet. Turns with an unknown outcome aren't automatically replayed.
+- The separate [session deletion plugin](packages/pshermes-session-deletion/README.md) permanently deletes the transcript and retained evidence when you archive an eligible managed Pi conversation. It isn't included in the two packages above.
+
+Older design notes and test records may describe earlier behavior.
+The current menu selects the harness directly; there is no `pshermes` mode or `modelRoutes` table.
+See the [harness selection design note](docs/adr/0142-the-harness-is-chosen-explicitly.md) for the background.
 
 ## License
 
