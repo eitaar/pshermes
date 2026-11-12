@@ -70,7 +70,7 @@ export async function apply(ctx, config = {}) {
       : entry.id === central.registry.defaults.hermes)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
-    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected) },
+    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') },
       needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
     handles.set(options.sessionId, handle)
     return handle
@@ -90,7 +90,7 @@ export async function apply(ctx, config = {}) {
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
   const hermesDefault = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)
-  await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes),
+  await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes, 'hermes'),
     defaultEntry: hermesDefault === undefined ? undefined : { model: hermesDefault.model, provider: hermesDefault.provider },
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
@@ -107,13 +107,13 @@ export async function apply(ctx, config = {}) {
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
-    catalog: entryCatalog(central?.entries.pi),
+    catalog: entryCatalog(central?.entries.pi, 'pi'),
     defaultEntry: central === undefined ? undefined
       : (entry => ({ model: entry.model, provider: entry.provider }))(central.entries.pi.find(entry => entry.id === central.registry.defaults.pi)),
     mount: async options => {
       const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model
         && entry.provider === options.modelRoute?.provider)
-      const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected) },
+      const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'pi') },
         { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
       piHandles.set(options.sessionId, handle)
       return handle
@@ -141,14 +141,17 @@ export const seatRoute = selected => selected === undefined ? undefined
   : { model: selected.model, provider: selected.provider }
 
 /** The reasoning levels one eligible model accepts on its own harness. */
-const allowedEfforts = entry => entry === undefined ? undefined : Object.keys(entry.reasoning)
-  .filter(level => entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null))
+/** The reasoning levels one eligible model accepts on its own harness. */
+export const allowedEfforts = (entry, harness) => entry === undefined ? undefined : Object.keys(entry.reasoning)
+  // Hermes declares `none: null` to mean "no reasoning", so every declared level is usable there;
+  // Pi maps an unavailable level to null, and only a representable level may be offered.
+  .filter(level => harness === 'hermes' || entry.reasoning[level] !== null
+    || !Object.values(entry.reasoning).some(value => value !== null))
 
 /** What a harness can run: the registry's eligible entries, with the efforts each accepts. */
-const entryCatalog = entries => (entries ?? []).map(entry => ({
+const entryCatalog = (entries, harness) => (entries ?? []).map(entry => ({
   model: entry.model, provider: entry.provider,
-  reasoning: { efforts: Object.keys(entry.reasoning)
-    .filter(level => entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null))
+  reasoning: { efforts: allowedEfforts(entry, harness)
     .map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) },
 }))
 
