@@ -21,6 +21,7 @@ async function load(harness = {}, fetch) {
   const started = []
   const notices = []
   const nativeOptions = []
+  const created = []
   let refreshes = 0
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
@@ -55,6 +56,11 @@ async function load(harness = {}, fetch) {
     workspaces: { list: { getSnapshot: () => ({ items: harness.workspaces ?? [] }) } },
     slots: { inject: (_name, factory) => factory(), register: (options, component) => { registrations.set(options.name, { ...options, component }) } },
     sessions: { async refresh() { refreshes++; await harness.refresh?.() },
+      async create(options) {
+        created.push(options)
+        if (harness.createError) throw harness.createError
+        return harness.createId ?? 'session-dsh-new'
+      },
       list: { getSnapshot: () => ({ byId: harness.sessions ?? {} }) },
       scope: sessionId => ({ effect: setup => effects.push(setup()), get: name => {
         assert.equal(name, 'conversation')
@@ -69,7 +75,7 @@ async function load(harness = {}, fetch) {
     useInput: selector => selector(harness.input ?? { phase: 'plain' }),
   }
   const name = registrations.get('sidebar.brand.name')
-  return { registrations, opened, started, notices, nativeOptions, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
+  return { registrations, opened, started, notices, nativeOptions, created, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
     dispose: () => { for (const effect of effects.reverse()) effect() }, refreshes: () => refreshes,
     start: name.inject().onStart,
     renderName: () => name.component({ ...hooks, ...name.inject() }),
@@ -113,12 +119,12 @@ test('the label shows the open conversation owner, never a claim about rebinding
     a: { id: 'a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'standard' } },
   } })
   const nativeTrigger = native.renderName().props.anchor
-  assert.match(nativeTrigger.props['aria-label'], /現在のモード: deepseek harness/)
+  assert.match(nativeTrigger.props['aria-label'], /現在のモード: dsh/)
   assert.equal(nativeTrigger.props.children[0].type, 'BrandWordmark')
   assert.equal(nativeTrigger.props.children[0].props.includeMark, false)
   const blank = await load()
-  assert.equal(blank.renderName().props.anchor.props.children[0].props.src, '/api/pshermes/wordmark.svg')
-  assert.match(blank.renderName().props.anchor.props['aria-label'], /新しい会話を開始/)
+  assert.equal(blank.renderName().props.anchor.props.children[0].type, 'BrandWordmark')
+  assert.match(blank.renderName().props.anchor.props['aria-label'], /現在のモード: dsh。新しい会話を開始/)
 })
 
 test('read-only Hermes settings and friendly preset label never alter native dsh controls', async () => {
@@ -244,23 +250,23 @@ test('switching views does not display another session settings while fetching',
   assert.equal(h.renderSettings().props.children[1].props.children, 'モデル: 確認中…')
 })
 
-test('Pi joins the model-first and manual modes without changing routed wordmarks', async () => {
+test('the harness menu offers exactly the three harnesses, with no model-driven mode', async () => {
   const h = await load({ sessions: {
     a: { id: 'session-pshermes-model-a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-hermes-owned' } },
   } })
   const menu = h.renderName().props
-  assert.deepEqual(Array.from(menu.items.filter(item => item.type !== 'label'), item => item.id), ['pshermes', 'hermes', 'dsh', 'pi'])
-  assert.equal(menu.items.find(item => item.id === 'pshermes').label, 'pshermes')
-  assert.match(menu.anchor.props['aria-label'], /現在のモード: pshermes/)
-  assert.equal(menu.anchor.props.children[0].props.src, '/api/pshermes/wordmark.svg')
+  assert.deepEqual(Array.from(menu.items.filter(item => item.type !== 'label'), item => item.id), ['hermes', 'dsh', 'pi'])
+  assert.match(menu.anchor.props['aria-label'], /現在のモード: hermes/)
+  assert.equal(menu.anchor.props.children[0].props.src, '/api/pshermes/hermes/wordmark.svg')
 })
 
-test('pshermes starts the native conversation flow, with no routing table to consult', async () => {
+test('a plain new conversation is dsh’s own and never adopts an owned blank', async () => {
   let requests = 0
-  const h = await load({}, async () => { requests++; return Response.json({}) })
-  await h.start('pshermes', 'workspace-a')
-  assert.deepEqual(h.started, ['workspace-a'])
-  assert.deepEqual(h.opened, [])
+  const h = await load({ createId: 'session-dsh-new' }, async () => { requests++; return Response.json({}) })
+  await h.uiWorkspace.startSession('workspace-a')
+  assert.deepEqual(Array.from(h.created, entry => entry.workspaceId), ['workspace-a'])
+  assert.deepEqual(h.opened, ['session-dsh-new'])
+  assert.deepEqual(h.started, [])
   assert.equal(requests, 0)
   await assert.rejects(h.start('unknown'), /会話モード/)
 })
@@ -300,7 +306,7 @@ test('Pi opens its owned endpoint, shows its own label and retains the standard 
   assert.match(calls.at(-1)[0], /^\/api\/pshermes\/pi\/settings\?/)
   h.dispose()
   const routed = await load({ sessions: { [routedId]: { id: routedId, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-pi-owned' } } } })
-  assert.match(routed.renderName().props.anchor.props['aria-label'], /モード: pshermes/)
+  assert.match(routed.renderName().props.anchor.props['aria-label'], /モード: pi/)
   assert.equal(routed.renderPreset(routedId).props.children.at(-1), 'Pi')
   routed.dispose()
 })
@@ -333,7 +339,7 @@ test('starting Hermes uses the owner endpoint and opens the fresh view', async (
   assert.deepEqual(h.opened, ['session-hermes-new'])
 })
 
-test('New Session defaults to pshermes in the current workspace; explicit native actions and teardown remain intact', async () => {
+test('a plain new conversation uses the current workspace; explicit native actions and teardown remain intact', async () => {
   const requests = []
   const h = await load({ sessions: { current: { id: 'current', retainedBy: { mainView: 1 } } },
     workspaces: [{ workspaceId: 'work', sessionIds: ['current'] }],
@@ -342,14 +348,15 @@ test('New Session defaults to pshermes in the current workspace; explicit native
     return Response.json({ sessionId: 'session-pshermes-model-new' }, { status: 201 })
   })
   await h.uiWorkspace.startSession()
-  assert.deepEqual(requests, [], 'a new conversation is native: no routing table decides the harness')
-  assert.deepEqual(h.opened, [])
-  assert.deepEqual(h.started, ['work'])
+  assert.deepEqual(requests, [], 'a new conversation never routes through pshermes')
+  assert.deepEqual(Array.from(h.created, entry => entry.workspaceId), ['work'])
+  assert.deepEqual(h.opened, ['session-dsh-new'])
+  assert.deepEqual(h.started, [])
   h.uiWorkspace.startSession('explicit', { agentPreset: 'cordis', prompt: 'keep this draft' })
-  assert.deepEqual(h.started, ['work', 'explicit'])
+  assert.deepEqual(h.started, ['explicit'])
   assert.deepEqual(h.nativeOptions.at(-1), { agentPreset: 'cordis', prompt: 'keep this draft' })
   await h.uiWorkspace.startSession('clear-native', { clearPreviousDraft: true })
-  assert.deepEqual(h.started, ['work', 'explicit', 'clear-native'])
+  assert.deepEqual(h.started, ['explicit', 'clear-native'])
   assert.deepEqual(h.nativeOptions.at(-1), { clearPreviousDraft: true })
   assert.equal(requests.length, 0, 'every new conversation is native')
   h.dispose()
@@ -406,13 +413,14 @@ for (const mode of ['hermes']) {
   })
 }
 
-test('starting DeepSeek Harness delegates to the native new-session flow only', async () => {
+test('starting DeepSeek Harness creates a fresh session instead of adopting an owned blank', async () => {
   let requests = 0
   const h = await load({}, async () => { requests++; return Response.json({}) })
   await h.start('dsh', 'workspace-a')
   assert.equal(requests, 0)
-  assert.deepEqual(h.started, ['workspace-a'])
-  assert.deepEqual(h.opened, [])
+  assert.deepEqual(Array.from(h.created, entry => entry.workspaceId), ['workspace-a'])
+  assert.deepEqual(h.opened, ['session-dsh-new'])
+  assert.deepEqual(h.started, [])
 })
 
 test('a refused creation surfaces its error without opening or retrying', async () => {
