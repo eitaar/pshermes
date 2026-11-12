@@ -57,12 +57,21 @@ written by the startup CLI, not by the plugin.
 ## 4. Sign in once
 
 ```text
-node packages/pshermes-hermes-adapter/src/startup.js --config-dir <dir> --dsh-entry <path-to-dsh-entry.js> --profile <profile> --check
-```text
+pshermes --config-dir <dir> auth login --consent
+pshermes --config-dir <dir> auth status
+```
 
-`--check` validates the projection without publishing anything or starting dsh. Sign-in itself uses the
-same central auth store the plugin reads at request time; the credential never leaves that store except
-as an access token for one managed request.
+`auth login` opens the browser and stores the ChatGPT credential in `<dir>/.pshermes-auth`;
+`auth status` prints the redacted registration without tokens. The plugin reads that same store at
+request time and the credential never leaves it except as an access token for one managed request.
+
+Then check the projection before starting anything:
+
+```text
+pshermes --config-dir <dir> --dsh-entry <path-to-dsh-entry.js> --profile <profile> --check
+```
+
+`--check` validates the projection without publishing anything or starting dsh.
 
 ## 5. Start dsh
 
