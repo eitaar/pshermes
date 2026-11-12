@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { authError } from './central-auth-store.js'
 import { systemBootId } from './central-auth.js'
 
 const NL = String.fromCharCode(10)
+// A holder keeps its marker recent, so a dead holder whose pid the OS already handed to
+// an unrelated process is still recognisable as gone.
+const HEARTBEAT_MS = 30000
+const STALE_MS = 300000
 
 /**
  * One pshermes per canonical configuration directory.
@@ -18,6 +22,7 @@ export async function openStartupLock(directory) {
   const path = join(root, 'lock')
   const marker = join(path, 'owner')
   const nonce = randomUUID()
+  let heartbeat
 
   const readHolder = async () => {
     const raw = await readFile(marker, 'utf8').catch(() => '')
@@ -32,6 +37,8 @@ export async function openStartupLock(directory) {
       const info = await stat(path).catch(() => undefined)
       return info !== undefined && Date.now() - info.mtimeMs < 5000
     }
+    const info = await stat(marker).catch(() => undefined)
+    if (info === undefined || Date.now() - info.mtimeMs > STALE_MS) return false
     const holder = Number(pid)
     if (!Number.isSafeInteger(holder) || holder <= 0) return false
     try { process.kill(holder, 0); return true }
@@ -63,9 +70,12 @@ export async function openStartupLock(directory) {
       }
       const boot = await systemBootId().catch(() => 'unknown')
       await writeFile(marker, [nonce, process.pid, boot, ''].join(NL), { mode: 0o600 })
+      heartbeat = setInterval(() => { utimes(marker, new Date(), new Date()).catch(() => {}) }, HEARTBEAT_MS)
+      heartbeat.unref?.()
       return nonce
     },
     async release() {
+      clearInterval(heartbeat)
       const [owner] = await readHolder()
       if (owner === nonce) await rm(path, { recursive: true, force: true })
     },

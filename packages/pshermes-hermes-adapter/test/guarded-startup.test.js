@@ -82,6 +82,16 @@ test('one pshermes per configuration directory: a live holder is refused and a d
   const third = await openStartupLock(f.directory)
   await third.acquire()
   await third.release()
+  // Windows hands a dead holder's pid to an unrelated process quickly, so liveness is the
+  // marker's freshness plus its pid: a stale marker is taken even when that pid answers.
+  const fourth = await openStartupLock(f.directory)
+  await fourth.acquire()
+  await fs.writeFile(marker, ['recycled', process.pid, 'boot', ''].join(String.fromCharCode(10)))
+  const stale = new Date(Date.now() - 600000)
+  await fs.utimes(marker, stale, stale)
+  const fifth = await openStartupLock(f.directory)
+  await fifth.acquire()
+  await fifth.release()
 })
 
 test('offline Pi preload survives dispatcher replacement and refuses socket access', { timeout: 30000 }, async t => {
