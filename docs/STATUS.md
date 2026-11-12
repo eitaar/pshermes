@@ -8,8 +8,8 @@ source checkout, and all three harnesses answer from the WebUI:
 | Route | Model | Measured |
 |---|---|---|
 | dsh | `gpt-6.1-sol` | 4.4 s |
-| Pi | `gpt-6-luna` | 7.4 s, `Pi RPC` |
-| Hermes | `gpt-6-sol` | 7.4 s, `Hermes` |
+| Pi | `gpt-6-luna` | 4.4 s, `Pi RPC` |
+| Hermes | `gpt-6-sol` | 9.5 s, `Hermes` |
 
 Two requirements are documented in [install](install.md): start dsh inside the workspace
 the seat lives in, and provision the projected Hermes home once with `hermes pm repair`.

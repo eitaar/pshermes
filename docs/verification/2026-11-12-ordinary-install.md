@@ -24,8 +24,8 @@ model menu, and the assistant's answer that followed.
 | Route | Model | Answer arrived | Footer |
 |---|---|---|---|
 | dsh | `gpt-6.1-sol` | 4.4 s | default model |
-| Pi | `gpt-6-luna` | 7.4 s | `Pi RPC · 権限はPi側の設定に従います`, `High` |
-| Hermes | `gpt-6-sol` | 7.4 s | `Hermes`, approval `smart` |
+| Pi | `gpt-6-luna` | 4.4 s | `Pi RPC · 権限はPi側の設定に従います`, `High` |
+| Hermes | `gpt-6-sol` | 9.5 s | `Hermes`, approval `smart` |
 
 `GET /api/pshermes/models` returned the same three routes, so the API agreement is not the
 interesting part; the point is that each one answered a real prompt in a plain install.
