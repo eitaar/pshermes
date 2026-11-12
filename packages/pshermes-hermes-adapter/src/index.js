@@ -78,7 +78,11 @@ export async function apply(ctx, config = {}) {
     handles.set(options.sessionId, handle)
     return handle
   }
-  await mount({ ...config, modelRoute: seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)) })
+  // A seat that already has a durable mapping keeps its original route: only a fresh seat follows
+  // the current registry default, so changing that default does not re-point an established one.
+  const storedSeat = [...mappings.views()].find(([id]) => id === config.sessionId)?.[1]
+  const seat = storedSeat?.modelRoute ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
+  await mount({ ...config, modelRoute: seat })
   const conversations = await installConversations(ctx, config, { mappings, mount,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
