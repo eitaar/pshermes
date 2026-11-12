@@ -315,7 +315,8 @@ test('native ModelDirectory is adapted only for pshermes; catalog, actions and t
   assert.equal(nativeSelections[0].reasoningEffort, 'high')
   assert.deepEqual(h.opened, [], 'effort-only changes must not open a new conversation')
   assert.equal((await directory.sessions.selectModel({ model: 'solar', provider: 'nous', sessionId: id })).ok, true)
-  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions', body: { model: 'solar', workspaceId: 'work' } })
+  // The resolved harness travels with the model so a model with several routes keeps its own.
+  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions', body: { model: 'solar', harness: 'hermes', workspaceId: 'work' } })
   assert.deepEqual(h.opened, ['session-pshermes-model-next'])
   const before = calls.length
   // A model outside the routing table stays a native selection, so the ordinary dsh
@@ -409,7 +410,7 @@ test('explicit Pi uses its eligible catalog and keeps Pi when choosing River Dee
   assert(calls.some(call => call.url === '/api/pshermes/pi/models'), 'manual Pi must not use the global dsh routing catalog')
   assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['river'])
   assert.equal((await directory.sessions.selectModel({ model: 'deepseek', provider: 'river', reasoningEffort: 'off' })).ok, true)
-  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/pi/sessions', body: { model: 'deepseek', workspaceId: 'work', reasoningEffort: 'off' } })
+  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/pi/sessions', body: { model: 'deepseek', harness: 'pi', workspaceId: 'work', reasoningEffort: 'off' } })
   assert.deepEqual(h.opened, ['session-pshermes-pi-deepseek'])
   h.dispose()
 })
@@ -559,4 +560,36 @@ test('a refused creation surfaces its error without opening or retrying', async 
   assert.equal(requests, 1)
   assert.equal(h.refreshes(), 0)
   assert.deepEqual(h.opened, [])
+})
+
+test('a model routed to two harnesses of one provider stays distinguishable and keeps its harness', async () => {
+  const id = 'session-pshermes-model-shared'
+  const calls = []
+  const catalog = {
+    load: async () => {}, reasoningFor: () => ({ defaultEffort: 'medium' }),
+    store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'shared', provider: 'openai' }, groups: [
+      { id: 'openai', name: 'openai', models: [{ id: 'shared', name: 'shared' }] },
+    ], failures: [] } }) },
+  }
+  const directory = { catalog, sessions: { selectModel: async () => ({ ok: true, value: {} }) },
+    projected: { getSnapshot: () => ({ next: null }) }, store: { update() {} }, async load() { await this.catalog.load() } }
+  const reasoning = { efforts: [{ id: 'high', name: 'High' }] }
+  const routes = [
+    { model: 'shared', harness: 'dsh', provider: 'openai' },
+    { model: 'shared', harness: 'pi', provider: 'openai', reasoning },
+  ]
+  const h = await load({ directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+    async (url, options) => {
+      calls.push({ url, body: options?.body && JSON.parse(options.body) })
+      return Response.json(url === '/api/pshermes/models' ? { models: routes } : { sessionId: 'session-pshermes-model-pi' })
+    })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  const groups = directory.catalog.store.getSnapshot().value.groups
+  // One provider group cannot hold the same model twice, so the harness qualifies the group.
+  assert.deepEqual(Array.from(groups, group => group.id), ['openai#dsh', 'openai#pi'])
+  assert.equal((await directory.sessions.selectModel({ model: 'shared', provider: 'openai#pi', reasoningEffort: 'high' })).ok, true)
+  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions',
+    body: { model: 'shared', harness: 'pi', workspaceId: 'work', reasoningEffort: 'high' } })
+  h.dispose()
 })
