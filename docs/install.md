@@ -13,17 +13,28 @@ Nothing else is required: no launcher, no second dsh installation, no ownership 
 From the repository:
 
 ```text
+npm --prefix packages/pshermes-session pack
 npm --prefix packages/pshermes-hermes-adapter pack
-npm install --prefix <your-dsh-install> path/to/pshermes-hermes-adapter-0.0.1.tgz
+npm install --prefix <profile-dir> path/to/pshermes-session-0.0.1.tgz path/to/pshermes-hermes-adapter-0.0.1.tgz
 ```text
 
-The tarball has no runtime peer on dsh itself; it depends on `openid-client` and `yaml` only.
+Both packages are needed: `@pshermes/session` inserts the harness-selector seat and
+`@pshermes/hermes-adapter` patches it. Installing the adapter alone fails composition with
+`patch: entry "pshermes-session" not found`.
+
+The tarballs have no runtime peer on dsh itself; they depend on `openid-client` and `yaml` only.
 
 ## 2. Mount the plugin rows
 
-The package ships `dsh-layer.yml`, listed under the `dsh.bundle.patch` field, so a dsh that reads the
-package's `dsh` field picks the rows up when the package is installed. If your profile uses an
-explicit patch file, copy the rows into it:
+Both packages ship `dsh-layer.yml`, listed under the `dsh.bundle.patch` field. Add them to the
+profile's bundle list, session first:
+
+```json
+"dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
+  "@pshermes/session", "@pshermes/hermes-adapter"] } }
+```
+
+If your profile uses an explicit patch file, copy the rows into it:
 
 - `pshermes-session` — the harness selector seat
 - `pshermes-hermes-adapter` — the plugin itself
