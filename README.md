@@ -1,10 +1,12 @@
 <div align="center">
 
-# <img src="packages/pshermes-hermes-adapter/assets/pshermes.svg" alt="pshermes" width="340">
+# <img src=".github/assets/pshermes-header.svg" alt="pshermes" width="520">
 
 **One WebUI for dsh, Pi and Hermes.**
 
 Pick a model. Its configured harness handles the conversation.
+
+English · [日本語](README.ja.md)
 
 [Install](#install) · [Quickstart](#quickstart) · [Current limits](#current-limits)
 
