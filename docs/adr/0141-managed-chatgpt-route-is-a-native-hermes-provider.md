@@ -46,3 +46,7 @@ managed token with `401 rejected_by_access_enforcement / no_matching_rule`, so H
   off. Operators who want them off set that in their Hermes config.
 - A pshermes-provided provider row writes into the user's config, so an uninstall leaves that row
   behind until it is removed.
+- An unqualified Hermes session pins the registry default, because the native config's
+  `model.default` is the user's and must not be rewritten by pshermes.
+- Conversations recorded in the deleted projected home are not migrated: this design change ships
+  before any release, so no installation outside development previews holds them.
