@@ -220,7 +220,8 @@ window.__ModuleLoader__.load({
       const createModelSession = async (selection, workspaceId, manualPi = false, harness = selection.harness) => {
         const response = await fetch(manualPi ? '/api/pshermes/pi/sessions' : '/api/pshermes/sessions', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: selection.model, ...(harness === undefined ? {} : { harness }),
+          // The manual Pi endpoint is already harness-specific and refuses a harness field.
+          body: JSON.stringify({ model: selection.model, ...(manualPi || harness === undefined ? {} : { harness }),
             ...(workspaceId === undefined ? {} : { workspaceId }),
             ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
           }), signal: AbortSignal.timeout(30_000),
@@ -253,6 +254,8 @@ window.__ModuleLoader__.load({
         let hermesSelection
         // dsh reports the selected provider and model only, so a disambiguated group id
         // (`provider#harness`) is the one place a chosen harness survives the picker.
+        const groupId = route => routes.some(other => other !== route && other.provider === route.provider
+          && other.harness !== route.harness) ? `${route.provider}#${route.harness}` : route.provider
         const routeFor = selection => {
           const [provider, harness] = String(selection.provider ?? '').split('#')
           return routes.find(route => route.model === selection.model && route.provider === provider
@@ -275,10 +278,8 @@ window.__ModuleLoader__.load({
             })).filter(group => group.models.length > 0)
             // One model can be routed to several harnesses of the same provider, so the group id
             // carries the harness whenever that pair is ambiguous.
-            const ambiguous = route => routes.some(other => other !== route && other.provider === route.provider
-              && other.harness !== route.harness)
             for (const route of routes) {
-              const id = ambiguous(route) ? `${route.provider}#${route.harness}` : route.provider
+              const id = groupId(route)
               let group = groups.find(group => group.id === id)
               if (!group) { group = { id, name: id === route.provider ? route.provider : `${route.provider} · ${route.harness}`, models: [] }; groups.push(group) }
               if (!group.models.some(model => model.id === route.model)) group.models.push({ id: route.model, name: route.model, reasoning: route.reasoning })
@@ -303,7 +304,9 @@ window.__ModuleLoader__.load({
                 const route = routes.find(route => route.harness === harness && route.model === (settings.model ?? settings.selectedModel))
                 if (!route) throw new Error('Hermes のモデルに対応する設定を確認できませんでした')
                 const effort = settings.reasoningEffort ?? settings.selectedReasoningEffort
-                hermesSelection = { model: route.model, provider: route.provider,
+                // The projected selection must carry the same identity the picker shows, or an
+                // effort change on the current model looks like a different selection.
+                hermesSelection = { model: route.model, provider: groupId(route),
                   ...(effort ? { reasoningEffort: effort } : {}),
                 }
               }

@@ -410,7 +410,8 @@ test('explicit Pi uses its eligible catalog and keeps Pi when choosing River Dee
   assert(calls.some(call => call.url === '/api/pshermes/pi/models'), 'manual Pi must not use the global dsh routing catalog')
   assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['river'])
   assert.equal((await directory.sessions.selectModel({ model: 'deepseek', provider: 'river', reasoningEffort: 'off' })).ok, true)
-  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/pi/sessions', body: { model: 'deepseek', harness: 'pi', workspaceId: 'work', reasoningEffort: 'off' } })
+  // The manual Pi endpoint is harness-specific and refuses a harness field.
+  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/pi/sessions', body: { model: 'deepseek', workspaceId: 'work', reasoningEffort: 'off' } })
   assert.deepEqual(h.opened, ['session-pshermes-pi-deepseek'])
   h.dispose()
 })
@@ -591,5 +592,34 @@ test('a model routed to two harnesses of one provider stays distinguishable and 
   assert.equal((await directory.sessions.selectModel({ model: 'shared', provider: 'openai#pi', reasoningEffort: 'high' })).ok, true)
   assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions',
     body: { model: 'shared', harness: 'pi', workspaceId: 'work', reasoningEffort: 'high' } })
+  h.dispose()
+})
+
+test('a shared provider keeps one identity between the picker and an effort-only change', async () => {
+  const id = 'session-pshermes-model-shared-hermes'
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'wrong', provider: 'dsh' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const calls = []
+  const reasoning = { efforts: [{ id: 'high', name: 'High' }] }
+  const h = await load({ directories: { [id]: directory }, sessions: { [id]: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } } },
+    async (url, options) => {
+      calls.push(url)
+      return Response.json(url === '/api/pshermes/models'
+        ? { models: [{ model: 'shared', harness: 'dsh', provider: 'openai' },
+          { model: 'shared', harness: 'hermes', provider: 'openai', reasoning }] }
+        : url === '/api/pshermes/hermes/reasoning' ? { reasoningEffort: 'high' }
+        : { status: 'not-started', selectedModel: 'shared', selectedReasoningEffort: 'high' })
+    })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  // The projected selection must match the qualified group the picker hands back.
+  assert.equal(directory.projected.getSnapshot().next.provider, 'openai#hermes')
+  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'shared', provider: 'openai#hermes', reasoningEffort: 'high' })).ok, true)
+  assert(calls.includes('/api/pshermes/hermes/reasoning'), 'an effort change on the current model must not create a conversation')
+  assert.deepEqual(h.opened, [])
   h.dispose()
 })
