@@ -1,6 +1,5 @@
 # pshermes session owner layer.
+# The plugin publishes a conversation only when a caller names one.
 - insert:
     - id: pshermes-session
       name: '@pshermes/session'
-      config:
-        sessionId: session-pshermes-poc

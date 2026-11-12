@@ -344,7 +344,10 @@ export function createRuntime(ctx, config, deps, emit) {
       running = true
       try {
         if (effort === undefined) effort = (await (await start()).request('config.get', { key: 'reasoning' })).value
-        const allowed = config.modelRoutes?.[config.modelRoute.model]?.reasoningEfforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+        const declared = config.modelRoutes?.[config.modelRoute.model]
+        // A model may declare routes for several harnesses; this session uses its own.
+        const allowed = (Array.isArray(declared) ? declared.find(route => route.harness === 'hermes') : declared)?.reasoningEfforts
+          ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
         if (!allowed.includes(effort)) throw new Error('Unsupported reasoning effort')
         if (nativeSessionId || mappings?.get(sessionId)) {
           const gateway = await start()

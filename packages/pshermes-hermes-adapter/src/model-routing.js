@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
-/** Model IDs, not a client-selected harness, are the routing authority. */
+/** A model may name several harnesses; the first declared route is the model-only default. */
 export function installModelRouting(ctx, config, { createHermes, createPi }) {
   const table = config.modelRoutes === undefined ? {} : config.modelRoutes
   const word = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 256
   if (!table || typeof table !== 'object' || Array.isArray(table)) throw new Error('modelRoutes must be a model-to-harness table')
-  const models = Object.entries(table).map(([model, route]) => {
+  const models = Object.entries(table).flatMap(([model, routes]) => (Array.isArray(routes) ? routes : [routes]).map(route => {
     if (!word(model) || !route || !['dsh', 'hermes', 'pi'].includes(route.harness) || !word(route.provider)
       || (route.harness === 'pi' && !route.reasoningEfforts?.length)
       || Object.keys(route).some(key => !['harness', 'provider', 'reasoningEfforts'].includes(key))
@@ -17,8 +17,11 @@ export function installModelRouting(ctx, config, { createHermes, createPi }) {
     return { model, harness: route.harness, provider: route.provider,
       ...(route.reasoningEfforts ? { reasoning: { efforts: route.reasoningEfforts.map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) } } : {}),
     }
-  })
-  const byModel = new Map(models.map(route => [route.model, route]))
+  }))
+  const key = (model, harness) => `${model}\u0000${harness}`
+  const byRoute = new Map(models.map(route => [key(route.model, route.harness), route]))
+  const defaultHarness = new Map()
+  for (const route of models) if (!defaultHarness.has(route.model)) defaultHarness.set(route.model, route.harness)
   const headers = { 'cache-control': 'no-store' }
   ctx.effect(() => ctx.connection.fetch.register({
     path: '/api/pshermes/models', methods: ['GET'], requestBody: 'buffered',
@@ -35,14 +38,17 @@ export function installModelRouting(ctx, config, { createHermes, createPi }) {
         return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
       }
       if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => !['model', 'workspaceId', 'reasoningEffort'].includes(key))
-        || !byModel.has(input.model)
+        || Object.keys(input).some(key => !['model', 'harness', 'workspaceId', 'reasoningEffort'].includes(key))
+        || !defaultHarness.has(input.model) || (input.harness !== undefined && !word(input.harness))
         || (input.reasoningEffort !== undefined && !word(input.reasoningEffort))
         || (input.workspaceId !== undefined && (!word(input.workspaceId) || !ctx.workspaceRegistry.get(input.workspaceId)))) {
         return Response.json({ error: 'Choose a configured model and an available workspace' }, { status: 400, headers })
       }
-      const { model, harness, provider } = byModel.get(input.model)
-      if (harness !== 'dsh' && input.reasoningEffort !== undefined && !table[model].reasoningEfforts?.includes(input.reasoningEffort)) {
+      const route = byRoute.get(key(input.model, input.harness ?? defaultHarness.get(input.model)))
+      if (route === undefined) return Response.json({ error: 'That harness cannot run the chosen model' }, { status: 400, headers })
+      const { model, harness, provider } = route
+      if (harness !== 'dsh' && input.reasoningEffort !== undefined
+        && !route.reasoning?.efforts.some(effort => effort.id === input.reasoningEffort)) {
         return Response.json({ error: 'Choose a configured reasoning effort for this Hermes model' }, { status: 400, headers })
       }
       let stage = 'prepare'
@@ -57,7 +63,7 @@ export function installModelRouting(ctx, config, { createHermes, createPi }) {
           stage = 'create'
           const sessionId = `session-pshermes-model-${randomUUID()}`
           result = await ctx.sessionController.create({ sessionId,
-            ...(input.workspaceId === undefined ? { cwd: config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd() } : { workspaceId: input.workspaceId }),
+            ...(input.workspaceId === undefined ? { cwd: config.cwd ?? process.cwd() } : { workspaceId: input.workspaceId }),
           })
           if (result.sessionId !== sessionId) throw new Error('Native session identity was not preserved')
           stage = 'select'

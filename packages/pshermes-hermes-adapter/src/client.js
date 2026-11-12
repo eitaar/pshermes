@@ -217,10 +217,12 @@ window.__ModuleLoader__.load({
 
     exports.inject = ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'modelDirectories']
     exports.apply = ctx => {
-      const createModelSession = async (selection, workspaceId, manualPi = false) => {
+      const createModelSession = async (selection, workspaceId, manualPi = false, harness = selection.harness) => {
         const response = await fetch(manualPi ? '/api/pshermes/pi/sessions' : '/api/pshermes/sessions', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: selection.model, ...(workspaceId === undefined ? {} : { workspaceId }),
+          // The manual Pi endpoint is already harness-specific and refuses a harness field.
+          body: JSON.stringify({ model: selection.model, ...(manualPi || harness === undefined ? {} : { harness }),
+            ...(workspaceId === undefined ? {} : { workspaceId }),
             ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
           }), signal: AbortSignal.timeout(30_000),
         })
@@ -250,11 +252,25 @@ window.__ModuleLoader__.load({
         let routes = []
         let loaded = false
         let hermesSelection
+        // dsh reports the selected provider and model only, so a disambiguated group id
+        // (`provider#harness`) is the one place a chosen harness survives the picker.
+        // A dsh route keeps the plain provider id: a native dsh session reports that identity, so
+        // qualifying it would make an effort change look like a different model.
+        const groupId = route => route.harness !== 'dsh' && routes.some(other => other !== route
+          && other.provider === route.provider && other.harness !== route.harness)
+          ? `${route.provider}#${route.harness}` : route.provider
+        const routeFor = selection => {
+          const [provider, harness] = String(selection.provider ?? '').split('#')
+          const matches = routes.filter(route => route.model === selection.model && route.provider === provider)
+          // An unqualified provider is what native dsh selections look like.
+          return harness === undefined ? matches.find(route => route.harness === 'dsh') ?? matches[0]
+            : matches.find(route => route.harness === harness)
+        }
         directory.projected = { getSnapshot: () => hermesSelection
           ? { next: hermesSelection, lastUsed: hermesSelection } : nativeProjected.getSnapshot() }
         directory.catalog = {
           reasoningFor: selection => {
-            const route = routes.find(route => route.model === selection.model && route.provider === selection.provider)
+            const route = routeFor(selection)
             return route && route.harness !== 'dsh' ? route.reasoning : nativeCatalog.reasoningFor(selection)
           },
           store: { getSnapshot: () => {
@@ -265,9 +281,12 @@ window.__ModuleLoader__.load({
             const groups = (manualPi ? [] : state.value.groups).map(group => ({ ...group,
               models: group.models.filter(model => !routes.some(route => route.harness !== 'dsh' && route.model === model.id)),
             })).filter(group => group.models.length > 0)
+            // One model can be routed to several harnesses of the same provider, so the group id
+            // carries the harness whenever that pair is ambiguous.
             for (const route of routes) {
-              let group = groups.find(group => group.id === route.provider)
-              if (!group) { group = { id: route.provider, name: route.provider, models: [] }; groups.push(group) }
+              const id = groupId(route)
+              let group = groups.find(group => group.id === id)
+              if (!group) { group = { id, name: id === route.provider ? route.provider : `${route.provider} · ${route.harness}`, models: [] }; groups.push(group) }
               if (!group.models.some(model => model.id === route.model)) group.models.push({ id: route.model, name: route.model, reasoning: route.reasoning })
             }
             return { ...state, status: loaded ? state.status : 'loading', value: { ...state.value, groups } }
@@ -290,7 +309,9 @@ window.__ModuleLoader__.load({
                 const route = routes.find(route => route.harness === harness && route.model === (settings.model ?? settings.selectedModel))
                 if (!route) throw new Error('Hermes のモデルに対応する設定を確認できませんでした')
                 const effort = settings.reasoningEffort ?? settings.selectedReasoningEffort
-                hermesSelection = { model: route.model, provider: route.provider,
+                // The projected selection must carry the same identity the picker shows, or an
+                // effort change on the current model looks like a different selection.
+                hermesSelection = { model: route.model, provider: groupId(route),
                   ...(effort ? { reasoningEffort: effort } : {}),
                 }
               }
@@ -303,7 +324,7 @@ window.__ModuleLoader__.load({
         }
         directory.sessions = { async selectModel(selection) {
           try {
-            const route = routes.find(route => route.model === selection.model && route.provider === selection.provider)
+            const route = routeFor(selection)
             // A native model outside the routing table stays native: the picker still
             // offers it, so refusing it here would break the ordinary dsh selector.
             if (!route) return nativeSessions.selectModel(selection)
@@ -325,7 +346,7 @@ window.__ModuleLoader__.load({
               return { ok: true, value: { selected: hermesSelection } }
             }
             const workspaces = ctx.workspaces.list.getSnapshot().items
-            await createModelSession(selection, currentWorkspace(workspaces, sessionId), manualPi)
+            await createModelSession(selection, currentWorkspace(workspaces, sessionId), manualPi, route.harness)
             return { ok: true, value: {} }
           } catch (error) {
             return { ok: false, error: { code: 'pshermes/model-selection', message: error.message } }

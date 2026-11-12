@@ -36,7 +36,8 @@ profile's bundle list, session first:
 
 If your profile uses an explicit patch file, copy the rows into it:
 
-- `pshermes-session` — the harness selector seat
+- `pshermes-session` — the harness selector seat; it publishes a conversation only when a
+  caller names one, so no session id and no working directory is configured here
 - `pshermes-hermes-adapter` — the plugin itself
 - the isolate and insert rows in the file, unchanged
 
@@ -53,6 +54,19 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
 written by the startup CLI, not by the plugin.
+
+A model may name several harnesses, so the same model is offered by every harness that can run it:
+
+```yaml
+modelRoutes:
+  gpt-6-sol:
+    - { harness: dsh, provider: openai }
+    - { harness: hermes, provider: custom:openai, reasoningEfforts: [high, low] }
+    - { harness: pi, provider: openai, reasoningEfforts: [high, low] }
+```
+
+The first declared route is what a model chosen without a harness starts on; a request that names a
+harness uses that harness's route and is refused when the model does not declare one.
 
 ## 4. Sign in once
 

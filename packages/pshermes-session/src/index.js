@@ -1,39 +1,23 @@
 /**
- * pshermes Harness selector: proof-of-concept host half.
+ * pshermes Harness selector: publishes a pshermes-owned conversation.
  *
  * Plain JavaScript on purpose: the installed dsh is a built install, and a
  * TypeScript plugin entry only loads where the launcher transpiles (source
  * launch), so a `.ts` entry here would fail on `dsh --profile <name>`.
  *
- * What this step tests, on the pinned dsh build:
- *   1. a session can be created with no Agent behind it;
- *   2. it can be attached to a workspace, which is what puts it in the sidebar;
- *   3. it survives a host restart when the plugin also owns its persistence
- *      handle (the JSONL provider adopts the handle and routes by session id).
- *
- * Its browser entry replaces only the PoC composer. Responses are synthetic;
- * the native Chat view displays the stored standard events.
+ * The service creates a session with no Agent behind it, attaches it to the
+ * workspace for its directory, and keeps its persistence handle so the
+ * conversation survives a host restart. Its caller decides which conversations
+ * are published; nothing is created unless a session id is supplied.
  */
 
-import { appendFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { realpath } from 'node:fs/promises'
 
 export const name = 'pshermes-harness-selector'
 
 /** Services that must exist before this plugin activates. */
 export const inject = ['sessions', 'sessionPersistence', 'sessionQuery', 'workspaceRegistry']
-
-const marker = join(tmpdir(), 'pshermes-poc-mount.log')
-
-function record(line) {
-  try {
-    appendFileSync(marker, `${new Date().toISOString()} ${line}\n`)
-  } catch {
-    // A missing mount record must not take the host down.
-  }
-}
 
 /**
  * Mount the plugin and publish the configured persisted session into the
@@ -45,22 +29,17 @@ function record(line) {
 const canonicalPath = async path => realpath(path).catch(() => resolve(path))
 
 export async function publishSession(ctx, config = {}) {
-  const cwd = config.cwd ?? process.env.PSHERMES_POC_CWD ?? process.cwd()
+  const cwd = config.cwd ?? process.cwd()
   const SESSION_ID = config.sessionId
   if (typeof SESSION_ID !== 'string' || SESSION_ID === '') {
     throw new Error('pshermes-session: config.sessionId is required')
   }
   const log = ctx.logger ? ctx.logger('pshermes') : undefined
   const fail = (error, where) => {
-    record(`FAILED ${where} ${error?.name}: ${error?.message}`)
     log?.error?.(`pshermes harness selector: ${where} failed`, error)
   }
-  record(`mounted pid=${process.pid} target=${cwd}`)
 
-  ctx.effect(() => {
-    record('effect ready')
-    return () => record('effect teardown')
-  }, 'pshermes.harnessSelector.lifecycle')
+  ctx.effect(() => () => log?.debug?.('pshermes harness selector: teardown'), 'pshermes.harnessSelector.lifecycle')
 
   /** Disposer for the publication effect; released if attachment fails. */
   let disposePublish
@@ -69,7 +48,6 @@ export async function publishSession(ctx, config = {}) {
     const registry = ctx.workspaceRegistry
     const workspace =
       (await registry.resolveByPath(cwd)) ?? (await registry.create(cwd))
-    record(`workspace id=${workspace.id} path=${workspace.path}`)
 
     let session = ctx.sessions.get(SESSION_ID)
     if (session === undefined) {
@@ -94,13 +72,11 @@ export async function publishSession(ctx, config = {}) {
             inheritedEventCount: handle.inheritedEventCount,
             eventState: restored.eventState,
           })
-          record(`reopened/adopted persisted session ${session.id}`)
         } else {
           session = ctx.sessions.prepare(SESSION_ID, { meta: {
             cwd, ...(config.agentPreset ? { agentPreset: config.agentPreset } : {}),
           } })
           handle = await ctx.sessionPersistence.create(session.header)
-          record(`persistence handle opened for ${SESSION_ID}`)
         }
         // Enter before the public live-log read, but announce only after saving
         // constructor events: they never re-emit through session/event.
@@ -122,7 +98,6 @@ export async function publishSession(ctx, config = {}) {
         throw error
       }
     } else {
-      record(`session already live: ${session.id}`)
     }
 
     try {
@@ -146,7 +121,6 @@ export async function publishSession(ctx, config = {}) {
       throw error
     }
 
-    record(`attached ${session.id}; sessionIds=[${workspace.sessionIds.join(',')}]`)
     return { session, dispose: disposePublish }
   } catch (error) {
     fail(error, 'activation')
@@ -156,5 +130,7 @@ export async function publishSession(ctx, config = {}) {
 
 export async function apply(ctx, config = {}) {
   ctx.provide('pshermesSessions', { publish: publishSession })
-  await publishSession(ctx, config)
+  // Nothing is published at startup: a conversation appears in the sidebar only when a
+  // caller names one, so no fixed session id and no working directory is pinned here.
+  if (config.sessionId !== undefined) await publishSession(ctx, config)
 }
