@@ -49,7 +49,7 @@ function statusOf(state, boot) {
   validate(state)
   const active = state.active && state.registrations[state.active]
   return { generation: state.generation, active: state.active,
-    state: !active?.tokens ? 'signed-out' : active.attempt || active.bootId !== boot ? 'reauth-required'
+    state: !active?.tokens ? 'signed-out' : active.attempt ? 'reauth-required'
       : !active.tokens.scopes.includes(directScope) ? 'plan-disabled' : 'stored',
     registrations: Object.values(state.registrations).map(record => ({ id: record.id, label: record.label, email: record.email, pending: record.pending === true,
       connected: record.tokens !== null, expiresAt: record.tokens?.expiresAt ?? null, remoteRevocation: record.remoteRevocation ?? null })) }
@@ -71,26 +71,6 @@ export async function inspectCentralAuthentication(directory) {
   return status
 }
 
-/** Only verified login advances a saved registration's boot; refresh and logout preserve it. */
-export async function hasReturningAuthentication(directory, registrationId, minimumBootId) {
-  const state = validate(await readAuthSnapshot(directory))
-  const record = state.registrations[registrationId]
-  return !!record && record.pending !== true && /^\d+$/.test(record.bootId)
-    && BigInt(record.bootId) >= BigInt(minimumBootId)
-}
-
-/** Recovery admission only; the caller must hold ownership exclusion through reservation. */
-export async function assertPendingReturningAuthentication(directory, binding, retirementBootId) {
-  const state = validate(await readAuthSnapshot(directory))
-  if (state.generation !== binding.generation || state.active !== binding.registrationId) throw authError('adoption-required')
-  const record = state.registrations[binding.registrationId]
-  if (Object.values(state.registrations).some(value => value.pending === true || value.attempt)
-    || !record?.tokens || !string(record.subject) || !/^\d+$/.test(record.bootId)
-    || BigInt(record.bootId) >= BigInt(retirementBootId)) throw authError('reauth-required')
-  if (Date.now() < record.savedAt) throw authError('clock-invalid')
-}
-
-/** Central-only Module. Callers must establish Host admission/exclusion before wiring it into a live application. */
 export async function createCentralAuth({ directory, provider, now = Date.now, bootId = systemBootId }) {
   const store = await openAuthStore(directory)
   const boot = await bootId().catch(() => { throw authError('boot-unavailable') })
@@ -186,7 +166,7 @@ export async function createCentralAuth({ directory, provider, now = Date.now, b
         checkGeneration(tx.state, expectedGeneration)
         let record = tx.state.registrations[tx.state.active]
         if (!record?.tokens) throw authError('login-required')
-        if (record.attempt || record.bootId !== boot) throw authError('reauth-required')
+        if (record.attempt) throw authError('reauth-required')
         if (!Number.isSafeInteger(now()) || now() < record.savedAt) throw authError('clock-invalid')
         if (!record.tokens.scopes.includes(directScope)) throw authError('plan-disabled')
         if (record.tokens.expiresAt - now() <= minimumValidityMs) {

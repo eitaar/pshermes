@@ -90,8 +90,10 @@ test('new account keeps inactive credentials; returning identity mismatch and ca
   assert.equal((await auth.status()).generation, second.generation)
   await assert.rejects(auth.login({ expectedGeneration: second.generation, signal: AbortSignal.abort() }))
   assert.equal((await auth.status()).generation, second.generation)
-  const boot = await createCentralAuth({ ...options, bootId: async () => 'boot-2' })
-  await assert.rejects(boot.resolve({ expectedGeneration: second.generation }), { code: 'auth/reauth-required' })
+  // A recorded boot id is diagnostic only: systemLastBootUpTime moves on some machines within one boot,
+  // so gating a stored credential on it produced false re-authentications.
+  const later = await createCentralAuth({ ...options, bootId: async () => 'boot-2' })
+  assert.ok((await later.resolve({ expectedGeneration: second.generation })).accessToken)
 })
 
 test('logout durably removes local tokens before a stalled remote revocation can exhaust its deadline', async t => {
