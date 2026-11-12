@@ -7,13 +7,17 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning,
-  harness = 'hermes', catalog = [], defaultModel, respondUI, discard }) {
+  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
-  const routeFor = model => catalog.find(entry => entry.model === model)
+  // The same wire model may reach one harness through several providers, so the provider belongs
+  // to the identity: a model alone is only usable when exactly one entry serves it.
+  const routeFor = (model, provider) => catalog.find(entry => entry.model === model
+    && (provider === undefined || entry.provider === provider))
+  const ambiguous = model => catalog.filter(entry => entry.model === model).length > 1
   const defaultRoute = () => {
-    const selected = routeFor(defaultModel)
+    const selected = defaultEntry === undefined ? undefined : routeFor(defaultEntry.model, defaultEntry.provider)
     // A harness without a configured default keeps whatever its native configuration says.
     return selected === undefined ? undefined
       : { model: selected.model, provider: selected.provider, reasoningEffort: selected.reasoning?.efforts[0]?.id }
@@ -69,7 +73,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: 'Invalid JSON' }, { status: 400 })
       }
       if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => !['workspaceId', 'model', 'reasoningEffort'].includes(key))
+        || Object.keys(input).some(key => !['workspaceId', 'model', 'provider', 'reasoningEffort'].includes(key))
         || (input.workspaceId !== undefined && (typeof input.workspaceId !== 'string' || !input.workspaceId || input.workspaceId.length > 256))) {
         return Response.json({ error: 'Expected an optional workspaceId' }, { status: 400 })
       }
@@ -78,7 +82,12 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
       let modelRoute
       if (input.model !== undefined) {
-        const selected = models.find(entry => entry.model === input.model)
+        // The same wire model can reach one harness through several providers; without a provider
+        // the first match would silently decide which one is used.
+        if (input.provider === undefined && ambiguous(input.model)) {
+          return Response.json({ error: `Choose a ${harness} provider for this model` }, { status: 400 })
+        }
+        const selected = routeFor(input.model, input.provider)
         if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
           return Response.json({ error: `Choose an eligible ${harness} model and reasoning effort` }, { status: 400 })
         }

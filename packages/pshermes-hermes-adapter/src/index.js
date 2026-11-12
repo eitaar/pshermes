@@ -87,11 +87,11 @@ export async function apply(ctx, config = {}) {
       ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
     await mount({ ...config, modelRoute: seat })
   }
-  // Which model a new manual conversation starts on is the registry's decision, not whichever
-  // Hermes route happens to come first.
-  const hermesDefaultModel = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)?.model
+  // Which model a new manual conversation starts on is the registry's decision, and the provider
+  // travels with it: the same wire model can be reachable through more than one provider.
+  const hermesDefault = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)
   await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes),
-    defaultModel: hermesDefaultModel,
+    defaultEntry: hermesDefault === undefined ? undefined : { model: hermesDefault.model, provider: hermesDefault.provider },
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
@@ -108,9 +108,11 @@ export async function apply(ctx, config = {}) {
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
     catalog: entryCatalog(central?.entries.pi),
-    defaultModel: central?.entries.pi.find(entry => entry.id === central.registry.defaults.pi).model,
+    defaultEntry: central === undefined ? undefined
+      : (entry => ({ model: entry.model, provider: entry.provider }))(central.entries.pi.find(entry => entry.id === central.registry.defaults.pi)),
     mount: async options => {
-      const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model)
+      const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model
+        && entry.provider === options.modelRoute?.provider)
       const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected) },
         { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
       piHandles.set(options.sessionId, handle)

@@ -832,7 +832,7 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
   }
   const service = await installConversations(ctx, {}, {
     harness: 'pi', catalog: [{ model: 'glm', provider: 'river', reasoning: { efforts: [{ id: 'off' }] } }],
-    defaultModel: 'glm',
+    defaultEntry: { model: 'glm', provider: 'river' },
     mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
     mount: async config => mounted.push(config), respondUI: async (id, input) => { replies.push([id, input]); return true },
   })
