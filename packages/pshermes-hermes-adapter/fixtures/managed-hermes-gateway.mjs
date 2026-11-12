@@ -16,13 +16,13 @@ export async function runManagedHermesGateway(root, authority, python, source) {
   const configuration = await prepareHermesAuthentication(root, [{ model: 'gpt-6.1-sol', name: 'Fixture',
     definition: { auth: 'chatgpt' }, capabilities: { contextWindow: 500000 } }])
   await publishModelConfiguration({ inputs: [], writes: configuration.writes })
-  const environment = { ...hermesAuthenticationEnvironment(root, configuration), CODEX_CONTRACT_ROOT: configuration.home,
-    PSHERMES_TEST_ROOT: root, PSHERMES_TEST_GATEWAY_HOME: configuration.home, NODE_OPTIONS: process.env.NODE_OPTIONS,
+  const environment = { ...hermesAuthenticationEnvironment(root, configuration), CODEX_CONTRACT_ROOT: home,
+    PSHERMES_TEST_ROOT: root, PSHERMES_TEST_GATEWAY_HOME: home, NODE_OPTIONS: process.env.NODE_OPTIONS,
     PSHERMES_TEST_TIMINGS: '1',
-    HOME: configuration.home, USERPROFILE: configuration.home, APPDATA: configuration.home, LOCALAPPDATA: configuration.home,
-    TEMP: configuration.home, TMP: configuration.home, PYTEST_CURRENT_TEST: 'managed-hermes-gateway-isolation' }
+    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    TEMP: home, TMP: home, PYTEST_CURRENT_TEST: 'managed-hermes-gateway-isolation' }
   const child = spawn(python, ['-I', '-B', fileURLToPath(new URL('./codex-hermes-client.py', import.meta.url)), source, 'siwc-central-gateway'],
-    { env: environment, cwd: configuration.home, stdio: ['pipe', 'ignore', 'pipe'] })
+    { env: environment, cwd: home, stdio: ['pipe', 'ignore', 'pipe'] })
   let diagnostics = ''
   child.stderr.on('data', value => { diagnostics = (diagnostics + value).slice(-16000) })
   const exited = once(child, 'exit')
@@ -37,16 +37,16 @@ export async function runManagedHermesGateway(root, authority, python, source) {
     const deadline = performance.now() + 30000
     while (!ready) {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('Gateway exited: ' + diagnostics)
-      try { ready = JSON.parse(await fs.readFile(join(configuration.home, 'gateway-locks', 'host-serve.json'), 'utf8')) }
+      try { ready = JSON.parse(await fs.readFile(join(home, 'gateway-locks', 'host-serve.json'), 'utf8')) }
       catch (error) { if (error.code !== 'ENOENT') throw error }
       if (performance.now() > deadline) throw new Error('Gateway readiness failed: ' + diagnostics)
       if (!ready) await delay(50)
     }
     assert.equal(ready.role, 'serve')
-    await fs.writeFile(join(configuration.home, 'gateway-ready.json'), JSON.stringify({ port: ready.port }))
+    await fs.writeFile(join(home, 'gateway-ready.json'), JSON.stringify({ port: ready.port }))
     const events = []
     let saved
-    const session = { header: { cwd: configuration.home }, append(type, data, extra) {
+    const session = { header: { cwd: home }, append(type, data, extra) {
       const event = { seq: events.length + 1, type, data, ...extra }; events.push(event); return event
     } }
     const mappings = { get: () => saved, put: async (_id, value) => { saved = structuredClone(value) } }
@@ -77,7 +77,7 @@ export async function runManagedHermesGateway(root, authority, python, source) {
     await auth.logout({ expectedGeneration: (await auth.status()).generation })
     await assert.rejects(submit('Refused input.'), /auth\//)
     assert.equal(JSON.stringify({ saved, events }), before)
-    const result = JSON.parse(await fs.readFile(join(configuration.home, 'gateway-stats.json'), 'utf8'))
+    const result = JSON.parse(await fs.readFile(join(home, 'gateway-stats.json'), 'utf8'))
     assert.equal(result.forbidden, 0)
     assert.equal(result.requests.length, 3)
     assert(result.requests.every(request => request.bearerMatches && request.model === 'gpt-6.1-sol' && request.reasoning === 'high'))

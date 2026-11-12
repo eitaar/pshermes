@@ -30,7 +30,7 @@ function strings(value, allowed, location) {
 
 /** Pure validation: no provider discovery, environment fallback or inference. */
 export function validateRegistry(registry, secrets) {
-  shape(registry, ['version', 'providers', 'models', 'defaults', 'modelRoutes', 'runtimes'], 'registry')
+  shape(registry, ['version', 'providers', 'models', 'defaults', 'runtimes'], 'registry')
   if (registry.version !== 1) defect('version', 'expected 1')
   dictionary(registry.providers, 'providers')
   dictionary(registry.models, 'models')
@@ -98,25 +98,5 @@ export function validateRegistry(registry, secrets) {
   })
   shape(registry.defaults, harnesses, 'defaults')
   for (const harness of harnesses) if (!entries[harness].some(entry => entry.id === registry.defaults[harness])) defect(`defaults.${harness}`, 'default must reference an enabled eligible model')
-  dictionary(registry.modelRoutes, 'modelRoutes')
-  Object.entries(registry.modelRoutes).forEach(([model, route], index) => {
-    const location = `modelRoutes[${index}]`
-    shape(route, ['harness', 'provider', 'reasoningEfforts'], location)
-    const entry = entries[route.harness]?.find(entry => entry.model === model && entry.provider === route.provider)
-    if (!entry) defect(location, 'route must identify an enabled eligible native provider/model')
-    if (route.reasoningEfforts !== undefined) {
-      const levels = Object.keys(entry.reasoning).filter(level => route.harness !== 'pi'
-        || entry.reasoning[level] !== null || !Object.values(entry.reasoning).some(value => value !== null))
-      strings(route.reasoningEfforts, levels, location)
-      if (!route.reasoningEfforts.length) defect(location, 'reasoningEfforts must not be empty')
-    }
-    if (route.harness !== 'dsh' && !route.reasoningEfforts?.length) defect(location, 'external route requires explicit native reasoningEfforts (pi: off / hermes: none for non-reasoning models)')
-    if (route.harness === 'dsh' && route.reasoningEfforts !== undefined) defect(location, 'dsh capabilities come from its native model configuration')
-  })
-  for (const [index, [id, model]] of Object.entries(registry.models).entries()) {
-    if (providers.get(model.provider).enabled === false) continue
-    if (!Object.entries(registry.modelRoutes).some(([name, route]) => name === model.model
-      && entries[route.harness]?.some(entry => entry.id === id && entry.provider === route.provider))) defect(`models[${index}]`, 'enabled model requires an explicit eligible modelRoutes entry')
-  }
   return entries
 }

@@ -31,7 +31,6 @@ async function fixture(t) {
     providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_API_KEY' } },
     models: { 'river/basic': { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'river/basic', hermes: 'river/basic', dsh: 'river/basic' },
-    modelRoutes: { basic: { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] } },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } },
   }
   const save = () => writeFile(join(directory, 'models.yml'), stringify(registry))
@@ -87,7 +86,6 @@ test('central ChatGPT configuration projects Pi without an API key or fabricated
   f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol', exclude: ['hermes'],
     capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
     native: { pi: { reasoning: { high: 'high' } }, dsh: { reasoning: { high: 'high' } } } }
-  f.registry.modelRoutes['gpt-6.1-sol'] = { harness: 'pi', provider: 'openai', reasoningEfforts: ['high'] }
   f.registry.defaults.pi = 'openai/sol'
   await f.save()
   const plan = await prepareModelConfiguration(f.directory)
@@ -154,7 +152,7 @@ test('ChatGPT preflight reads existing grants without initialization, refresh or
   await refuse()
 })
 
-test('ChatGPT Hermes uses a private credential-free home without changing API-key projections', async t => {
+test('ChatGPT Hermes becomes a native key_cmd provider without touching the native default', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
   const originalHome = await readFile(join(f.hermes, 'config.yaml'), 'utf8')
@@ -162,28 +160,26 @@ test('ChatGPT Hermes uses a private credential-free home without changing API-ke
   f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol', exclude: ['pi', 'dsh'],
     capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
     native: { hermes: { reasoning: { high: 'high' } } } }
-  f.registry.modelRoutes['gpt-6.1-sol'] = { harness: 'hermes', provider: 'custom:openai', reasoningEfforts: ['high'] }
   f.registry.models['openai/astra'] = { ...structuredClone(f.registry.models['openai/sol']), model: 'gpt-6-astra' }
   f.registry.models['openai/astra'].capabilities.contextWindow = 400000
-  f.registry.modelRoutes['gpt-6-astra'] = { harness: 'hermes', provider: 'custom:openai', reasoningEfforts: ['high'] }
   f.registry.defaults.hermes = 'openai/astra'
   await f.save()
   const plan = await prepareModelConfiguration(f.directory)
-  const privateConfig = plan.writes.find(write => write.file === join(plan.hermesAuthentication.home, 'config.yaml'))
-  const config = parse(privateConfig.content)
-  assert.deepEqual(Object.keys(config.providers), ['openai'])
-  assert.equal(config.providers.openai.base_url, 'pshermes-siwc://openai:managed')
-  assert.equal(config.providers.openai.key_env, undefined)
-  assert.equal(config.model.provider, 'custom:openai')
-  assert.equal(config.model.default, 'gpt-6-astra')
-  assert.equal(config.model.context_length, 400000)
-  assert.equal(config.auxiliary?.background_review.enabled, false)
-  assert.equal(config.auxiliary?.title_generation.enabled, false)
-  assert.equal(config.dashboard?.turn_isolation, false)
-  assert.equal(output(plan, 'config.yaml'), originalHome)
-  assert.equal(parse(originalHome).model.provider, 'custom:river')
-  assert.equal(parse(originalHome).model.default, 'basic')
-  assert(!privateConfig.content.includes('canonical-test-secret'))
+  const content = output(plan, 'config.yaml')
+  const config = parse(content)
+  // The managed route is an ordinary provider row: hermes mints the credential via key_cmd.
+  assert.ok(Object.keys(config.providers).includes('openai'))
+  assert.equal(config.providers.openai.base_url, 'https://api.openai.com/v1')
+  assert.equal(config.providers.openai.api_mode, 'codex_responses')
+  assert.match(config.providers.openai.key_cmd, /hermes-auth-helper/)
+  assert.equal(config.providers.openai.key_env, '')
+  assert.equal(config.providers.openai.api_key, '')
+  assert.deepEqual(Object.keys(config.providers.openai.models), ['gpt-6.1-sol', 'gpt-6-astra'])
+  // The user's own default provider stays theirs; a managed session pins its model instead.
+  assert.equal(config.model.provider, 'custom:river')
+  assert.equal(config.model.default, 'basic')
+  assert(!content.includes('canonical-test-secret'))
+  assert.notEqual(content, originalHome)
   await publishModelConfiguration(plan)
   const changed = (await prepareModelConfiguration(f.directory)).writes.filter(write => write.before !== write.content)
   for (const write of changed) assert.equal(write.content, write.before, write.file)
@@ -213,10 +209,9 @@ test('publication is idempotent, records only owned fields, and preserves unrela
 test('withdrawal removes prior managed fields and scoped secrets, not unmanaged native models', async t => {
   const f = await fixture(t)
   f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra', exclude: ['hermes'] }
-  f.registry.modelRoutes.extra = { harness: 'dsh', provider: 'river' }
   await f.save()
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  delete f.registry.models['river/extra']; delete f.registry.modelRoutes.extra
+  delete f.registry.models['river/extra']
   await f.save()
   const plan = await prepareModelConfiguration(f.directory)
   assert.deepEqual(JSON.parse(output(plan, 'models.json')).providers.river.models.map(model => model.id), ['basic'])
@@ -227,7 +222,6 @@ for (const harness of ['pi', 'hermes', 'dsh']) for (const withdrawal of ['remove
   test(`${harness} ${withdrawal} with unowned model metadata refuses before publication until explicitly migrated`, async t => {
     const f = await fixture(t)
     f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra' }
-    f.registry.modelRoutes.extra = { harness: 'dsh', provider: 'river' }
     await f.save()
     const initial = await prepareModelConfiguration(f.directory)
     await publishModelConfiguration(initial)
@@ -240,10 +234,9 @@ for (const harness of ['pi', 'hermes', 'dsh']) for (const withdrawal of ['remove
     await saveNative()
     const originals = await Promise.all(initial.writes.map(async ({ file }) => [file, await readFile(file, 'utf8')]))
     if (withdrawal === 'remove') {
-      delete f.registry.models['river/extra']; delete f.registry.modelRoutes.extra
+      delete f.registry.models['river/extra']
     } else {
       f.registry.models['river/extra'].exclude = [harness]
-      if (harness === 'dsh') f.registry.modelRoutes.extra = { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] }
     }
     await f.save()
     let calls = 0
@@ -271,7 +264,6 @@ for (const harness of ['pi', 'hermes', 'dsh']) for (const withdrawal of ['remove
 test('one provider projects both models to every harness independently of their routes', async t => {
   const f = await fixture(t)
   f.registry.models['river/extra'] = { ...structuredClone(f.registry.models['river/basic']), model: 'extra' }
-  f.registry.modelRoutes.extra = { harness: 'dsh', provider: 'river' }
   f.registry.defaults.dsh = 'river/extra'
   await f.save()
   const first = await prepareModelConfiguration(f.directory)
@@ -285,8 +277,6 @@ test('one provider projects both models to every harness independently of their 
     parse(output(first, 'config.yaml')).providers.river,
     parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers.river,
   ]) assert.deepEqual(Array.isArray(provider.models) ? provider.models.map(model => model.id) : Object.keys(provider.models), ['basic', 'extra'])
-  f.registry.modelRoutes.basic = { harness: 'dsh', provider: 'river' }
-  f.registry.modelRoutes.extra = { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] }
   await f.save()
   const swapped = await prepareModelConfiguration(f.directory)
   assert.deepEqual(swapped.entries, first.entries)
@@ -294,7 +284,6 @@ test('one provider projects both models to every harness independently of their 
   for (const suffix of ['models.json', 'settings.json', 'config.yaml']) assert.equal(output(swapped, suffix), output(first, suffix))
   const dsh = parse(output(swapped, 'cordis.patch.yml'))
   assert.deepEqual(dsh.find(row => row.id === 'llm-pi-ai'), parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai'))
-  assert.deepEqual(dsh.find(row => row.id === 'pshermes-hermes-adapter').config.modelRoutes, f.registry.modelRoutes)
 })
 
 test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {
@@ -302,7 +291,6 @@ test('exact provider reasoning maps omit unmapped efforts instead of inventing a
   f.registry.models['river/basic'].capabilities.reasoning = ['low', 'high', 'provider-max']
   f.registry.models['river/basic'].native = { pi: { reasoning: { low: 'low', high: 'provider-max' } },
     dsh: { reasoning: { high: 'provider-max' } }, hermes: { reasoning: { low: 'low', high: 'high' } } }
-  f.registry.modelRoutes.basic.reasoningEfforts = ['low', 'high']
   await f.save()
   const plan = await prepareModelConfiguration(f.directory)
   const pi = JSON.parse(output(plan, 'models.json')).providers.river.models[0]
@@ -319,13 +307,10 @@ const badEdits = [
   ['missing model ID', registry => { registry.models['river/basic'].model = '' }],
   ['unknown protocol', registry => { registry.providers.river.api = 'invented' }],
   ['reserved environment reference', registry => { registry.providers.river.apiKeyEnv = 'NODE_OPTIONS' }],
-  ['implicit Hermes effort fallback', registry => { registry.modelRoutes.basic = { harness: 'hermes', provider: 'custom:river' } }],
   ['URL userinfo', registry => { registry.providers.river.baseUrl = 'https://user:do-not-log@host.invalid' }],
   ['ineligible default', registry => { registry.models['river/basic'].exclude = ['hermes'] }],
   ['unknown default', registry => { registry.defaults.dsh = 'absent' }],
   ['disabled default', registry => { registry.providers.river.enabled = false }],
-  ['missing route', registry => { registry.modelRoutes = {} }],
-  ['unknown route', registry => { registry.modelRoutes.basic.provider = 'missing' }],
   ['route exclusion', registry => { registry.models['river/basic'].exclude = ['pi']; registry.defaults.pi = 'absent' }],
   ['unsupported alias', registry => { registry.models['river/basic'].native = { pi: { model: 'not-the-wire-model' } } }],
   ['reasoning approximation', registry => { registry.models['river/basic'].native = { pi: { reasoning: { high: 'guessed' } } } }],
@@ -345,7 +330,6 @@ for (const [name, change] of badEdits) test(`${name} refuses initialization befo
 
 test('empty Pi reasoning maps fail before publication even when the model-first route uses dsh', async t => {
   const f = await fixture(t)
-  f.registry.modelRoutes.basic = { harness: 'dsh', provider: 'river' }
   f.registry.models['river/basic'].native = { pi: { reasoning: {} } }
   await f.save()
   const original = await readFile(f.dsh, 'utf8')
@@ -360,7 +344,6 @@ test('empty Pi reasoning maps fail before publication even when the model-first 
   f.registry.models['river/basic'].exclude = ['pi']
   f.registry.models['river/pi-default'] = { ...structuredClone(f.registry.models['river/basic']), model: 'pi-default', exclude: [], native: {} }
   f.registry.defaults.pi = 'river/pi-default'
-  f.registry.modelRoutes['pi-default'] = { harness: 'pi', provider: 'river', reasoningEfforts: ['off'] }
   await f.save()
   assert.equal((await prepareModelConfiguration(f.directory)).entries.pi.length, 1)
 })
@@ -399,7 +382,6 @@ test('distribution is independent of routing; exclusions scope credentials to el
   const f = await fixture(t)
   f.registry.providers.second = { ...f.registry.providers.river, apiKeyEnv: 'SECOND_KEY' }
   f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other', exclude: ['pi'] }
-  f.registry.modelRoutes.other = { harness: 'hermes', provider: 'custom:second', reasoningEfforts: ['none'] }
   await f.save()
   await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=key\nSECOND_KEY=second-key\n')
   const plan = await prepareModelConfiguration(f.directory)
@@ -431,7 +413,6 @@ test('Host launch removes inherited managed secrets before supplying only eligib
   f.registry.providers.second = { ...f.registry.providers.river, apiKeyEnv: 'SECOND_KEY' }
   f.registry.providers.disabled = { ...f.registry.providers.river, apiKeyEnv: 'DISABLED_KEY', enabled: false }
   f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other', exclude: ['dsh'] }
-  f.registry.modelRoutes.other = { harness: 'pi', provider: 'second', reasoningEfforts: ['off'] }
   await f.save()
   await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nSECOND_KEY=second-canonical-secret\n', { mode: 0o600 })
   const env = { ...f.deps.env, RIVER_API_KEY: 'stale-key', SECOND_KEY: 'excluded-shell-key', DISABLED_KEY: 'disabled-shell-key', UNMANAGED: 'keep' }

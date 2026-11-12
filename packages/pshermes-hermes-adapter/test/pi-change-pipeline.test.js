@@ -39,7 +39,7 @@ test('real Pi observation reaches the runtime, installed Session events and reta
       const route = {model: 'scripted', provider: 'pshermes-file-fixture', reasoningEffort: 'off'}
       runtime = createPiRuntime({sessions: {get: () => session, flush: async () => {}},
         sessionQuery: {readSession: async () => ({events: session.snapshotEvents()})}},
-      {sessionId: id, modelRoute: route, modelRoutes: {scripted: {harness: 'pi', provider: route.provider, reasoningEfforts: ['off']}}},
+      {sessionId: id, modelRoute: route, efforts: ['off']},
       {mappings: {get: () => mapping, put: async (_id, value) => {mapping = structuredClone(value)}},
         changes, startPi: async () => rpc}, () => {})
       const submit = message => runtime.submit({requestId: message, content: [{type: 'text', text: message}]})

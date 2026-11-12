@@ -43,7 +43,7 @@ test('generated central configuration mounts the real plugin and all three nativ
   const fixtureModule = new URL('../fixtures/managed-composition.mjs', import.meta.url).href
   Object.assign(f.env, { NODE_OPTIONS: '--import ' + pathToFileURL(wire).href, PSHERMES_TEST_ROOT: f.directory,
     PSHERMES_TEST_SCENARIO: 'completed', PSHERMES_TEST_HARNESS: 'dsh', PSHERMES_TEST_COMPOSITION: '1',
-    PSHERMES_TEST_GATEWAY_HOME: join(f.directory, 'generated', 'hermes-chatgpt'),
+    PSHERMES_TEST_GATEWAY_HOME: join(f.directory, 'hermes-home'),
     HOME: f.directory, USERPROFILE: f.directory, APPDATA: f.directory, LOCALAPPDATA: f.directory, TEMP: f.directory, TMP: f.directory })
   await fs.writeFile(f.options.dshEntry, `import {runComposition} from ${JSON.stringify(fixtureModule)};\nawait runComposition(${[
     f.directory, process.env.PSHERMES_DSH_ENTRY, process.env.PSHERMES_HERMES_PYTHON, process.env.PSHERMES_HERMES_SOURCE,
@@ -185,7 +185,7 @@ for (const gateway of [false, true]) test(`actual Hermes native loop uses centra
   Object.assign(f.env, { PSHERMES_TEST_ROOT: f.directory, CODEX_CONTRACT_ROOT: f.directory, HERMES_HOME: f.directory,
     HOME: f.directory, USERPROFILE: f.directory, APPDATA: f.directory, LOCALAPPDATA: f.directory, TEMP: f.directory, TMP: f.directory,
     NODE_OPTIONS: '--import=' + new URL('../fixtures/managed-pi-wire.mjs', import.meta.url).href,
-    ...(gateway ? { PSHERMES_TEST_GATEWAY_HOME: join(f.directory, 'generated', 'hermes-chatgpt') } : {}),
+    ...(gateway ? { PSHERMES_TEST_GATEWAY_HOME: join(f.directory, 'hermes-home') } : {}),
     PSHERMES_AUTH_NODE: process.execPath,
     PSHERMES_AUTH_HELPER: fileURLToPath(new URL('../src/hermes-auth-helper.mjs', import.meta.url)) })
   f.plan.registry.runtimes.hermes.directory = f.directory
@@ -313,7 +313,7 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
         const makeRuntime=()=>createPiRuntime({sessions:{get:()=>session,flush:async()=>{}},
           sessionQuery:{readSession:async()=>({events:structuredClone(events)})}},
           {sessionId:'managed-view',modelRoute:{provider:'openai',model:'gpt-6.1-sol',reasoningEffort:'high'},
-            modelRoutes:{'gpt-6.1-sol':{harness:'pi',provider:'openai',reasoningEfforts:['high']}},
+            efforts:['high'],
             pi:{cliPath:${JSON.stringify(process.env.PSHERMES_PI_CLI)},managedRoot:${JSON.stringify(managedRoot)},
               agentDir:${JSON.stringify(agentDir)},centralAuthenticationProvider:'openai'}},
           {mappings:{get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}}},()=>{});

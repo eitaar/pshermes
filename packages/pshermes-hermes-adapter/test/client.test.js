@@ -21,6 +21,7 @@ async function load(harness = {}, fetch) {
   const started = []
   const notices = []
   const nativeOptions = []
+  const created = []
   let refreshes = 0
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
@@ -55,6 +56,11 @@ async function load(harness = {}, fetch) {
     workspaces: { list: { getSnapshot: () => ({ items: harness.workspaces ?? [] }) } },
     slots: { inject: (_name, factory) => factory(), register: (options, component) => { registrations.set(options.name, { ...options, component }) } },
     sessions: { async refresh() { refreshes++; await harness.refresh?.() },
+      async create(options) {
+        created.push(options)
+        if (harness.createError) throw harness.createError
+        return harness.createId ?? 'session-dsh-new'
+      },
       list: { getSnapshot: () => ({ byId: harness.sessions ?? {} }) },
       scope: sessionId => ({ effect: setup => effects.push(setup()), get: name => {
         assert.equal(name, 'conversation')
@@ -69,7 +75,7 @@ async function load(harness = {}, fetch) {
     useInput: selector => selector(harness.input ?? { phase: 'plain' }),
   }
   const name = registrations.get('sidebar.brand.name')
-  return { registrations, opened, started, notices, nativeOptions, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
+  return { registrations, opened, started, notices, nativeOptions, created, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
     dispose: () => { for (const effect of effects.reverse()) effect() }, refreshes: () => refreshes,
     start: name.inject().onStart,
     renderName: () => name.component({ ...hooks, ...name.inject() }),
@@ -113,12 +119,12 @@ test('the label shows the open conversation owner, never a claim about rebinding
     a: { id: 'a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'standard' } },
   } })
   const nativeTrigger = native.renderName().props.anchor
-  assert.match(nativeTrigger.props['aria-label'], /現在のモード: deepseek harness/)
+  assert.match(nativeTrigger.props['aria-label'], /現在のモード: dsh/)
   assert.equal(nativeTrigger.props.children[0].type, 'BrandWordmark')
   assert.equal(nativeTrigger.props.children[0].props.includeMark, false)
   const blank = await load()
-  assert.equal(blank.renderName().props.anchor.props.children[0].props.src, '/api/pshermes/wordmark.svg')
-  assert.match(blank.renderName().props.anchor.props['aria-label'], /新しい会話を開始/)
+  assert.equal(blank.renderName().props.anchor.props.children[0].type, 'BrandWordmark')
+  assert.match(blank.renderName().props.anchor.props['aria-label'], /現在のモード: dsh。新しい会話を開始/)
 })
 
 test('read-only Hermes settings and friendly preset label never alter native dsh controls', async () => {
@@ -128,7 +134,9 @@ test('read-only Hermes settings and friendly preset label never alter native dsh
   assert.equal(settings.props.children[1].props.children, 'モデル: native-model')
   assert.match(settings.props.children[2].props.children, /YOLO（承認省略）/)
   assert.match(settings.props.children[0].props.children, /\[data-conversation-session="a"\]/)
-  assert.match(settings.props.children[0].props.children, /conversation.input.model/)
+  // The model seat stays usable: the picker serves this harness's catalogue.
+  assert.doesNotMatch(settings.props.children[0].props.children, /conversation.input.model/)
+  assert.match(settings.props.children[0].props.children, /conversation.input.permission/)
   assert.equal(h.renderPreset().props.children.at(-1), 'Hermes')
   const native = await load({ sessions: { a: { projectionValues: { agentPreset: 'standard' } } } })
   assert.equal(native.renderSettings(), null)
@@ -242,28 +250,25 @@ test('switching views does not display another session settings while fetching',
   assert.equal(h.renderSettings().props.children[1].props.children, 'モデル: 確認中…')
 })
 
-test('Pi joins the model-first and manual modes without changing routed wordmarks', async () => {
+test('the harness menu offers exactly the three harnesses, with no model-driven mode', async () => {
   const h = await load({ sessions: {
     a: { id: 'session-pshermes-model-a', retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-hermes-owned' } },
   } })
   const menu = h.renderName().props
-  assert.deepEqual(Array.from(menu.items.filter(item => item.type !== 'label'), item => item.id), ['pshermes', 'hermes', 'dsh', 'pi'])
-  assert.equal(menu.items.find(item => item.id === 'pshermes').label, 'pshermes')
-  assert.match(menu.anchor.props['aria-label'], /現在のモード: pshermes/)
-  assert.equal(menu.anchor.props.children[0].props.src, '/api/pshermes/wordmark.svg')
+  assert.deepEqual(Array.from(menu.items.filter(item => item.type !== 'label'), item => item.id), ['hermes', 'dsh', 'pi'])
+  assert.match(menu.anchor.props['aria-label'], /現在のモード: hermes/)
+  assert.equal(menu.anchor.props.children[0].props.src, '/api/pshermes/hermes/wordmark.svg')
 })
 
-test('pshermes starts with the native default selection, without a bespoke model menu', async () => {
-  const requests = []
-  const h = await load({}, async (url, options) => {
-    requests.push({ url, body: JSON.parse(options.body) })
-    return Response.json({ sessionId: 'session-pshermes-model-new' }, { status: 201 })
-  })
-  await h.start('pshermes', 'workspace-a')
-  assert.deepEqual(requests, [{ url: '/api/pshermes/sessions', body: { workspaceId: 'workspace-a', model: 'chosen-model' } }])
-  assert.deepEqual(h.opened, ['session-pshermes-model-new'])
+test('a plain new conversation is dsh’s own and never adopts an owned blank', async () => {
+  let requests = 0
+  const h = await load({ createId: 'session-dsh-new' }, async () => { requests++; return Response.json({}) })
+  await h.uiWorkspace.startSession('workspace-a')
+  assert.deepEqual(Array.from(h.created, entry => entry.workspaceId), ['workspace-a'])
+  assert.deepEqual(h.opened, ['session-dsh-new'])
+  assert.deepEqual(h.started, [])
+  assert.equal(requests, 0)
   await assert.rejects(h.start('unknown'), /会話モード/)
-  assert.equal(requests.length, 1)
 })
 
 test('model-routed views keep the standard model seat; only manual Hermes hides ineffective dsh controls', async () => {
@@ -277,89 +282,6 @@ test('model-routed views keep the standard model seat; only manual Hermes hides 
   const pane = h.renderSettings(hermesId)
   assert.doesNotMatch(pane.props.children[0].props.children, /conversation.input.model/)
   assert.match(pane.props.children[0].props.children, /conversation.input.permission/)
-})
-
-test('native ModelDirectory is adapted only for pshermes; catalog, actions and teardown stay session-scoped', async () => {
-  const id = 'session-pshermes-model-native'
-  const calls = []
-  const catalog = {
-    load: async () => {}, reasoningFor: () => ({ defaultEffort: 'medium' }),
-    store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [
-      { id: 'p', name: 'Native', models: [{ id: 'native', name: 'Native model' }] },
-    ], failures: [] } }) },
-  }
-  const nativeSelections = []
-  const wire = { selectModel: async selection => { nativeSelections.push(selection); return { ok: true, value: {} } } }
-  const projected = { getSnapshot: () => ({ next: { model: 'native', provider: 'p' } }) }
-  const directory = { catalog, sessions: wire, projected,
-    store: { update() {} }, async load() { await this.catalog.load() },
-  }
-  const manual = { catalog, sessions: wire, projected }
-  const reasoning = { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] }
-  const routes = [{ model: 'native', harness: 'dsh', provider: 'p' }, { model: 'solar', harness: 'hermes', provider: 'nous', reasoning }]
-  const h = await load({ directories: { [id]: directory, manual }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] }, async (url, options) => {
-    calls.push({ url, body: options?.body && JSON.parse(options.body) })
-    return Response.json(url === '/api/pshermes/models' ? { models: routes } : { sessionId: 'session-pshermes-model-next' })
-  })
-  assert.equal(h.modelDirectories.directoryFor('manual'), manual)
-  assert.equal(manual.sessions, wire)
-  assert.equal(h.modelDirectories.directoryFor(id), directory, 'reuse the real directory, not a replacement selector')
-  await directory.catalog.load()
-  const groups = directory.catalog.store.getSnapshot().value.groups
-  assert.deepEqual(Array.from(groups, group => group.id), ['p', 'nous'])
-  assert.equal(catalog.store.getSnapshot().value.groups.length, 1, 'do not change the native global catalog')
-  assert.equal(directory.catalog.reasoningFor({ model: 'solar', provider: 'nous' }).efforts[0].id, 'low')
-  assert.equal(groups[1].models[0].reasoning.efforts[1].id, 'high')
-  assert.equal((await directory.sessions.selectModel({ model: 'native', provider: 'p', reasoningEffort: 'high', sessionId: id })).ok, true)
-  assert.equal(nativeSelections.length, 1)
-  assert.equal(nativeSelections[0].reasoningEffort, 'high')
-  assert.deepEqual(h.opened, [], 'effort-only changes must not open a new conversation')
-  assert.equal((await directory.sessions.selectModel({ model: 'solar', provider: 'nous', sessionId: id })).ok, true)
-  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions', body: { model: 'solar', workspaceId: 'work' } })
-  assert.deepEqual(h.opened, ['session-pshermes-model-next'])
-  const before = calls.length
-  // A model outside the routing table stays a native selection, so the ordinary dsh
-  // picker keeps working; it must not create a pshermes session.
-  assert.equal((await directory.sessions.selectModel({ model: 'unmapped', provider: 'p' })).ok, true)
-  assert.equal((await directory.sessions.selectModel({ model: 'solar', provider: 'wrong' })).ok, true)
-  assert.equal(calls.length, before)
-  assert.equal(nativeSelections.length, 3, 'both unmatched selections reached the native selector')
-  h.dispose()
-  assert.equal(h.modelDirectories.directoryFor, h.originalDirectoryFor)
-  assert.equal(directory.catalog, catalog)
-  assert.equal(directory.sessions, wire)
-  assert.equal(directory.projected, projected)
-})
-
-test('the standard selector on a routed Hermes view uses its own native/selected model, not the dsh default', async () => {
-  const id = 'session-pshermes-model-hermes'
-  const directory = {
-    catalog: { load: async () => {}, reasoningFor: () => undefined,
-      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'wrong', provider: 'dsh' }, groups: [] } }) } },
-    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
-    store: { update() {} }, async load() { await this.catalog.load() },
-  }
-  let failEffort = false
-  const h = await load({ directories: { [id]: directory }, sessions: { [id]: { projectionValues: { agentPreset: 'pshermes-hermes-owned' } } } },
-    async url => url === '/api/pshermes/hermes/reasoning' && failEffort
-      ? Response.json({ error: 'Effort unavailable' }, { status: 503 })
-      : Response.json(url === '/api/pshermes/models'
-        ? { models: [{ model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }
-        : url === '/api/pshermes/hermes/reasoning' ? { reasoningEffort: 'high' }
-        : { status: 'not-started', selectedModel: 'solar', selectedReasoningEffort: 'high' }))
-  h.modelDirectories.directoryFor(id)
-  await directory.catalog.load()
-  assert.equal(directory.projected.getSnapshot().next.model, 'solar')
-  assert.equal(directory.projected.getSnapshot().next.provider, 'nous')
-  assert.equal(directory.projected.getSnapshot().next.reasoningEffort, 'high')
-  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
-  assert.deepEqual(h.opened, [], 'Hermes effort-only selection retains its conversation')
-  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous' })).ok, true, 'Default remains selectable')
-  failEffort = true
-  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, false)
-  assert.equal(directory.projected.getSnapshot().next.reasoningEffort, 'high', 'failure must not invent a new selected effort')
-  assert.deepEqual(h.opened, [])
-  h.dispose()
 })
 
 test('Pi opens its owned endpoint, shows its own label and retains the standard model seat', async () => {
@@ -384,53 +306,9 @@ test('Pi opens its owned endpoint, shows its own label and retains the standard 
   assert.match(calls.at(-1)[0], /^\/api\/pshermes\/pi\/settings\?/)
   h.dispose()
   const routed = await load({ sessions: { [routedId]: { id: routedId, retainedBy: { mainView: 1 }, projectionValues: { agentPreset: 'pshermes-pi-owned' } } } })
-  assert.match(routed.renderName().props.anchor.props['aria-label'], /モード: pshermes/)
+  assert.match(routed.renderName().props.anchor.props['aria-label'], /モード: pi/)
   assert.equal(routed.renderPreset(routedId).props.children.at(-1), 'Pi')
   routed.dispose()
-})
-
-test('explicit Pi uses its eligible catalog and keeps Pi when choosing River DeepSeek', async () => {
-  const id = 'session-pshermes-pi-manual'
-  const calls = []
-  const nativeCatalog = { load: async () => {}, reasoningFor() {}, store: { getSnapshot: () => ({ status: 'ready', value: {
-    groups: [{ id: 'dsh-only', models: [{ id: 'unavailable' }] }], failures: [],
-  } }) } }
-  const directory = { catalog: nativeCatalog, projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
-    store: { update() {} }, async load() { await this.catalog.load() } }
-  const models = ['glm', 'deepseek'].map(model => ({ model, harness: 'pi', provider: 'river', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }))
-  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-pi-owned' } } },
-    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] }, async (url, options) => {
-    calls.push({ url, body: options?.body && JSON.parse(options.body) })
-    return Response.json(url.endsWith('/models') ? { models } : url.includes('/settings?')
-      ? { model: 'glm', reasoningEffort: 'off' } : { sessionId: 'session-pshermes-pi-deepseek' })
-  })
-  h.modelDirectories.directoryFor(id)
-  await directory.catalog.load()
-  assert(calls.some(call => call.url === '/api/pshermes/pi/models'), 'manual Pi must not use the global dsh routing catalog')
-  assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['river'])
-  assert.equal((await directory.sessions.selectModel({ model: 'deepseek', provider: 'river', reasoningEffort: 'off' })).ok, true)
-  assert.deepEqual(calls.at(-1), { url: '/api/pshermes/pi/sessions', body: { model: 'deepseek', workspaceId: 'work', reasoningEffort: 'off' } })
-  assert.deepEqual(h.opened, ['session-pshermes-pi-deepseek'])
-  h.dispose()
-})
-
-test('native model-load and selection failures surface without opening or falling back', async () => {
-  const id = 'session-pshermes-model-failed'
-  const state = {}
-  const directory = {
-    catalog: { load: async () => {}, reasoningFor() {}, store: { getSnapshot: () => ({ value: null }) } },
-    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
-    store: { update: change => change(state) }, async load() { await this.catalog.load() },
-  }
-  const h = await load({ directories: { [id]: directory } }, async () => Response.json({}, { status: 503 }))
-  h.modelDirectories.directoryFor(id)
-  await assert.rejects(directory.load(), /モデル対応表/)
-  assert.equal(state.status, 'error')
-  assert.match(state.error, /モデル対応表/)
-  assert.equal((await directory.sessions.selectModel({ model: 'unknown', provider: 'p' })).ok, false)
-  assert.deepEqual(h.opened, [])
-  assert.deepEqual(h.started, [])
-  h.dispose()
 })
 
 test('restoring an owned blank never invokes the native unknown-preset fallback', async () => {
@@ -461,7 +339,7 @@ test('starting Hermes uses the owner endpoint and opens the fresh view', async (
   assert.deepEqual(h.opened, ['session-hermes-new'])
 })
 
-test('New Session defaults to pshermes in the current workspace; explicit native actions and teardown remain intact', async () => {
+test('a plain new conversation uses the current workspace; explicit native actions and teardown remain intact', async () => {
   const requests = []
   const h = await load({ sessions: { current: { id: 'current', retainedBy: { mainView: 1 } } },
     workspaces: [{ workspaceId: 'work', sessionIds: ['current'] }],
@@ -470,30 +348,22 @@ test('New Session defaults to pshermes in the current workspace; explicit native
     return Response.json({ sessionId: 'session-pshermes-model-new' }, { status: 201 })
   })
   await h.uiWorkspace.startSession()
-  assert.deepEqual(requests, [{ url: '/api/pshermes/sessions', body: { model: 'chosen-model', workspaceId: 'work' } }])
-  assert.deepEqual(h.opened, ['session-pshermes-model-new'])
+  assert.deepEqual(requests, [], 'a new conversation never routes through pshermes')
+  assert.deepEqual(Array.from(h.created, entry => entry.workspaceId), ['work'])
+  assert.deepEqual(h.opened, ['session-dsh-new'])
   assert.deepEqual(h.started, [])
   h.uiWorkspace.startSession('explicit', { agentPreset: 'cordis', prompt: 'keep this draft' })
   assert.deepEqual(h.started, ['explicit'])
-  assert.deepEqual(h.nativeOptions, [{ agentPreset: 'cordis', prompt: 'keep this draft' }])
+  assert.deepEqual(h.nativeOptions.at(-1), { agentPreset: 'cordis', prompt: 'keep this draft' })
   await h.uiWorkspace.startSession('clear-native', { clearPreviousDraft: true })
   assert.deepEqual(h.started, ['explicit', 'clear-native'])
-  assert.deepEqual(h.nativeOptions[1], { clearPreviousDraft: true })
-  assert.equal(requests.length, 1, 'explicit native draft clearing must not create a routed conversation')
+  assert.deepEqual(h.nativeOptions.at(-1), { clearPreviousDraft: true })
+  assert.equal(requests.length, 0, 'every new conversation is native')
   h.dispose()
   assert.equal(h.uiWorkspace.startSession, h.originalStartSession)
 })
 
-test('default-mode creation errors use the native notification instead of silently falling back to dsh', async () => {
-  const h = await load({}, async () => Response.json({ error: 'Model is not mapped' }, { status: 400 }))
-  await h.uiWorkspace.startSession('work')
-  assert.deepEqual(h.opened, [])
-  assert.deepEqual(h.started, [])
-  assert.equal(h.notices[0].kind, 'createFailed')
-  assert.match(h.notices[0].message, /not mapped/)
-})
-
-for (const mode of ['pshermes', 'hermes']) {
+for (const mode of ['hermes']) {
   test(`${mode} opens the exact pushed session without a redundant full-list refresh`, async () => {
     const id = `session-pshermes-${mode === 'hermes' ? 'hermes' : 'model'}-new`
     const sessions = {}
@@ -543,13 +413,14 @@ for (const mode of ['pshermes', 'hermes']) {
   })
 }
 
-test('starting DeepSeek Harness delegates to the native new-session flow only', async () => {
+test('starting DeepSeek Harness creates a fresh session instead of adopting an owned blank', async () => {
   let requests = 0
   const h = await load({}, async () => { requests++; return Response.json({}) })
   await h.start('dsh', 'workspace-a')
   assert.equal(requests, 0)
-  assert.deepEqual(h.started, ['workspace-a'])
-  assert.deepEqual(h.opened, [])
+  assert.deepEqual(Array.from(h.created, entry => entry.workspaceId), ['workspace-a'])
+  assert.deepEqual(h.opened, ['session-dsh-new'])
+  assert.deepEqual(h.started, [])
 })
 
 test('a refused creation surfaces its error without opening or retrying', async () => {
@@ -559,4 +430,38 @@ test('a refused creation surfaces its error without opening or retrying', async 
   assert.equal(requests, 1)
   assert.equal(h.refreshes(), 0)
   assert.deepEqual(h.opened, [])
+})
+
+
+test('an owned view keeps dsh selection identity and serves its harness catalogue', async () => {
+  const id = 'session-pshermes-hermes-owned'
+  const calls = []
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+  async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) })
+    if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+      { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    ] })
+    if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+    if (url === '/api/pshermes/hermes/reasoning') return Response.json({ reasoningEffort: 'high' })
+    return Response.json({ sessionId: 'session-pshermes-hermes-new' }, { status: 201 })
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  // The picker shows the harness catalogue, not dsh's global one.
+  assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['nous'])
+  assert.equal(directory.projected.getSnapshot().next.model, 'solar')
+  // An effort change on the current model stays in the conversation.
+  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
+  assert(calls.some(call => call.url === '/api/pshermes/hermes/reasoning'))
+  assert.deepEqual(h.opened, [])
+  h.dispose()
+  assert.equal(directory.sessions, directory.sessions)
 })

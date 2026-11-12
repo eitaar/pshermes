@@ -65,7 +65,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
     .slice(0, 400).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
   let revision = 0
   const route = () => config.modelRoute
-  const allowed = () => config.modelRoutes?.[route().model]?.reasoningEfforts ?? []
+  // The mounted entry carries the levels this model accepts on this harness.
+  const allowed = () => config.efforts ?? []
   const centralAuthentication = config.pi?.centralAuthentication === true
     || (config.pi?.centralAuthenticationProvider === 'openai' && route()?.provider === 'openai')
   const admit = async signal => {

@@ -36,7 +36,8 @@ profile's bundle list, session first:
 
 If your profile uses an explicit patch file, copy the rows into it:
 
-- `pshermes-session` — the harness selector seat
+- `pshermes-session` — the harness selector seat; it publishes a conversation only when a
+  caller names one, so no session id and no working directory is configured here
 - `pshermes-hermes-adapter` — the plugin itself
 - the isolate and insert rows in the file, unchanged
 
@@ -53,6 +54,22 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
 written by the startup CLI, not by the plugin.
+
+There is no model-to-harness routing table. A harness carries every model whose
+`native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
+starts on:
+
+```yaml
+defaults:
+  pi: gpt-6-luna
+  hermes: gpt-6-sol
+  dsh: gpt-6.1-sol
+```
+
+The harness is therefore chosen explicitly (the brand menu, or
+`POST /api/pshermes/<harness>/sessions`), and the harness decides which models and reasoning levels
+it accepts. The shared ChatGPT credential and the shared model inventory are unaffected: every
+harness projects the models it declares from the same `models.yml`.
 
 ## 4. Sign in once
 
@@ -85,17 +102,11 @@ Two facts about the first start:
 - **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
   to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
   that happens anyway, the error names the session id and the directory to remove.
-- **A Hermes route needs a provisioned Hermes home.** `runtimes.hermes.directory` must be your normal
-  Hermes home, and the projected home (`<config>/generated/hermes-chatgpt`) must be provisioned once:
-
-  ```text
-  HERMES_HOME=<config>/generated/hermes-chatgpt hermes pm repair
-  ```
-
-  Without it `hermes serve` refuses to start there ("no dependency environment is committed for this
-  install") and the Hermes route has no backend. The gateway binary is `hermesBinary`,
-  `PSHERMES_HERMES_BIN`, the packaged `%LOCALAPPDATA%\hermesin\hermes.exe` when it exists, or
-  `hermes` from `PATH`.
+- **The Hermes route adds one provider row to your own Hermes config.** pshermes writes
+  `providers.openai` (base URL `https://api.openai.com/v1`, `api_mode: codex_responses`) plus its
+  models, and sets `key_cmd` to the credential helper. Hermes' own `key_cmd` extension point mints
+  the token per request, so no provider plugin is installed and there is no second Hermes home.
+  Your `model.default` and every other provider stay yours; a pshermes session pins its model.
 
 ## What pshermes does not do
 
