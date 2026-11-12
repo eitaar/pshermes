@@ -17,7 +17,7 @@
 
 import { appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 export const name = 'pshermes-harness-selector'
 
@@ -76,6 +76,12 @@ export async function publishSession(ctx, config = {}) {
         if (await ctx.sessionPersistence.stat(SESSION_ID)) {
           handle = await ctx.sessionPersistence.open(SESSION_ID, 'write')
           const restored = await handle.read()
+          // dsh attaches a session to the workspace of the cwd it was created in, so a moved
+          // working directory is unrecoverable here. Say which session and directory to remove.
+          if (handle.header?.cwd !== undefined && resolve(handle.header.cwd) !== resolve(cwd)) {
+            throw new Error(`pshermes-session: the persisted session ${SESSION_ID} was created in ${handle.header.cwd} `
+              + `and cannot be attached to ${cwd}; remove that session directory (or restore the working directory)`)
+          }
           storedCount = restored.events.length
           session = ctx.sessions.prepare(SESSION_ID, {
             seed: restored.events,
