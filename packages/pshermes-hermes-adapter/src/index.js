@@ -83,7 +83,10 @@ export async function apply(ctx, config = {}) {
   const storedSeat = [...mappings.views()].find(([id]) => id === config.sessionId)?.[1]
   const seat = storedSeat?.modelRoute ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
   await mount({ ...config, modelRoute: seat })
-  const conversations = await installConversations(ctx, config, { mappings, mount,
+  // Which model a new manual conversation starts on is the registry's decision, not whichever
+  // Hermes route happens to come first.
+  const hermesDefaultModel = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)?.model
+  const conversations = await installConversations(ctx, config, { mappings, mount, defaultModel: hermesDefaultModel,
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
