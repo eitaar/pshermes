@@ -588,7 +588,8 @@ test('a model routed to two harnesses of one provider stays distinguishable and 
   await directory.catalog.load()
   const groups = directory.catalog.store.getSnapshot().value.groups
   // One provider group cannot hold the same model twice, so the harness qualifies the group.
-  assert.deepEqual(Array.from(groups, group => group.id), ['openai#dsh', 'openai#pi'])
+  // A dsh route keeps the identity a native dsh session reports; the routed one is qualified.
+  assert.deepEqual(Array.from(groups, group => group.id), ['openai', 'openai#pi'])
   assert.equal((await directory.sessions.selectModel({ model: 'shared', provider: 'openai#pi', reasoningEffort: 'high' })).ok, true)
   assert.deepEqual(calls.at(-1), { url: '/api/pshermes/sessions',
     body: { model: 'shared', harness: 'pi', workspaceId: 'work', reasoningEffort: 'high' } })

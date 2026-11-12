@@ -254,12 +254,17 @@ window.__ModuleLoader__.load({
         let hermesSelection
         // dsh reports the selected provider and model only, so a disambiguated group id
         // (`provider#harness`) is the one place a chosen harness survives the picker.
-        const groupId = route => routes.some(other => other !== route && other.provider === route.provider
-          && other.harness !== route.harness) ? `${route.provider}#${route.harness}` : route.provider
+        // A dsh route keeps the plain provider id: a native dsh session reports that identity, so
+        // qualifying it would make an effort change look like a different model.
+        const groupId = route => route.harness !== 'dsh' && routes.some(other => other !== route
+          && other.provider === route.provider && other.harness !== route.harness)
+          ? `${route.provider}#${route.harness}` : route.provider
         const routeFor = selection => {
           const [provider, harness] = String(selection.provider ?? '').split('#')
-          return routes.find(route => route.model === selection.model && route.provider === provider
-            && (harness === undefined || route.harness === harness))
+          const matches = routes.filter(route => route.model === selection.model && route.provider === provider)
+          // An unqualified provider is what native dsh selections look like.
+          return harness === undefined ? matches.find(route => route.harness === 'dsh') ?? matches[0]
+            : matches.find(route => route.harness === harness)
         }
         directory.projected = { getSnapshot: () => hermesSelection
           ? { next: hermesSelection, lastUsed: hermesSelection } : nativeProjected.getSnapshot() }
