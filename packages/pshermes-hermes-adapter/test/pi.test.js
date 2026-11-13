@@ -1093,13 +1093,13 @@ test('steering sends the native steer behavior and keeps the user message durabl
   try {
     const running = h.submit()
     await admitted(h)
-    await h.runtime.steer({ requestId: 'steer-1', content: [{ type: 'text', text: 'correct this' }] })
+    // The native boundary may arrive before the prompt acknowledgement resolves.
+    const steering = h.runtime.steer({ requestId: 'steer-1', content: [{ type: 'text', text: 'correct this' }] })
+    h.emit({ type: 'message_start', message: { role: 'user' } })
+    await steering
     const [, prompt] = h.requests.filter(([type]) => type === 'prompt').at(-1)
     assert.equal(prompt.streamingBehavior, 'steer')
     assert.equal(prompt.message, 'correct this')
-    assert.equal(h.shared.events.some(event => event.type === 'user/message' && event.data.source.rpcId === 'steer-1'), false,
-      'the correction waits for its native boundary')
-    h.emit({ type: 'message_start', message: { role: 'user' } })
     await tick()
     const steered = h.shared.events.filter(event => event.type === 'user/message').at(-1)
     assert.equal(steered.data.source.rpcId, 'steer-1')

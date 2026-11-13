@@ -463,6 +463,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         throw error
       } finally {
         steerable = false
+        acceptedSteers.length = 0
         closeDialogs()
         stopEvents?.()
         rejectActive = undefined
@@ -479,9 +480,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const text = content.map(part => part.text).join('')
       if (!text.trim()) throw new Error('Pi needs nonempty steer text')
       if (request.signal?.aborted) return
-      const reply = await client.request('prompt', { message: text, streamingBehavior: 'steer' })
-      if (reply?.disposition !== 'started') throw new Error('Pi did not accept the steering input')
-      acceptedSteers.push({ text, rpcId: request.requestId })
+      // Register first: Pi may emit the native boundary before the acknowledgement returns.
+      const record = { text, rpcId: request.requestId }
+      acceptedSteers.push(record)
+      let reply
+      try { reply = await client.request('prompt', { message: text, streamingBehavior: 'steer' }) } catch (error) {
+        const index = acceptedSteers.indexOf(record)
+        if (index >= 0) acceptedSteers.splice(index, 1)
+        throw error
+      }
+      if (reply?.disposition !== 'started') {
+        const index = acceptedSteers.indexOf(record)
+        if (index >= 0) acceptedSteers.splice(index, 1)
+        throw new Error('Pi did not accept the steering input')
+      }
     },
     /** Pi's own slash commands for this conversation; its skills stay in the skill menu. */
     async listCommands() {
