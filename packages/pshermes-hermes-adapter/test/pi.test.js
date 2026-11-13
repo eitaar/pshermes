@@ -57,7 +57,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const session = { header: { cwd: '/work' }, append(type, data, extra) {
     const event = { seq: shared.events.length + 1, type, data, ...extra }; shared.events.push(event); return event
   } }
-  const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} },
+  const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
     changes: options.changes, startPi: async args => { starts++; if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
@@ -77,6 +77,19 @@ async function admitted(h) {
   for (let i = 0; i < 30; i++) { if (h.requests.some(([type]) => type === 'prompt')) return; await tick() }
   assert.fail('prompt was not admitted')
 }
+
+test('an admitted image travels as native Pi image input, not prompt text', async () => {
+  const h = host(undefined, { attachments: { async readImage() { return { data: new Uint8Array([1, 2, 3]) } } } })
+  try {
+    const running = h.runtime.submit({ requestId: 'r1', content: [{ type: 'image', attachment: { attachmentId: 'a', mediaType: 'image/png', bytes: 3 } }] })
+    await admitted(h)
+    const prompt = h.requests.find(([type]) => type === 'prompt')[1]
+    assert.deepEqual(prompt.images, [{ type: 'image', data: Buffer.from([1, 2, 3]).toString('base64'), mimeType: 'image/png' }])
+    assert.equal(String(prompt.message).includes('base64'), false, 'the prompt text carries no image bytes')
+    h.end()
+    await running
+  } finally { h.runtime.dispose() }
+})
 
 test('Pi settings do not misclassify non-central startup failures or expose their diagnostics', async () => {
   for (const code of ['auth/request-uncertain', 'auth/private-fixture']) {

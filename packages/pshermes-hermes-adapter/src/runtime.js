@@ -5,6 +5,7 @@ import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { prepareContent } from './attachments.js'
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -164,7 +165,8 @@ export function createRuntime(ctx, config, deps, emit) {
   const submit = async request => {
     if (request.signal?.aborted) return
     if (running) throw new Error('Hermes turn is already running')
-    const text = (request.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
+    const prepared = await prepareContent(ctx, { sessionId, content: request.content ?? [], signal: request.signal })
+    const text = prepared.text
     // Skill instructions stay separate from the owner's unchanged human message.
     const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
     // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
@@ -262,6 +264,9 @@ export function createRuntime(ctx, config, deps, emit) {
             if (terminal || disposed) return
             if (cancelCause) { terminal = true; resolve({ interrupted: true }); return }
             submitted = true
+            for (const image of prepared.images) {
+              await gateway.request('image.attach_bytes', { session_id: nativeSessionId, content_base64: image.data })
+            }
             await gateway.request('prompt.submit', { session_id: nativeSessionId, text: prompt })
           })().catch(fail)
         })
