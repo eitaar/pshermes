@@ -28,6 +28,7 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
     async request(method, params) {
       requests.push({ method, params })
       if (method === 'session.create') return { session_id: 'native-1' }
+      if (method === 'image.attach_bytes') return { attached: true }
       if (method !== 'prompt.submit') throw new Error(`unexpected ${method}`)
       if (submitError !== null) throw new Error(submitError)
       if (!manual) setImmediate(() => {
@@ -436,4 +437,15 @@ test('a declared Hermes off level survives while Pi keeps only representable lev
   assert.deepEqual(allowedEfforts(entry, 'pi'), ['high'])
   assert.deepEqual(allowedEfforts({ reasoning: { off: null } }, 'pi'), ['off'])
   assert.equal(allowedEfforts(undefined, 'hermes'), undefined)
+})
+
+test('an image is queued with the native gateway before the prompt', async () => {
+  const h = harness({ reply: 'saw it' })
+  h.ctx.attachments = { async readImage() { return { data: new Uint8Array([1, 2, 3]) } } }
+  const request = { sessionId, requestId: 'rpc-2', content: [{ type: 'text', text: 'look' },
+    { type: 'image', attachment: { mediaType: 'image/png' } }] }
+  await h.listeners[0]({ sessionId, request })
+  assert.deepEqual(h.requests.map(r => r.method), ['session.create', 'image.attach_bytes', 'prompt.submit'])
+  assert.equal(h.requests[1].params.content_base64, Buffer.from([1, 2, 3]).toString('base64'))
+  assert.equal(h.requests[2].params.text, 'look')
 })

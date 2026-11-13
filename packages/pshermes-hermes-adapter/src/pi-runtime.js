@@ -7,6 +7,7 @@ import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
+import { prepareContent } from './attachments.js'
 
 export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -260,7 +261,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (request.signal?.aborted) return
       if (running || disposed) throw new Error('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
-      const text = request.content.map(part => part.text).join('')
+      const prepared = await prepareContent(ctx, { sessionId: id, content: request.content, signal: request.signal })
+      const text = prepared.text
       // Skill instructions stay separate from the owner's unchanged human message.
       const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
       // Instructions lead, so no leading `/name` survives for Pi to re-parse as its own command.
@@ -421,7 +423,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
               await mappings.put(id, { ...mappings.get(id), pending: false }); resolve(); return
             }
             awaitingPrompt = true
-            const reply = await client.request('prompt', { message: prompt })
+            const reply = await client.request('prompt', { message: prompt,
+              ...(prepared.images.length ? { images: prepared.images } : {}) })
             awaitingPrompt = false
             if (terminal) return
             if (reply?.disposition === 'handled') {

@@ -25,6 +25,8 @@ export async function mountAgent(ctx, config, deps) {
   const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
   const agent = {
     id: session.id, session, options: {},
+    // dsh validates image modality against the session's model before admission.
+    model: { current: () => config.modelRoute ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined },
     get status() { return status },
     inbox: {
       get nextTurn() { return pending ? [pending] : [] }, get nextStep() { return [] },
@@ -33,8 +35,8 @@ export async function mountAgent(ctx, config, deps) {
     followup(message) {
       if (disposed) throw new Error(`${label} Agent disposed`)
       if (status !== 'idle') throw new Error(`${label} Agent is busy; queued turns are unsupported`)
-      if (!message.content.length || message.content.some(part => part.type !== 'text')
-        || !message.content.some(part => part.text.trim())) unsupported()
+      if (!message.content.length || message.content.some(part => !['text', 'image', 'file'].includes(part.type))
+        || !message.content.some(part => part.type !== 'text' || part.text.trim())) unsupported()
       pending = message
       status = 'running'
       cancellation = new AbortController()

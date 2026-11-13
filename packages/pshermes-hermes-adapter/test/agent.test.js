@@ -654,3 +654,17 @@ test('an unreadable command catalog leaves the conversation usable and registers
     await h.dispose()
   }
 })
+
+test('the registered handle reports its current model so dsh can validate image input', async () => {
+  const { mountAgent } = await import('../src/agent.js')
+  const session = { id: 'session-x', header: { cwd: '/w' }, append() {} }
+  const scoped = { on: () => {}, plugin: () => ({ dispose () {} }) }
+  const ctx = { sessions: { get: () => session }, agents: { get: () => undefined },
+    on: () => {}, effect: async function* () { yield () => {} } }
+  const handle = await mountAgent(ctx, { sessionId: 'session-x',
+    modelRoute: { provider: 'river', model: 'deepseek-v4', reasoningEffort: 'off' } },
+  { label: 'Pi', createRuntime: () => ({ submit: async () => {}, start: async () => {}, dispose () {} }),
+    scope: { createScope: () => ({ ctx: scoped, rawDispose: () => {} }) },
+    events: { agentEvents: () => ({ emit () {} }) } })
+  assert.deepEqual(handle.agent.model.current(), { provider: 'river', model: 'deepseek-v4' })
+})
