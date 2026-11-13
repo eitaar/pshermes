@@ -57,6 +57,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let running = false
   // Steering is legal only while an admitted native prompt is actually live.
   let steerable = false
+  // Accepted corrections wait for their native user-message boundary so durable order stays truthful.
+  const acceptedSteers = []
   let disposed = false
   let state
   let rejectActive
@@ -359,7 +361,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 collectOutput(typeof record.message.content === 'string' ? record.message.content
                   : record.message.content?.filter(part => part.type === 'text').map(part => part.text).join('\n'))
               }
-              else if (record.type === 'message_start' && record.message.role === 'user') startTurn()
+              else if (record.type === 'message_start' && record.message.role === 'user') {
+                const steered = acceptedSteers.shift()
+                if (steered) session.append('user/message', { id: randomUUID(), role: 'user',
+                  source: { kind: 'user', rpcId: steered.rpcId }, content: [{ type: 'text', text: steered.text }] }, { surfaceOp: 'append' })
+                else startTurn()
+              }
               else if (record.type === 'message_update') {
                 const update = record.assistantMessageEvent
                 if (update.type === 'text_delta' || update.type === 'thinking_delta') await publish(() => projection.accept(
@@ -448,6 +455,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } catch (error) {
         terminal = true
         steerable = false
+        acceptedSteers.length = 0
         await queue.catch(() => {})
         if (attemptId) emit({ type: 'end', attemptId, index, revision: ++revision, outcome: { kind: 'abandoned' } })
         // An exit/timeout is not native completion. Keep pending and its display checkpoint.
@@ -473,8 +481,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (request.signal?.aborted) return
       const reply = await client.request('prompt', { message: text, streamingBehavior: 'steer' })
       if (reply?.disposition !== 'started') throw new Error('Pi did not accept the steering input')
-      session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
-        content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+      acceptedSteers.push({ text, rpcId: request.requestId })
     },
     /** Pi's own slash commands for this conversation; its skills stay in the skill menu. */
     async listCommands() {
