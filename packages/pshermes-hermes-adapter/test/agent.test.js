@@ -705,3 +705,23 @@ test('a queued message cannot be edited after it was dispatched', async () => {
     await h.agent.whenIdle()
   } finally { await h.dispose() }
 })
+
+
+test('steering goes to the live runtime and refuses when idle', async () => {
+  const steers = []
+  let finish
+  const h = await host(state(), { skillCatalog: false, createRuntime: () => ({
+    start: async () => {}, dispose() {}, submit: () => new Promise(resolve => { finish = resolve }),
+    steer: request => { steers.push(request); return Promise.resolve() },
+  }) })
+  try {
+    assert.throws(() => h.agent.steer(message('too early')), /no running turn/)
+    h.agent.followup(message('long turn'))
+    await tick()
+    h.agent.steer(message('correction'))
+    await tick()
+    assert.deepEqual(steers.map(request => request.content[0].text), ['correction'])
+    finish()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})

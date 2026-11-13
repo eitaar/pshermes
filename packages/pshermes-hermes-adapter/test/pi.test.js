@@ -1087,3 +1087,25 @@ test('observed Pi changes reach the turn recorder before the turn closes', async
   assert.deepEqual(recorded[0].records, [{ path: '/work/n.txt', before: null, after: 'a\n' }])
   assert.equal(h.shared.events.at(-1).type, 'turn/end', 'evidence is recorded before the turn closes')
 })
+
+test('steering sends the native steer behavior and keeps the user message durable', async () => {
+  const h = host()
+  try {
+    const running = h.submit()
+    await admitted(h)
+    await h.runtime.steer({ requestId: 'steer-1', content: [{ type: 'text', text: 'correct this' }] })
+    const [, prompt] = h.requests.filter(([type]) => type === 'prompt').at(-1)
+    assert.equal(prompt.streamingBehavior, 'steer')
+    assert.equal(prompt.message, 'correct this')
+    assert.equal(h.shared.events.some(event => event.type === 'user/message' && event.data.source.rpcId === 'steer-1'), false,
+      'the correction waits for its native boundary')
+    h.emit({ type: 'message_start', message: { role: 'user' } })
+    await tick()
+    const steered = h.shared.events.filter(event => event.type === 'user/message').at(-1)
+    assert.equal(steered.data.source.rpcId, 'steer-1')
+    assert.equal(steered.data.content[0].text, 'correct this')
+    h.end()
+    await running
+    await assert.rejects(h.runtime.steer({ requestId: 'late', content: [{ type: 'text', text: 'x' }] }), /no admitted turn/)
+  } finally { h.runtime.dispose() }
+})

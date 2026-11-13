@@ -317,6 +317,10 @@ export function createRuntime(ctx, config, deps, emit) {
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
   return { start, submit, cancel,
+    /** Hermes steers only when its own busy-input mode says steer; pshermes never rewrites that setting. */
+    async steer() {
+      throw new Error('Hermes steering requires display.busy_input_mode=steer; queued follow-ups are supported instead')
+    },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
     async discard() {
       const saved = mappings?.get(sessionId)

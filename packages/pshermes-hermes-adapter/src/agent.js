@@ -96,7 +96,15 @@ export async function mountAgent(ctx, config, deps) {
       if (target !== 'next-turn' || !wakeup) unsupported()
       agent.followup(message)
     },
-    steer: unsupported, inject: unsupported, runMaintenance: unsupported,
+    steer(message) {
+      if (disposed) throw new Error(`${label} Agent disposed`)
+      validate(message)
+      if (status !== 'running') throw new Error(`${label} has no running turn to steer`)
+      // dsh calls steer synchronously; a rejection must surface as an agent error, not an unhandled one.
+      Promise.resolve(runtime.steer({ requestId: message.source?.rpcId ?? message.id, content: message.content }))
+        .catch(error => dispatch.emit('agent/error', { error }))
+    },
+    inject: unsupported, runMaintenance: unsupported,
   }
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
