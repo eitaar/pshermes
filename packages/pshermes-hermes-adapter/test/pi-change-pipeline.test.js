@@ -32,9 +32,13 @@ test('real Pi observation reaches the runtime, installed Session events and reta
       ctx.sessions.announce(session)
       let mapping = {storedId: state.sessionId, fingerprint: '', pending: false}
       const retained = new Map()
+      const storedBeforeAnnouncement = []
       const changes = createPiChanges({store: {
         readTurn: (id, seq) => retained.get(id + ':' + seq),
-        putTurn: async (id, seq, value) => retained.set(id + ':' + seq, structuredClone(value)),
+        putTurn: async (id, seq, value) => {
+          storedBeforeAnnouncement.push(session.snapshotEvents().filter(event => event.type === 'workspace/changes').length)
+          retained.set(id + ':' + seq, structuredClone(value))
+        },
       }, native: {summary() {}, async diff() {}}})
       const route = {model: 'scripted', provider: 'pshermes-file-fixture', reasoningEffort: 'off'}
       runtime = createPiRuntime({sessions: {get: () => session, flush: async () => {}},
@@ -79,6 +83,9 @@ test('real Pi observation reaches the runtime, installed Session events and reta
       }
       await rpc.request('prompt', {message: '/pshermes-fixture-stats'})
       assert.equal(JSON.parse(notifications.findLast(record => record.method === 'notify').message).networkRequests, 0)
+      assert.equal(storedBeforeAnnouncement.length, 3)
+      assert.deepEqual(storedBeforeAnnouncement, [0, 1, 2],
+        'every turn stores its evidence before that turn announces it: ' + JSON.stringify(storedBeforeAnnouncement))
     } finally {
       runtime?.dispose()
       detach?.()

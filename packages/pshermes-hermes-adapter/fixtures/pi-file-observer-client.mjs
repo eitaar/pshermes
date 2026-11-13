@@ -6,6 +6,7 @@ import {dirname,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {once} from 'node:events'
 import {connectPi} from '../src/pi-rpc.js'
+import {atLeastVersion} from '../src/pi-rpc.js'
 
 // Diagnostic only: share the disposable, offline native RPC child between probes.
 export async function withPiFileObserver(check, { extensions, keepDefaultExtensions = false, env = {} } = {}){
@@ -14,7 +15,7 @@ export async function withPiFileObserver(check, { extensions, keepDefaultExtensi
  let piVersion
  try{({version:piVersion}=JSON.parse(await readFile(join(dirname(cli),'..','..','package.json'),'utf8')))}
  catch(cause){throw new Error('Cannot read the isolated fixture Pi version',{cause})}
- assert.equal(piVersion,'1.4.0')
+ assert(/^\d+\.\d+\.\d+$/.test(piVersion) && atLeastVersion(piVersion, '1.4.0'), `Unsupported Pi ${piVersion}`)
  const root=await mkdtemp(join(tmpdir(),'pshermes-pi-file-observer-'))
  let child,rpc,rejectTurn
  let stderr=''

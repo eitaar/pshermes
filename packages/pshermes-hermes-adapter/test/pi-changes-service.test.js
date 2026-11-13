@@ -80,3 +80,16 @@ test('a session without an event list still stores under the real sequence', asy
   assert.equal(store.readTurn('session-pi-4', 12)?.summary.turn, 6)
   assert.equal(changes.summary('session-pi-4', 12).files[0].path, 'a.txt')
 })
+
+test('a session that publishes its next sequence stores the evidence before announcing it', async () => {
+  const order = []
+  const store = fakeStore()
+  const put = store.putTurn
+  store.putTurn = async (...args) => { order.push(`put:${args[1]}`); return put(...args) }
+  const changes = createPiChanges({store, native: fakeNative})
+  const session = {id: 'session-pi-5', header: {cwd: '/w'}, seq: 12,
+    append(type, data) { order.push('append'); return {seq: 12, type, data} }}
+  assert.equal(await changes.recordTurn({session, turn: 7, records: [write]}), true)
+  assert.deepEqual(order, ['put:12', 'append'])
+  assert.equal(changes.summary('session-pi-5', 12).files[0].path, 'a.txt')
+})
