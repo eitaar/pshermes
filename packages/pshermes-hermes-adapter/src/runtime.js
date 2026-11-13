@@ -7,6 +7,10 @@ import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { prepareContent } from './attachments.js'
 
+// dsh draws a Markdown image with a local path; Hermes otherwise prints a bare path.
+const DISPLAY_NOTE = 'このチャットは Markdown の ![説明](絶対パス) を画像として表示する。'
+  + 'ローカル画像を示すときは素のパスを書かず、その記法で書くこと。'
+
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
   const sessionId = config.sessionId
@@ -170,7 +174,8 @@ export function createRuntime(ctx, config, deps, emit) {
     // Skill instructions stay separate from the owner's unchanged human message.
     const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
     // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
-    const prompt = request.instructions?.length ? `${request.instructions.join('\n\n')}\n\n${kept}` : text
+    // dsh renders Markdown images from local paths; Hermes has no other way to know that.
+    const prompt = [DISPLAY_NOTE, ...(request.instructions ?? []), kept].filter(Boolean).join('\n\n')
     if (!text.trim()) throw new Error('prompt content must include non-whitespace text')
     running = true
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
