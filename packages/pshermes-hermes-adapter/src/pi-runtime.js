@@ -282,6 +282,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       let index = 0
       let stopRequested = false
       let awaitingPrompt = false
+      let dispatched = false
       let terminal = false
       const output = []
       let outputSize = 0
@@ -433,6 +434,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
               await mappings.put(id, { ...mappings.get(id), pending: false }); resolve(); return
             }
             awaitingPrompt = true
+            dispatched = true
             const reply = await client.request('prompt', { message: prompt,
               ...(prepared.images.length ? { images: prepared.images } : {}) })
             awaitingPrompt = false
@@ -470,6 +472,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         onOutput = undefined
         request.signal?.removeEventListener('abort', abort)
         running = false
+        if (!dispatched) await prepared.cleanup().catch(() => {})
       }
     },
     /** A correction injected into the live turn instead of waiting for the next one. */

@@ -295,7 +295,9 @@ export function createRuntime(ctx, config, deps, emit) {
     } finally {
       request.signal?.removeEventListener('abort', onAbort)
       running = false
+      const dispatched = submitted
       submitted = false
+      if (!dispatched) await prepared.cleanup().catch(() => {})
     }
   }
   const supervise = async () => {
