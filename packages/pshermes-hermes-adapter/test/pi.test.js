@@ -1102,6 +1102,6 @@ test('steering sends the native steer behavior and keeps the user message durabl
     assert.equal(steered.data.content[0].text, 'correct this')
     h.end()
     await running
-    await assert.rejects(h.runtime.steer({ requestId: 'late', content: [{ type: 'text', text: 'x' }] }), /no running turn/)
+    await assert.rejects(h.runtime.steer({ requestId: 'late', content: [{ type: 'text', text: 'x' }] }), /no admitted turn/)
   } finally { h.runtime.dispose() }
 })

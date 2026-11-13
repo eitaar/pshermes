@@ -55,6 +55,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let opening
   let status = 'not-started'
   let running = false
+  // Steering is legal only while an admitted native prompt is actually live.
+  let steerable = false
   let disposed = false
   let state
   let rejectActive
@@ -393,6 +395,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 }))
               }
               else if (record.type === 'agent_settled') {
+                steerable = false
                 // An auth extension aborts the loop after provider failure; that is not a user Stop.
                 aborted = !failure && (aborted || record.aborted)
                 await publish(() => {
@@ -426,6 +429,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
             const reply = await client.request('prompt', { message: prompt,
               ...(prepared.images.length ? { images: prepared.images } : {}) })
             awaitingPrompt = false
+            steerable = reply?.disposition === 'started'
             if (terminal) return
             if (reply?.disposition === 'handled') {
               await queue
@@ -443,12 +447,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
           text: output.join('\n\n') + (outputTruncated ? '\n\n[Command output truncated after 100,000 characters.]' : '') }
       } catch (error) {
         terminal = true
+        steerable = false
         await queue.catch(() => {})
         if (attemptId) emit({ type: 'end', attemptId, index, revision: ++revision, outcome: { kind: 'abandoned' } })
         // An exit/timeout is not native completion. Keep pending and its display checkpoint.
         if (mappings.get(id)?.pending) { status = 'unavailable'; client?.close() }
         throw error
       } finally {
+        steerable = false
         closeDialogs()
         stopEvents?.()
         rejectActive = undefined
@@ -459,7 +465,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     },
     /** A correction injected into the live turn instead of waiting for the next one. */
     async steer(request) {
-      if (!running || disposed) throw new Error('Pi has no running turn to steer')
+      if (!steerable || disposed) throw new Error('Pi has no admitted turn to steer')
       const content = request.content ?? []
       if (!content.length || content.some(part => part.type !== 'text')) throw new Error('Pi can only steer with text')
       const text = content.map(part => part.text).join('')
