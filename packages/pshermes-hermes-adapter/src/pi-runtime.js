@@ -457,6 +457,19 @@ export function createPiRuntime(ctx, config, deps, emit) {
         running = false
       }
     },
+    /** A correction injected into the live turn instead of waiting for the next one. */
+    async steer(request) {
+      if (!running || disposed) throw new Error('Pi has no running turn to steer')
+      const content = request.content ?? []
+      if (!content.length || content.some(part => part.type !== 'text')) throw new Error('Pi can only steer with text')
+      const text = content.map(part => part.text).join('')
+      if (!text.trim()) throw new Error('Pi needs nonempty steer text')
+      if (request.signal?.aborted) return
+      const reply = await client.request('prompt', { message: text, streamingBehavior: 'steer' })
+      if (reply?.disposition !== 'started') throw new Error('Pi did not accept the steering input')
+      session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
+        content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+    },
     /** Pi's own slash commands for this conversation; its skills stay in the skill menu. */
     async listCommands() {
       if (disposed) return []
