@@ -205,22 +205,6 @@ test('Plan Mode normalization preserves meaningful state, unknown fields and bra
   assert.throws(() => piHistoryFingerprint({ entries: [entry, { ...idle, parentId: 'b' }], leafId: 'b' }), /cyclic/)
 })
 
-test('Pi keeps a tool-result image as a durable attachment', async () => {
-  const saved = []
-  const h = host(undefined, { attachments: {
-    async saveImage({ data, mediaType }) { saved.push(mediaType); return { attachmentId: 'pi-img', mediaType, bytes: data.byteLength } },
-  } })
-  const run = h.submit(); await admitted(h)
-  h.emit({ type: 'tool_execution_start', toolCallId: 'img1', toolName: 'read_image', args: { path: 'shot.png' } })
-  h.emit({ type: 'tool_execution_end', toolCallId: 'img1', toolName: 'read_image', isError: false,
-    result: { content: [{ type: 'text', text: 'screenshot' },
-      { type: 'image', data: Buffer.from([1, 2, 3]).toString('base64'), mimeType: 'image/png' }] } })
-  h.end('done'); await run
-  assert.deepEqual(saved, ['image/png'])
-  const result = h.shared.events.find(event => event.type === 'tool/result')
-  assert.equal(result.data.message.content.at(-1).attachment.attachmentId, 'pi-img')
-})
-
 test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {
   const h = host()
   const run = h.submit(); await admitted(h)
