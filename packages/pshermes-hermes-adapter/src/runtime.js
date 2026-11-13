@@ -310,6 +310,10 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const supervise = async () => {
     if (disposed) return
+    // A turn waiting on a lost backend would otherwise keep the session busy forever.
+    if (rejectActive && (!client || client.closed || backend?.exited?.())) {
+      rejectActive(new Error('Hermes backend exited during the turn; outcome is unknown, no retry'))
+    }
     try {
       if (!client || client.closed || backend?.exited?.()) await start()
       retryMs = 500

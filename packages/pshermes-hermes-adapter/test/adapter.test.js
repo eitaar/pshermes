@@ -32,7 +32,7 @@ for (const uncertain of [false, true]) {
   })
 }
 
-function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined, manual = false } = {}) {
+function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined, manual = false, backendExited } = {}) {
   const events = []
   const requests = []
   const listeners = []
@@ -81,8 +81,9 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
       frames.push(payload.frame)
     },
   }
+  const backend = { port: 1, stop() {}, exited: () => backendExited?.() === true }
   install(ctx, { sessionId }, {
-    startBackend: async () => ({ port: 1, stop() {} }),
+    startBackend: async () => backend,
     connectGateway: async () => gateway,
   })
   return { events, requests, listeners, ctx, frames, cleanup,
@@ -108,6 +109,20 @@ test('forwards the turn to Hermes and records its reply', async () => {
   assert.equal(assistant.data.message.content[0].text, 'hermes says hi')
   assert.equal(assistant.data.message.source.provider, 'hermes')
   assert.equal(events.at(-1).type, 'turn/end')
+})
+
+test('a turn whose Hermes backend exits is released instead of blocking the session', async () => {
+  let exited = false
+  const h = harness({ manual: true, backendExited: () => exited })
+  const pending = h.listeners[0](attemptFor('stuck'))
+  await new Promise(setImmediate)
+  exited = true
+  const outcome = await Promise.race([
+    pending.then(() => 'resolved', error => error.message),
+    new Promise(resolve => setTimeout(() => resolve('still waiting'), 7000)),
+  ])
+  h.cleanup.forEach(dispose => dispose())
+  assert.match(String(outcome), /backend exited/)
 })
 
 test('streams Hermes deltas before committing exactly one reply', async t => {
