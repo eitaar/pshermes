@@ -1,8 +1,36 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { install } from '../src/index.js'
 
 const sessionId = 'session-pshermes-poc'
+
+for (const uncertain of [false, true]) {
+  test(`Hermes retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pshermes-hermes-retain-'))
+    const previous = process.env.PSHERMES_UPLOADS_DIR
+    process.env.PSHERMES_UPLOADS_DIR = root
+    const h = harness({ submitError: uncertain ? 'lost prompt response' : null })
+    h.ctx.attachments = { async *readFileStream() { yield Buffer.from('keep') } }
+    try {
+      const attempt = attemptFor('read the file')
+      attempt.request.content.push({ type: 'file', attachment: { attachmentId: 'f', name: 'note.txt', bytes: 4 } })
+      const pending = h.listeners[0](attempt)
+      if (uncertain) await assert.rejects(pending, /lost prompt response/)
+      else await pending
+      const prompt = h.requests.find(({ method }) => method === 'prompt.submit').params.text
+      assert.equal(await readFile(/^- (.+)$/m.exec(prompt)[1], 'utf8'), 'keep')
+      assert.equal(h.requests.filter(({ method }) => method === 'prompt.submit').length, 1, 'no automatic resend')
+    } finally {
+      h.cleanup.forEach(dispose => dispose())
+      if (previous === undefined) delete process.env.PSHERMES_UPLOADS_DIR
+      else process.env.PSHERMES_UPLOADS_DIR = previous
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined, manual = false } = {}) {
   const events = []

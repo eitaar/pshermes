@@ -1,11 +1,43 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { connectPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
 import { installConversations } from '../src/conversations.js'
+
+for (const uncertain of [false, true]) {
+  test(`Pi retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pshermes-pi-retain-'))
+    const previous = process.env.PSHERMES_UPLOADS_DIR
+    process.env.PSHERMES_UPLOADS_DIR = root
+    const h = host(undefined, {
+      attachments: { async *readFileStream() { yield Buffer.from('keep') } },
+      promptFailure: uncertain,
+      ...(uncertain ? {} : { command() { setImmediate(() => h.end()); return { disposition: 'started' } } }),
+    })
+    try {
+      const pending = h.runtime.submit({ requestId: 'retained', content: [
+        { type: 'file', attachment: { attachmentId: 'f', name: 'note.txt', bytes: 4 } },
+      ] })
+      if (uncertain) await assert.rejects(pending, /lost prompt response/)
+      else await pending
+      const prompt = h.requests.find(([type]) => type === 'prompt')[1].message
+      const path = /^- (.+)$/m.exec(prompt)[1]
+      assert.equal(await readFile(path, 'utf8'), 'keep')
+      assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1, 'no automatic resend')
+    } finally {
+      h.runtime.dispose()
+      if (previous === undefined) delete process.env.PSHERMES_UPLOADS_DIR
+      else process.env.PSHERMES_UPLOADS_DIR = previous
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {

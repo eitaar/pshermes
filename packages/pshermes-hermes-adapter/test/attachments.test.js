@@ -83,7 +83,7 @@ test('a failed staging attempt cleans up and can be retried', async () => {
     } }
     const content = [{ type: 'file', attachment: fileRef() }]
     await assert.rejects(stageAttachments(flaky, { sessionId: 'retry', content }), /read failed/)
-    const lines = await stageAttachments(flaky, { sessionId: 'retry', content })
+    const { lines } = await stageAttachments(flaky, { sessionId: 'retry', content })
     assert.equal(await readFile(lines[0].slice(2), 'utf8'), 'complete')
   })
 })
