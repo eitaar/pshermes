@@ -201,7 +201,10 @@ export function createRuntime(ctx, config, deps, emit) {
         started = true
         lastTurn = turn
         session.append('user/message', { id: randomUUID(), role: 'user',
-          source: { kind: 'user', rpcId: request.requestId }, content: [{ type: 'text', text }],
+          source: { kind: 'user', rpcId: request.requestId },
+          // dsh renders admitted attachments from these parts; text alone hides them.
+          content: [{ type: 'text', text },
+            ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))],
         }, { surfaceOp: 'append' })
         appendSkillInvocations(session, request)
       }

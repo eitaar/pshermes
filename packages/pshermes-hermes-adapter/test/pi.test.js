@@ -205,6 +205,21 @@ test('Plan Mode normalization preserves meaningful state, unknown fields and bra
   assert.throws(() => piHistoryFingerprint({ entries: [entry, { ...idle, parentId: 'b' }], leafId: 'b' }), /cyclic/)
 })
 
+test('Pi records admitted attachments on the user message so dsh renders them natively', async () => {
+  const h = host(undefined, { attachments: { async readImage(ref) { return { ref, data: new Uint8Array([1, 2, 3]) } } } })
+  try {
+    const running = h.runtime.submit({ requestId: 'r1', content: [
+      { type: 'text', text: 'look at this' },
+      { type: 'image', attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } },
+    ] })
+    await admitted(h)
+    const user = h.shared.events.find(event => event.type === 'user/message')
+    assert.deepEqual(user.data.content.map(part => part.type), ['text', 'image'])
+    h.end()
+    await running
+  } finally { h.runtime.dispose() }
+})
+
 test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {
   const h = host()
   const run = h.submit(); await admitted(h)

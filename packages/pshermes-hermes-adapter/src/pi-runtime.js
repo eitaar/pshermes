@@ -325,7 +325,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
           started = true
           session.append('turn/start', { turn })
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
-            content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+            // dsh renders admitted attachments from these parts; text alone hides them.
+            content: [{ type: 'text', text },
+              ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))] },
+          { surfaceOp: 'append' })
           appendSkillInvocations(session, request)
         }
         const frames = []

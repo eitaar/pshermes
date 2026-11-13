@@ -302,6 +302,21 @@ test('provider reasoning streams separately, survives settlement, and is not dup
   ])
 })
 
+test('Hermes records admitted attachments on the user message so dsh renders them natively', async t => {
+  const { events, listeners, publish, ctx } = harness({ manual: true })
+  ctx.attachments = { async readImage(ref) { return { ref, data: new Uint8Array([1, 2, 3]) } } }
+  const attempt = attemptFor('look at this')
+  attempt.request.content.push({ type: 'image',
+    attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } })
+  const pending = listeners[0](attempt)
+  t.after(async () => { publish('message.complete', { text: 'done' }); await pending })
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'looking' })
+  const user = events.find(event => event.type === 'user/message')
+  assert.deepEqual(user.data.content.map(part => part.type), ['text', 'image'])
+  assert.equal(user.data.content[1].attachment.attachmentId, 'img-1')
+})
+
 test('tool cards advertise calls before execution records and preserve command, output and final text', async t => {
   const { events, listeners, publish } = harness({ manual: true })
   const pending = listeners[0](attemptFor('tools'))
