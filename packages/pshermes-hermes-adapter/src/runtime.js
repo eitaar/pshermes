@@ -5,7 +5,13 @@ import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
-import { prepareContent } from './attachments.js'
+import { prepareContent, saveToolImages } from './attachments.js'
+
+/** Image blocks from a multimodal tool result, as saved-attachment inputs. */
+const toolImageParts = value => (Array.isArray(value?.content) ? value.content : [])
+  .filter(part => part?.type === 'image_url' && typeof part.image_url?.url === 'string')
+  .map(part => ({ mediaType: /^data:([^;,]+)/.exec(part.image_url.url)?.[1], data: part.image_url.url.slice(part.image_url.url.indexOf(',') + 1) }))
+  .filter(part => part.mediaType && part.data)
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -254,7 +260,12 @@ export function createRuntime(ctx, config, deps, emit) {
                 } else if (payload.status === 'error') fail(new Error(payload.error ?? payload.failure_reason ?? 'hermes turn error'))
                 else { terminal = true; resolve(payload) }
               } else if (type === 'error') fail(new Error(payload.message ?? 'hermes reported an error'))
-              else await project(() => projection.accept(type, payload))
+              else if (type === 'tool.complete') {
+                // Image saving is the only async part; plain results keep recording synchronously.
+                const parts = toolImageParts(payload.result)
+                const images = parts.length ? await saveToolImages(ctx, parts) : []
+                await project(() => projection.accept(type, images.length ? { ...payload, images } : payload))
+              } else await project(() => projection.accept(type, payload))
             }
             if (mappings) eventQueue = eventQueue.then(handle).catch(fail)
             else void handle().catch(fail)

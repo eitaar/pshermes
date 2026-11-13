@@ -302,6 +302,25 @@ test('provider reasoning streams separately, survives settlement, and is not dup
   ])
 })
 
+test('a multimodal Hermes tool result keeps its image as a durable attachment', async t => {
+  const { events, listeners, publish, ctx } = harness({ manual: true })
+  ctx.attachments = { async saveImage({ data, mediaType }) { return { attachmentId: 'saved-1', mediaType, bytes: data.byteLength } } }
+  const pending = listeners[0](attemptFor('vision'))
+  t.after(async () => { publish('message.complete', { text: 'done' }); await pending })
+  await new Promise(setImmediate)
+  publish('tool.start', { tool_id: 'v1', name: 'vision_analyze', args: { image_url: 'shot.png' } })
+  publish('tool.complete', { tool_id: 'v1', name: 'vision_analyze', result: {
+    _multimodal: true,
+    content: [{ type: 'text', text: 'A cat.' },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${Buffer.from([1, 2, 3]).toString('base64')}` } }],
+  } })
+  await new Promise(setImmediate)
+  const result = events.find(event => event.type === 'tool/result')
+  assert.equal(result.data.message.content[0].type, 'text')
+  assert.deepEqual(result.data.message.content[1],
+    { type: 'image', attachment: { attachmentId: 'saved-1', mediaType: 'image/png', bytes: 3 } })
+})
+
 test('tool cards advertise calls before execution records and preserve command, output and final text', async t => {
   const { events, listeners, publish } = harness({ manual: true })
   const pending = listeners[0](attemptFor('tools'))

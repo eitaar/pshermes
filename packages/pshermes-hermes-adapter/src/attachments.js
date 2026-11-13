@@ -89,6 +89,20 @@ export async function imageParts(ctx, { content, signal }) {
   return out
 }
 
+/** Durably store tool-result images; one that cannot be stored is dropped, not fatal. */
+export async function saveToolImages(ctx, parts) {
+  if (typeof ctx.attachments?.saveImage !== 'function') return []
+  const out = []
+  for (const part of parts.slice(0, MAX_ATTACHMENTS)) {
+    try {
+      const data = Buffer.from(part.data, 'base64')
+      if (!data.byteLength || data.byteLength > FILE_CAP) continue
+      out.push({ type: 'image', attachment: await ctx.attachments.saveImage({ data, mediaType: part.mediaType }) })
+    } catch { /* the text result still stands without its image */ }
+  }
+  return out
+}
+
 /** Text plus a stable attachment block; images are returned separately. */
 export async function prepareContent(ctx, { sessionId, content, signal }) {
   const text = content.filter(part => part.type === 'text').map(part => part.text).join('')
