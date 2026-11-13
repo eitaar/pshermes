@@ -57,7 +57,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       message: {
         id: randomUUID(), role: 'tool', toolCallId: tool.callId,
         source: { kind: 'tool', callId: tool.callId },
-        content: [{ type: 'text', text }, ...(tool.images ?? [])], ...(isError ? { isError: true } : {}),
+        content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}),
       },
       ...(unknown ? { error: { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' } } : {}),
       ...(tool.meta ? { meta: tool.meta } : {}),
@@ -158,7 +158,6 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         tool.result = payload
         if (payload.nativeArgs != null) tool.args = JSON.stringify(payload.nativeArgs)
         if (payload.meta) tool.meta = payload.meta
-        if (payload.images?.length) tool.images = payload.images
         if (active?.tools.every(call => call.result)) settle({ kind: 'tool-calls' })
       }
       // thinking.delta includes spinners/diagnostics, not provider reasoning.

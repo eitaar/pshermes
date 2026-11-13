@@ -90,27 +90,9 @@ async function load(harness = {}, fetch) {
 
 test('brand mark and name replace the shell fallbacks through the public brand seats', async () => {
   const h = await load()
-  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header.actions', 'conversation.input.left', 'sidebar.footer.action', 'tool.call.toolview'])
+  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header.actions', 'conversation.input.left', 'sidebar.footer.action'])
   assert.equal(h.renderMark().props.src, '/api/pshermes/hermes/brand.svg')
   assert.deepEqual(h.renderMark().props.width, 16)
-})
-
-test('a vision_analyze result keeps its text and reports its tool-result images', async () => {
-  const h = await load()
-  const row = h.registrations.get('tool.call.toolview')
-  assert.equal(row.key, 'vision_analyze')
-  const tree = row.component({ toolName: 'vision_analyze', loadImage: async () => 'blob:one',
-    block: { content: [{ type: 'text', text: 'red square' },
-      { type: 'image', attachment: { attachmentId: 'a1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } }] } })
-  const texts = []
-  const walk = node => {
-    if (typeof node === 'string') return texts.push(node)
-    if (Array.isArray(node)) return node.forEach(walk)
-    if (node && typeof node === 'object') walk(node.props?.children)
-  }
-  walk(tree)
-  assert.equal(texts.includes('red square'), true)
-  assert.equal(texts.some(text => text.includes('1枚の画像')), true)
 })
 
 test('the collapsed rail offers the same switcher, because the brand row unmounts', async () => {

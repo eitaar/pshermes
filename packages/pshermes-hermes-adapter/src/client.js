@@ -218,34 +218,6 @@ window.__ModuleLoader__.load({
         ] })
     }
 
-    /** Tool-result images: dsh's shared gallery belongs to read_image, so this key owns its row. */
-    function ToolImageRow({ block, toolName, loadImage }) {
-      const content = block.content ?? []
-      const text = content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
-      const refs = content.filter(part => part?.type === 'image' && part.attachment).map(part => part.attachment)
-      const [sources, setSources] = React.useState([])
-      const key = refs.map(ref => ref.attachmentId).join(',')
-      React.useEffect(() => {
-        let live = true
-        void Promise.all(refs.map(ref => loadImage(ref).catch(() => null)))
-          .then(urls => { if (live) setSources(urls.filter(Boolean)) })
-        return () => { live = false }
-      }, [key])
-      return jsxs('div', { 'data-pshermes-tool-images': key ? '' : undefined,
-        style: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }, children: [
-          jsx('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
-            children: `${toolName}${block.isError ? ' · 失敗' : ''}` }),
-          text && jsx('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '240px', overflow: 'auto' },
-            children: text }),
-          refs.length > 0 && jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' }, children: [
-            ...sources.map((src, index) => jsx('img', { src, alt: 'tool result image',
-              style: { maxWidth: 'min(320px, 100%)', maxHeight: '240px', borderRadius: '6px', objectFit: 'contain' } }, index)),
-            !sources.length && jsx('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
-              children: `${refs.length}枚の画像（表示できませんでした）` }),
-          ] }),
-        ] })
-    }
-
     exports.inject = ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'modelDirectories']
     exports.apply = ctx => {
       // An owned conversation has no native dsh Agent, so dsh's own model selection cannot run on
@@ -413,10 +385,6 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'pshermes-hermes-harness-rail', inject: () => ({ onStart }),
       }, props => (props.wide ? null : jsx(HermesHarness, { ...props, rail: true }))))
-      // Keyed by wire tool name; a tool without a view keeps dsh's generic card.
-      ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
-        name: 'tool.call.toolview', key: 'vision_analyze',
-      }, ToolImageRow))
     }
     return exports
   },
