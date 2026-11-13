@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { NO_TEXT, prepareContent, stageAttachments, uploadsRoot } from '../src/attachments.js'
+import { inject } from '../src/index.js'
 
 const imageRef = { attachmentId: 'img-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1, name: 'shot.png' }
 const fileRef = (overrides = {}) => ({ attachmentId: 'file-1', name: 'report.md', bytes: 4, ...overrides })
@@ -106,4 +107,8 @@ test('images count toward the attachment limits', async () => {
     await assert.rejects(prepareContent(host(), { sessionId: 's', content: [
       { type: 'image', attachment: { ...imageRef, bytes: 20 * 1024 * 1024 + 1 } }] }), /exceeds/)
   })
+})
+
+test('the plugin injects the attachment service it reads', () => {
+  assert.ok(inject.includes('attachments'))
 })
