@@ -16,6 +16,7 @@ export async function mountAgent(ctx, config, deps) {
   if (ctx.agents.get(session.id)) throw new Error(`${label} session ${session.id} is already owned`)
   let status = 'idle'
   let pending
+  const queued = []
   let idle = Promise.resolve()
   let disposed = false
   let cancellation
@@ -23,40 +24,71 @@ export async function mountAgent(ctx, config, deps) {
   let commandCatalog
   let askUI
   const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
+  const itemId = message => message.id ?? message.source?.rpcId
+  const validate = message => {
+    if (!message?.content?.length || message.content.some(part => !['text', 'image', 'file'].includes(part.type))
+      || !message.content.some(part => part.type !== 'text' || part.text.trim())) unsupported()
+  }
+  const queuedIndex = id => queued.findIndex(message => itemId(message) === id)
+  const dispatchNext = () => {
+    if (disposed || status !== 'idle' || !queued.length) return
+    begin(queued.shift())
+  }
+  function begin(message) {
+    pending = message
+    status = 'running'
+    cancellation = new AbortController()
+    const signal = cancellation.signal
+    // A `/name` gesture must reach the external model as skill instructions;
+    // the native pre-step hook that normally does this never runs here.
+    idle = Promise.resolve()
+      .then(async () => {
+        const skillDeps = { cwd: session.header?.cwd }
+        if (deps.skill) skillDeps.skill = deps.skill
+        const asked = await skillInstructions(ctx, agent, message.content, signal, skillDeps)
+        // Pi answers `handled` to a leading `/name`, so the prompt must not keep the gesture.
+        return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
+          instructions: asked.instructions, gestures: asked.names })
+      })
+      .catch(error => { dispatch.emit('agent/error', { error }) })
+      .finally(() => { pending = undefined; status = 'idle'
+        // A lazily started runtime only knows its command catalog once it ran.
+        void refreshCommands?.()
+        if (!disposed && queued.length) { dispatchNext(); return }
+        dispatch.emit('agent/status', { status }) })
+    dispatch.emit('agent/status', { status })
+  }
   const agent = {
     id: session.id, session, options: {},
     // dsh validates image modality against the session's model before admission.
     model: { current: () => config.modelRoute ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined },
     get status() { return status },
     inbox: {
-      get nextTurn() { return pending ? [pending] : [] }, get nextStep() { return [] },
-      clear: unsupported, append: unsupported, prepend: unsupported, replace: unsupported, remove: unsupported, splice: unsupported,
+      // dsh renders and mutates the same queue this Agent will dispatch.
+      get nextTurn() { return pending ? [pending, ...queued] : [...queued] }, get nextStep() { return [] },
+      clear() { queued.length = 0 },
+      append(message) { validate(message); queued.push(message) },
+      prepend(message) { validate(message); queued.unshift(message) },
+      replace(id, message) {
+        const index = queuedIndex(id)
+        if (index < 0) throw new Error(`${label} Agent has no queued message ${id}`)
+        validate(message)
+        queued[index] = message
+      },
+      remove(id) {
+        const index = queuedIndex(id)
+        if (index >= 0) queued.splice(index, 1)
+      },
+      splice(start, deleteCount, ...items) {
+        for (const message of items) validate(message)
+        queued.splice(start, deleteCount, ...items)
+      },
     },
     followup(message) {
       if (disposed) throw new Error(`${label} Agent disposed`)
-      if (status !== 'idle') throw new Error(`${label} Agent is busy; queued turns are unsupported`)
-      if (!message.content.length || message.content.some(part => !['text', 'image', 'file'].includes(part.type))
-        || !message.content.some(part => part.type !== 'text' || part.text.trim())) unsupported()
-      pending = message
-      status = 'running'
-      cancellation = new AbortController()
-      const signal = cancellation.signal
-      // A `/name` gesture must reach the external model as skill instructions;
-      // the native pre-step hook that normally does this never runs here.
-      idle = Promise.resolve()
-        .then(async () => {
-          const skillDeps = { cwd: session.header?.cwd }
-          if (deps.skill) skillDeps.skill = deps.skill
-          const asked = await skillInstructions(ctx, agent, message.content, signal, skillDeps)
-          // Pi answers `handled` to a leading `/name`, so the prompt must not keep the gesture.
-          return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
-            instructions: asked.instructions, gestures: asked.names })
-        })
-        .catch(error => { dispatch.emit('agent/error', { error }) })
-        .finally(() => { pending = undefined; status = 'idle'; dispatch.emit('agent/status', { status })
-          // A lazily started runtime only knows its command catalog once it ran.
-          void refreshCommands?.() })
-      dispatch.emit('agent/status', { status })
+      validate(message)
+      if (status !== 'idle') { queued.push(message); return }
+      begin(message)
     },
     cancel: cause => { if (status === 'running') cancellation.abort(cause) },
     whenIdle: () => idle,
@@ -112,6 +144,7 @@ export async function mountAgent(ctx, config, deps) {
           finally {
             signal?.removeEventListener('abort', abort)
             status = 'idle'
+            if (!disposed && queued.length) { dispatchNext(); return }
             dispatch.emit('agent/status', { status })
           }
         },

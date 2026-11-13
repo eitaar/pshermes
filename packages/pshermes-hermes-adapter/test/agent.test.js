@@ -589,7 +589,6 @@ test('lazy runtime discovery refreshes when the active view is ready without a m
     const run = shared.registered[0].handler({ rawInput: ' detailed' })
     await tick()
     assert.equal(h.agent.status, 'running')
-    assert.throws(() => h.agent.followup(message('must not overlap')), /busy/)
     h.agent.cancel({ kind: 'user' })
     assert.equal(commandSignal.aborted, true)
     finish('Native result')
@@ -667,4 +666,42 @@ test('the registered handle reports its current model so dsh can validate image 
     scope: { createScope: () => ({ ctx: scoped, rawDispose: () => {} }) },
     events: { agentEvents: () => ({ emit () {} }) } })
   assert.deepEqual(handle.agent.model.current(), { provider: 'river', model: 'deepseek-v4' })
+})
+
+test('a message sent during a turn waits in the inbox and runs next', async () => {
+  const h = await host(state(), {})
+  try {
+    h.agent.followup(message('first'))
+    await tick()
+    h.agent.followup(message('second'))
+    h.agent.followup(message('third'))
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-first', 'm-second', 'm-third'])
+    h.agent.inbox.remove('m-third')
+    h.agent.inbox.replace('m-second', message('edited'))
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-first', 'm-edited'])
+    h.complete()
+    for (let i = 0; i < 50 && h.shared.requests.filter(r => r.method === 'prompt.submit').length < 2; i++) await tick()
+    assert.equal(h.agent.status, 'running', 'the queue keeps the agent running between turns')
+    assert.deepEqual(h.shared.requests.filter(r => r.method === 'prompt.submit').map(r => r.params.text), ['first', 'edited'])
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-edited'])
+    h.complete()
+    await h.agent.whenIdle()
+    assert.equal(h.agent.status, 'idle')
+    assert.deepEqual(h.agent.inbox.nextTurn, [])
+  } finally { await h.dispose() }
+})
+
+test('a queued message cannot be edited after it was dispatched', async () => {
+  const h = await host(state(), {})
+  try {
+    h.agent.followup(message('first'))
+    await tick()
+    h.agent.followup(message('second'))
+    h.complete()
+    await tick()
+    assert.equal(h.agent.inbox.nextTurn.length, 1)
+    assert.throws(() => h.agent.inbox.replace('m-first', message('late')), /no queued message/)
+    h.complete()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
 })
