@@ -7,7 +7,7 @@ import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
-import { prepareContent } from './attachments.js'
+import { prepareContent, saveToolImages } from './attachments.js'
 
 export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -42,6 +42,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const id = config.sessionId
   const session = ctx.sessions.get(id)
   const mappings = deps.mappings
+  // Bare `dsh web` has no projected environment; the auth extension only reads this variable.
+  const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
   const dialogs = new Map()
   const removeDialog = id => {
     const dialog = dialogs.get(id)
@@ -123,6 +125,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       }
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
         modelRoute: route(), ...config.pi, centralAuthentication,
+        ...(registryDirectory ? { environment: { ...config.pi?.environment,
+          PSHERMES_MODEL_CONFIG_DIR: registryDirectory } } : {}),
         onUI: request => {
           if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
             let text
@@ -393,8 +397,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 else if (meta?.partial) resultText += '\nPartial file change observed; the native operation did not complete successfully.'
                 else if (observedChange && observedChange.before === observedChange.after) resultText += '\nNo file-content change observed.'
                 else if (!meta && ['write', 'edit'].includes(record.toolName)) resultText += '\nPi change evidence unavailable.'
+                const images = await saveToolImages(ctx, (record.result?.content ?? [])
+                  .filter(part => part?.type === 'image' && typeof part.data === 'string')
+                  .map(part => ({ mediaType: part.mimeType, data: part.data })))
                 await publish(() => projection.accept('tool.complete', {
-                  tool_id: record.toolCallId, name: record.toolName,
+                  tool_id: record.toolCallId, name: record.toolName, images,
                   // Only verified hunks may enable the stock argument-derived diff fallback.
                   nativeArgs: meta?.diffs.length ? nativeToolArgs(record.toolName, {path: meta.path, content: observedChange.after,
                     edits: [{oldText: meta.diffs[0].oldText ?? '', newText: meta.diffs[0].newText}]}) : undefined,
