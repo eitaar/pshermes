@@ -34,8 +34,8 @@ const writeOnce = async (path, stream, signal) => {
   return bytes
 }
 
-/** Stage one attempt; callers retain dispatched files and clean only undispatched attempts. */
-export async function stageAttachments(ctx, { sessionId, content, signal }) {
+/** Metadata-only admission check; runs before any image read so a refused message costs no memory. */
+function admitAttachments(content) {
   const files = content.filter(part => part.type === 'file')
   const images = content.filter(part => part.type === 'image')
   if (files.length + images.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} attachments per message`)
@@ -46,6 +46,12 @@ export async function stageAttachments(ctx, { sessionId, content, signal }) {
     total += declared
   }
   if (total > MESSAGE_CAP) throw new Error(`attachments exceed ${MESSAGE_CAP} bytes per message`)
+}
+
+/** Stage one attempt; callers retain dispatched files and clean only undispatched attempts. */
+export async function stageAttachments(ctx, { sessionId, content, signal }) {
+  admitAttachments(content)
+  const files = content.filter(part => part.type === 'file')
   if (!files.length) return { lines: [], cleanup: async () => {} }
   if (typeof ctx.attachments?.readFileStream !== 'function') throw new Error('file attachments are unavailable in this Host')
   const directory = join(uploadsRoot(), String(sessionId ?? 'session'), `${Date.now()}-${randomUUID().slice(0, 8)}`)
@@ -86,7 +92,8 @@ export async function imageParts(ctx, { content, signal }) {
 /** Text plus a stable attachment block; images are returned separately. */
 export async function prepareContent(ctx, { sessionId, content, signal }) {
   const text = content.filter(part => part.type === 'text').map(part => part.text).join('')
-  // Images first: a refused image must not leave a staged file behind.
+  admitAttachments(content)
+  // Images before files: a refused image must not leave a staged file behind.
   const images = await imageParts(ctx, { content, signal })
   const { lines: files, cleanup } = await stageAttachments(ctx, { sessionId, content, signal })
   if (!text.trim() && !files.length && !images.length) throw new Error('message has no content')
