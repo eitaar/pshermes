@@ -68,3 +68,42 @@ test('a host without the attachment service fails instead of dropping the file',
       /file attachments are unavailable/)
   })
 })
+
+test('a failed staging attempt cleans up and can be retried', async () => {
+  await withRoot(async () => {
+    let attempts = 0
+    const flaky = { attachments: {
+      async readImage() { return { data: new Uint8Array([1]) } },
+      async *readFileStream() {
+        attempts++
+        if (attempts === 1) { yield new TextEncoder().encode('partial'); throw new Error('read failed') }
+        yield new TextEncoder().encode('complete')
+      },
+    } }
+    const content = [{ type: 'file', attachment: fileRef() }]
+    await assert.rejects(stageAttachments(flaky, { sessionId: 'retry', content }), /read failed/)
+    const lines = await stageAttachments(flaky, { sessionId: 'retry', content })
+    assert.equal(await readFile(lines[0].slice(2), 'utf8'), 'complete')
+  })
+})
+
+test('a stream that exceeds the cap removes the partial file', async () => {
+  await withRoot(async () => {
+    const huge = { attachments: { async *readFileStream() {
+      yield new Uint8Array(1024 * 1024)
+      yield new Uint8Array(20 * 1024 * 1024)
+    } } }
+    await assert.rejects(stageAttachments(huge, { sessionId: 'cap', content: [{ type: 'file', attachment: fileRef({ bytes: 1 }) }] }),
+      /exceeds/)
+  })
+})
+
+test('images count toward the attachment limits', async () => {
+  await withRoot(async () => {
+    const many = Array.from({ length: 21 }, (_, index) => ({ type: 'image',
+      attachment: { ...imageRef, attachmentId: `img-${index}` } }))
+    await assert.rejects(prepareContent(host(), { sessionId: 's', content: many }), /at most/)
+    await assert.rejects(prepareContent(host(), { sessionId: 's', content: [
+      { type: 'image', attachment: { ...imageRef, bytes: 20 * 1024 * 1024 + 1 } }] }), /exceeds/)
+  })
+})

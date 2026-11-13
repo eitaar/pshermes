@@ -443,7 +443,7 @@ test('an image is queued with the native gateway before the prompt', async () =>
   const h = harness({ reply: 'saw it' })
   h.ctx.attachments = { async readImage() { return { data: new Uint8Array([1, 2, 3]) } } }
   const request = { sessionId, requestId: 'rpc-2', content: [{ type: 'text', text: 'look' },
-    { type: 'image', attachment: { mediaType: 'image/png' } }] }
+    { type: 'image', attachment: { mediaType: 'image/png', bytes: 3 } }] }
   await h.listeners[0]({ sessionId, request })
   assert.deepEqual(h.requests.map(r => r.method), ['session.create', 'image.attach_bytes', 'prompt.submit'])
   assert.equal(h.requests[1].params.content_base64, Buffer.from([1, 2, 3]).toString('base64'))

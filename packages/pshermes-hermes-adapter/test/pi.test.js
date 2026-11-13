@@ -81,7 +81,7 @@ async function admitted(h) {
 test('an admitted image travels as native Pi image input, not prompt text', async () => {
   const h = host(undefined, { attachments: { async readImage() { return { data: new Uint8Array([1, 2, 3]) } } } })
   try {
-    const running = h.runtime.submit({ requestId: 'r1', content: [{ type: 'image', attachment: { attachmentId: 'a', mediaType: 'image/png' } }] })
+    const running = h.runtime.submit({ requestId: 'r1', content: [{ type: 'image', attachment: { attachmentId: 'a', mediaType: 'image/png', bytes: 3 } }] })
     await admitted(h)
     const prompt = h.requests.find(([type]) => type === 'prompt')[1]
     assert.deepEqual(prompt.images, [{ type: 'image', data: Buffer.from([1, 2, 3]).toString('base64'), mimeType: 'image/png' }])

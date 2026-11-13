@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { mkdir, open } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, open, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -8,7 +8,7 @@ import { basename, join } from 'node:path'
 // images travel as native image input.
 const FILE_CAP = 20 * 1024 * 1024
 const MESSAGE_CAP = 50 * 1024 * 1024
-const MAX_FILES = 20
+const MAX_ATTACHMENTS = 20
 
 export const NO_TEXT = 'See the attached files.'
 export const uploadsRoot = () => process.env.PSHERMES_UPLOADS_DIR ?? join(tmpdir(), 'pshermes-uploads')
@@ -18,15 +18,17 @@ const safeName = name => {
   return (leaf || 'file').slice(-120)
 }
 
+/** Write one bounded stream; on any failure the caller removes the whole staging directory. */
 const writeOnce = async (path, stream, signal) => {
   const handle = await open(path, 'wx')
   let bytes = 0
   try {
     for await (const chunk of stream) {
       signal?.throwIfAborted()
+      if (!(chunk instanceof Uint8Array)) throw new Error('attachment stream returned a non-byte chunk')
       bytes += chunk.byteLength
       if (bytes > FILE_CAP) throw new Error(`attached file exceeds ${FILE_CAP} bytes`)
-      await handle.write(chunk)
+      await handle.writeFile(chunk)
     }
   } finally { await handle.close() }
   return bytes
@@ -34,31 +36,38 @@ const writeOnce = async (path, stream, signal) => {
 
 /**
  * Stage every file reference for one message and describe it in prompt text.
- * The model gets an absolute path; nothing is copied into the workspace.
+ * Each submission gets its own directory, so a refused or aborted attempt never
+ * blocks a retry of the same attachment.
  */
 export async function stageAttachments(ctx, { sessionId, content, signal }) {
   const files = content.filter(part => part.type === 'file')
-  if (files.length > MAX_FILES) throw new Error(`at most ${MAX_FILES} files per message`)
-  const directory = join(uploadsRoot(), String(sessionId ?? 'session'))
-  const lines = []
+  const images = content.filter(part => part.type === 'image')
+  if (files.length + images.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} attachments per message`)
   let total = 0
-  for (const [index, part] of files.entries()) {
-    signal?.throwIfAborted()
-    const ref = part.attachment
-    if (!ref || typeof ctx.attachments?.readFileStream !== 'function') throw new Error('file attachments are unavailable in this Host')
-    if (!Number.isSafeInteger(ref.bytes) || ref.bytes > FILE_CAP) throw new Error(`attached file exceeds ${FILE_CAP} bytes`)
-    total += ref.bytes
-    if (total > MESSAGE_CAP) throw new Error(`attachments exceed ${MESSAGE_CAP} bytes per message`)
+  for (const part of [...files, ...images]) {
+    const declared = part.attachment?.bytes
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > FILE_CAP) throw new Error(`attached file exceeds ${FILE_CAP} bytes`)
+    total += declared
+  }
+  if (total > MESSAGE_CAP) throw new Error(`attachments exceed ${MESSAGE_CAP} bytes per message`)
+  if (!files.length) return []
+  if (typeof ctx.attachments?.readFileStream !== 'function') throw new Error('file attachments are unavailable in this Host')
+  const directory = join(uploadsRoot(), String(sessionId ?? 'session'), `${Date.now()}-${randomUUID().slice(0, 8)}`)
+  const lines = []
+  let written = 0
+  try {
     await mkdir(directory, { recursive: true })
-    const stamp = createHash('sha256').update(String(ref.attachmentId)).digest('hex').slice(0, 8)
-    const path = join(directory, `${String(index).padStart(2, '0')}-${stamp}-${safeName(ref.name)}`)
-    try {
-      await writeOnce(path, ctx.attachments.readFileStream(ref, signal), signal)
-    } catch (error) {
-      if (error?.code === 'EEXIST') throw new Error('the same attachment was already staged for this message')
-      throw error
+    for (const [index, part] of files.entries()) {
+      signal?.throwIfAborted()
+      const ref = part.attachment
+      const path = join(directory, `${String(index).padStart(2, '0')}-${safeName(ref.name)}`)
+      written += await writeOnce(path, ctx.attachments.readFileStream(ref, signal), signal)
+      if (written > MESSAGE_CAP) throw new Error(`attachments exceed ${MESSAGE_CAP} bytes per message`)
+      lines.push(`- ${path}`)
     }
-    lines.push(`- ${path}`)
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => {})
+    throw error
   }
   return lines
 }
@@ -72,6 +81,7 @@ export async function imageParts(ctx, { content, signal }) {
   for (const part of images) {
     signal?.throwIfAborted()
     const stored = await ctx.attachments.readImage(part.attachment, signal)
+    if (stored.data.byteLength > FILE_CAP) throw new Error(`attached image exceeds ${FILE_CAP} bytes`)
     out.push({ type: 'image', data: Buffer.from(stored.data).toString('base64'), mimeType: part.attachment.mediaType })
   }
   return out
