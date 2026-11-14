@@ -465,3 +465,64 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
   h.dispose()
   assert.equal(directory.sessions, directory.sessions)
 })
+
+test('a different model changes the owned view in place instead of starting a new one', async () => {
+  const id = 'session-pshermes-hermes-owned'
+  const calls = []
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const models = [
+    { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+  ]
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+  async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) })
+    if (url === '/api/pshermes/hermes/models') return Response.json({ models })
+    if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+    if (url === '/api/pshermes/hermes/model') return Response.json({ selected: { model: 'luna', provider: 'nous' } })
+    throw new Error(`Unexpected request ${url}`)
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'luna', provider: 'nous' })).ok, true)
+  const call = calls.find(entry => entry.url === '/api/pshermes/hermes/model')
+  assert.deepEqual(call.body, { sessionId: id, model: 'luna', provider: 'nous' })
+  assert.deepEqual(h.opened, [], 'no new conversation is opened')
+  assert.deepEqual(h.started, [], 'no harness session is started')
+  h.dispose()
+})
+
+test('a refused model change keeps the owned view and starts nothing', async () => {
+  const id = 'session-pshermes-hermes-owned'
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+  async (url) => {
+    if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+      { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+      { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    ] })
+    if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+    if (url === '/api/pshermes/hermes/model') return Response.json({ error: 'This model is expensive' }, { status: 409 })
+    throw new Error(`Unexpected request ${url}`)
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  const result = await directory.sessions.selectModel({ sessionId: id, model: 'luna', provider: 'nous' })
+  assert.equal(result.ok, false)
+  assert.match(result.error.message, /expensive/)
+  assert.deepEqual(h.opened, [])
+  assert.deepEqual(h.started, [])
+  h.dispose()
+})
