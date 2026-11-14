@@ -26,7 +26,7 @@ async function load(harness = {}, fetch) {
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
     window: { __ModuleLoader__: { load: value => { entry = value } } },
-    fetch, AbortSignal, console, CSS: { escape: value => value },
+    fetch, AbortSignal, console, setTimeout, clearTimeout, CSS: { escape: value => value },
     document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { append() {} } },
   })
   const plugin = entry.factory(name => {
@@ -324,6 +324,29 @@ test('restoring an owned blank never invokes the native unknown-preset fallback'
   const failed = await load({}, async () => Response.json({}, { status: 503 }))
   await assert.rejects(failed.uiWorkspace.restoreBlank('work', id), /dsh には切り替えません/)
   assert.deepEqual(failed.started, [])
+})
+
+test('a created view is opened only after the workspaces feed lists it', async () => {
+  const events = []
+  let member = false
+  const harness = {}
+  Object.defineProperty(harness, 'workspaces', {
+    get() {
+      if (!member) return [{ workspaceId: 'work', sessionIds: [] }]
+      events.push('listed')
+      return [{ workspaceId: 'work', sessionIds: ['session-hermes-new'] }]
+    },
+  })
+  const h = await load(harness, async () => {
+    events.push('created')
+    setTimeout(() => { member = true }, 40)
+    return Response.json({ sessionId: 'session-hermes-new' }, { status: 201 })
+  })
+  const open = h.uiWorkspace.openSession
+  h.uiWorkspace.openSession = id => { events.push('opened'); open(id) }
+  await h.start('hermes', 'work')
+  assert.deepEqual(h.opened, ['session-hermes-new'])
+  assert.ok(events.indexOf('listed') !== -1 && events.indexOf('listed') < events.indexOf('opened'), events.join(','))
 })
 
 test('starting Hermes uses the owner endpoint and opens the fresh view', async () => {

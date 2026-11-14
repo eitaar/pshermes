@@ -234,6 +234,12 @@ window.__ModuleLoader__.load({
         if (!response.ok) throw new Error(result.error ?? '会話を作成できませんでした')
         if (typeof result.sessionId !== 'string') throw new Error('会話の作成結果を確認できませんでした')
         if (!ctx.sessions.list.getSnapshot().byId[result.sessionId]) await ctx.sessions.refresh()
+        // dsh drops a prompt silently until the workspaces feed lists the view, so wait for the
+        // membership before opening it: a conversation created and sent at once is never lost.
+        for (const deadline = Date.now() + 1500; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
+          const items = ctx.workspaces.list.getSnapshot().items
+          if (items.length === 0 || items.some(workspace => workspace.sessionIds.includes(result.sessionId))) break
+        }
         ctx.uiWorkspace.openSession(result.sessionId)
       }
       const models = ctx.modelDirectories
