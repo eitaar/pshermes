@@ -6,7 +6,7 @@ export const CREATE_PATH = '/api/pshermes/hermes/sessions'
 export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
-export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning,
+export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
   harness = 'hermes', catalog = [], defaultEntry, respondUI, discard }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
@@ -155,6 +155,58 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
     },
   }), `pshermes-${harness}.reasoning-route`)
+  if (setModel) ctx.effect(() => ctx.connection.fetch.register({
+    path: `${basePath}/model`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      const headers = { 'cache-control': 'no-store' }
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+        return Response.json({ error: 'Expected application/json' }, { status: 415, headers })
+      }
+      let input
+      try { input = await request.json() } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
+      }
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => !['sessionId', 'model', 'provider', 'reasoningEffort', 'confirmExpensive'].includes(key))
+        || typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 256
+        || typeof input.model !== 'string' || !input.model || input.model.length > 256
+        || (input.provider !== undefined && (typeof input.provider !== 'string' || !input.provider || input.provider.length > 256))
+        || (input.reasoningEffort !== undefined && typeof input.reasoningEffort !== 'string')
+        || (input.confirmExpensive !== undefined && typeof input.confirmExpensive !== 'boolean')) {
+        return Response.json({ error: `Choose a ${harness} model and its provider` }, { status: 400, headers })
+      }
+      // An owned view keeps its native session; an unknown id must never create one.
+      if (!mappings.views().some(([id]) => id === input.sessionId)) {
+        return Response.json({ error: `Not an owned ${harness} view` }, { status: 404, headers })
+      }
+      const entry = input.provider !== undefined ? routeFor(input.model, input.provider)
+        : ambiguous(input.model) ? undefined : routeFor(input.model)
+      if (!entry) return Response.json({ error: `This ${harness} view cannot run that model` }, { status: 400, headers })
+      const efforts = entry.reasoning?.efforts?.map(effort => effort.id) ?? []
+      if (input.reasoningEffort !== undefined && !efforts.includes(input.reasoningEffort)) {
+        return Response.json({ error: `Choose an available ${harness} reasoning effort` }, { status: 400, headers })
+      }
+      try {
+        const selected = await setModel(input.sessionId, { model: entry.model, provider: entry.provider, efforts,
+          ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
+          confirmExpensive: input.confirmExpensive === true })
+        if (!selected) throw new Error(`${harness} view is unavailable`)
+        return Response.json({ selected }, { headers })
+      } catch (error) {
+        // Hermes asks before an expensive model; that answer is a refusal, not a switch.
+        if (error?.code === 'pshermes/model-confirm') {
+          return Response.json({ error: error.message, confirmRequired: true }, { status: 409, headers })
+        }
+        if (/busy|disposed|running/i.test(error?.message ?? '')) {
+          return Response.json({ error: `${harness} is busy; the model was not changed` }, { status: 409, headers })
+        }
+        if (/unknown|recovery/i.test(error?.message ?? '')) {
+          return Response.json({ error: `${harness} needs reconciliation before its model can change` }, { status: 409, headers })
+        }
+        return Response.json({ error: `Could not confirm the ${harness} model; the view keeps its native model` }, { status: 503, headers })
+      }
+    },
+  }), `pshermes-${harness}.model-route`)
   if (discard) ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/discard`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
