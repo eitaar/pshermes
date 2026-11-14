@@ -952,6 +952,7 @@ test('Hermes refuses an unconfirmed expensive model, a deferral and an unapplied
     [{ deferModelSwitch: true }, /deferred/i],
     [{ otherModelApplied: true }, /not confirmed/i],
     [{ rejectModelSwitch: true }, /switch failed|not confirmed/i],
+    [{ missingActiveSession: true }, /not confirmed/i],
   ]) {
     const h = await host(state(), { nativeInfo: modelRoute, ...overrides }, { modelRoute })
     try {
@@ -993,17 +994,6 @@ test('a Hermes model change validates and keeps the target model’s reasoning l
     // The mounted entry's old level list must not keep restricting the new model.
     await h.setReasoning('high')
     await assert.rejects(h.setReasoning('off'), /Unsupported reasoning effort/)
-  } finally { await h.dispose() }
-})
-
-test('a Hermes readback without a matching live session is not confirmation', async () => {
-  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
-  const h = await host(state(), { nativeInfo: modelRoute, missingActiveSession: true }, { modelRoute })
-  try {
-    await h.readSettings()
-    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
-    assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
-    assert.equal(h.shared.modelRoute, undefined)
   } finally { await h.dispose() }
 })
 
