@@ -81,6 +81,9 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
         if (options.rejectSetModel) throw new Error(`Model not found: ${args.provider}/${args.modelId}`)
         // A model the runtime accepts but does not apply is a separate failure from a rejected one.
         if (!options.stuckModel) model = { id: args.modelId, provider: args.provider }
+        // The real RPC appends a native model-change entry, which changes the history fingerprint.
+        if (options.setModelAddsEntry) shared.native.push({ type: 'model_change', id: String(shared.native.length + 1),
+          parentId: shared.native.at(-1)?.id ?? null, model: args.modelId })
         return model
       }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
@@ -1297,5 +1300,35 @@ test('a managed-route restart already holds a target-valid effort, never the rep
     assert.doesNotMatch(String(failure?.message), /unsupported thinking level/)
     assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
     assert.equal(h.shared.views.get(h.id).modelRoute.model, 'gpt-6.1-sol')
+  } finally { h.runtime.dispose() }
+})
+
+test('a managed-route restart accepts the history its own switch already changed', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, setModelAddsEntry: true })
+  try {
+    await h.runtime.start()
+    const before = h.shared.mappings.get(h.id).fingerprint
+    await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] }).catch(() => {})
+    // set_model appended a native entry, so the checkpoint must follow it before the restart;
+    // otherwise that restart compares the new history with the pre-switch fingerprint and refuses.
+    assert.notEqual(h.shared.mappings.get(h.id).fingerprint, before)
+    assert.equal(h.shared.native.at(-1).type, 'model_change')
+  } finally { h.runtime.dispose() }
+})
+
+test('a failed managed-route admission is recoverable instead of poisoning every later call', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' } })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    // No registry is configured, so the managed child can never be admitted here.
+    assert.ok(failure instanceof Error)
+    const settings = await h.runtime.readSettings()
+    assert.equal(settings.status, 'unavailable', 'the owner sees the failed admission')
+    // Switching back to the route the child can start must work without a reload.
+    const back = await h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }).catch(error => error)
+    assert.equal(back?.model, 'glm-air', String(back?.message ?? ''))
+    assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
   } finally { h.runtime.dispose() }
 })

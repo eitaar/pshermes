@@ -80,8 +80,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
   // The mounted entry carries the levels this model accepts on this harness.
   const allowed = () => config.efforts ?? []
   // The managed credential is selected per route, so a provider switch must re-evaluate it.
-  const centralAuthentication = () => config.pi?.centralAuthentication === true
-    || (config.pi?.centralAuthenticationProvider === 'openai' && route()?.provider === 'openai')
+  // `route` can be overridden while a switch is being validated, before it is persisted.
+  const centralAuthentication = (candidate = route()) => config.pi?.centralAuthentication === true
+    || (config.pi?.centralAuthenticationProvider === 'openai' && candidate?.provider === 'openai')
   const admit = async signal => {
     if (!centralAuthentication()) return
     try {
@@ -249,14 +250,30 @@ export function createPiRuntime(ctx, config, deps, emit) {
     },
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
     async setModel(selection) {
-      if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
+      // A route the previous attempt could not open must not be refused by that attempt's flag.
+      const routeNow = route()
+      const retrying = recoveryRequired && !mappings.get(id)?.pending && selection?.provider !== undefined
+        && centralAuthentication(selection) !== centralAuthentication(routeNow)
+      if (running || disposed || (recoveryRequired && !retrying) || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       const model = selection?.model
       const provider = selection?.provider
       if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) throw new Error('Choose a model and its provider')
       const efforts = selection.efforts ?? allowed()
       const effort = selection.reasoningEffort ?? efforts[0]
       if (!efforts.includes(effort)) throw new Error('Unsupported Pi thinking level')
+      if (retrying) {
+        // The previous route could not be admitted, so its route, view and levels were already
+        // persisted. Nothing was switched natively; restoring the route is the whole recovery.
+        config.modelRoute = { model, provider, reasoningEffort: effort }
+        const view = mappings.views().find(([key]) => key === id)?.[1]
+        await mappings.rememberView(id, { ...view, modelRoute: config.modelRoute })
+        config.efforts = efforts
+        recoveryRequired = false
+        startFailure = undefined
+        return { ...config.modelRoute }
+      }
       const authBefore = centralAuthentication()
+      const authAfter = centralAuthentication({ model, provider })
       const persist = async modelRoute => {
         config.modelRoute = modelRoute
         const view = mappings.views().find(([key]) => key === id)?.[1]
@@ -283,14 +300,25 @@ export function createPiRuntime(ctx, config, deps, emit) {
         config.efforts = efforts
         const modelRoute = { model, provider, reasoningEffort: effort }
         await persist(modelRoute)
+        // set_model appends a native entry; checkpoint it before any restart, or start() compares
+        // that new history with the pre-switch fingerprint and refuses the switch that caused it.
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history() })
         // The managed credential is installed at child start, so a provider switch that changes
         // its need must restart the child instead of reusing one built for the old route.
-        if (centralAuthentication() !== authBefore) {
+        if (authAfter !== authBefore) {
           client?.close()
           client = undefined
           opening = undefined
           status = 'starting'
-          await start()
+          try {
+            await start()
+          } catch (error) {
+            // The child is gone and the route names a model this session could not open. Keep the
+            // failure visible while dropping the rejected opening so a repair can be retried.
+            opening = undefined
+            recoveryRequired = true
+            throw error
+          }
           state = await client.request('get_state')
           if (state.model?.id !== model || state.model?.provider !== provider) {
             recoveryRequired = true
