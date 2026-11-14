@@ -42,6 +42,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const id = config.sessionId
   const session = ctx.sessions.get(id)
   const mappings = deps.mappings
+  // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
+  const refuse = message => Object.assign(new Error(message), { notDispatched: true })
+  const prepareInput = async request => {
+    try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
+  }
   // Bare `dsh web` has no projected environment; the auth extension only reads this variable.
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
   const dialogs = new Map()
@@ -267,9 +272,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
     },
     async submit(request) {
       if (request.signal?.aborted) return
-      if (running || disposed) throw new Error('Pi is busy or disposed')
-      if (recoveryRequired || mappings.get(id)?.pending) throw new Error('Previous Pi history or outcome is unknown; recovery required, no resend')
-      const prepared = await prepareContent(ctx, { sessionId: id, content: request.content, signal: request.signal })
+      if (running || disposed) throw refuse('Pi is busy or disposed')
+      if (recoveryRequired || mappings.get(id)?.pending) throw refuse('Previous Pi history or outcome is unknown; recovery required, no resend')
+      const prepared = await prepareInput({ sessionId: id, content: request.content, signal: request.signal })
       const text = prepared.text
       // Skill instructions stay separate from the owner's unchanged human message.
       const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
@@ -277,7 +282,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const prompt = request.instructions?.length
         ? `${request.instructions.join('\n\n')}\n\n${kept || 'Follow the skill instructions above.'}`
         : text
-      if (!text.trim()) throw new Error('Pi needs nonempty text')
+      if (!text.trim()) throw refuse('Pi needs nonempty text')
       running = true
       let stopEvents
       let queue = Promise.resolve()
@@ -467,6 +472,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
         acceptedSteers.length = 0
         await queue.catch(() => {})
         if (attemptId) emit({ type: 'end', attemptId, index, revision: ++revision, outcome: { kind: 'abandoned' } })
+        // A refusal before the native hand-off left the prompt undelivered, so the caller may keep it.
+        if (!dispatched) error.notDispatched = true
         // An exit/timeout is not native completion. Keep pending and its display checkpoint.
         if (mappings.get(id)?.pending) { status = 'unavailable'; client?.close() }
         throw error

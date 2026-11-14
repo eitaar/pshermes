@@ -8,7 +8,8 @@ import { historyFingerprint } from '../src/mapping.js'
 const sessionId = 'hermes-formal-test'
 const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user', rpcId: 'rpc-' + text }, content: [{ type: 'text', text }] })
 
-function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0 } }
+function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0,
+  inbox: { 'next-turn': [], 'next-step': [] } } }
 async function host(shared = state(), overrides = {}, config = {}) {
   const listeners = new Set()
   const emit = (type, payload, sid) => { for (const listener of [...listeners]) listener(type, payload, sid) }
@@ -18,6 +19,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
   const session = { id: sessionId, header: { cwd: process.cwd() }, append(type, data, options) {
     const event = { seq: shared.events.length, type, data, ...options }
     shared.events.push(event)
+    // The Host's inbox projection folds these; the Agent must not keep its own copy.
+    if (type === 'agent/inbox/spliced') {
+      shared.inbox[data.target] = shared.inbox[data.target].toSpliced(data.start, data.removedCount ?? 0, ...data.inserted)
+    }
     for (const handler of subscriptions) handler(session, event)
     return event
   } }
@@ -65,6 +70,8 @@ async function host(shared = state(), overrides = {}, config = {}) {
       return { dispose: async () => { if (shared.registered) shared.registered.length = 0 } }
     },
     sessions: { get: () => session, flush: overrides.flush ?? (async () => {}) },
+    sessionProjections: { snapshot: (_session, keys) => ({ asOfSeq: shared.events.length,
+      values: keys === undefined || keys.includes('inbox') ? { inbox: structuredClone(shared.inbox) } : {} }) },
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) },
     agents: {
       get: id => registry.get(id),
@@ -675,15 +682,15 @@ test('a message sent during a turn waits in the inbox and runs next', async () =
     await tick()
     h.agent.followup(message('second'))
     h.agent.followup(message('third'))
-    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-first', 'm-second', 'm-third'])
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-second', 'm-third'])
     h.agent.inbox.remove('m-third')
     h.agent.inbox.replace('m-second', message('edited'))
-    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-first', 'm-edited'])
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-edited'])
     h.complete()
     for (let i = 0; i < 50 && h.shared.requests.filter(r => r.method === 'prompt.submit').length < 2; i++) await tick()
     assert.equal(h.agent.status, 'running', 'the queue keeps the agent running between turns')
     assert.deepEqual(h.shared.requests.filter(r => r.method === 'prompt.submit').map(r => r.params.text.split(/\n\n/).at(-1)), ['first', 'edited'])
-    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-edited'])
+    assert.deepEqual(h.agent.inbox.nextTurn, [], 'a dispatched message is claimed out of the queue')
     h.complete()
     await h.agent.whenIdle()
     assert.equal(h.agent.status, 'idle')
@@ -698,9 +705,10 @@ test('a queued message cannot be edited after it was dispatched', async () => {
     await tick()
     h.agent.followup(message('second'))
     h.complete()
-    await tick()
-    assert.equal(h.agent.inbox.nextTurn.length, 1)
+    for (let i = 0; i < 50 && h.shared.requests.filter(r => r.method === 'prompt.submit').length < 2; i++) await tick()
+    assert.equal(h.agent.inbox.nextTurn.length, 0)
     assert.throws(() => h.agent.inbox.replace('m-first', message('late')), /no queued message/)
+    assert.throws(() => h.agent.inbox.remove('m-second'), /no queued message/, 'a dispatched message cannot be dropped')
     h.complete()
     await h.agent.whenIdle()
   } finally { await h.dispose() }
@@ -723,5 +731,90 @@ test('steering goes to the live runtime and refuses when idle', async () => {
     assert.deepEqual(steers.map(request => request.content[0].text), ['correction'])
     finish()
     await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('a queued message is a durable inbox splice, not adapter-private state', async () => {
+  const h = await host(state(), {})
+  try {
+    h.agent.followup(message('first'))
+    await tick()
+    h.agent.followup(message('second'))
+    const splices = h.shared.events.filter(event => event.type === 'agent/inbox/spliced')
+    assert.deepEqual(splices.map(event => event.data.inserted.map(m => m.id)), [['m-second']])
+    assert.equal(h.shared.inbox['next-turn'].length, 1, 'only the undelivered message is pending')
+    h.complete()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('a queued message is claimed before the runtime sees it', async () => {
+  const h = await host(state(), {})
+  try {
+    h.agent.followup(message('first'))
+    await tick()
+    h.agent.followup(message('second'))
+    h.complete()
+    for (let i = 0; i < 50 && h.shared.requests.filter(r => r.method === 'prompt.submit').length < 2; i++) await tick()
+    const claimed = h.shared.events.findIndex(event => event.type === 'agent/inbox/spliced'
+      && event.data.removedCount === 1 && event.data.outcome === undefined)
+    const second = h.shared.events.findIndex(event => event.type === 'agent/inbox/spliced'
+      && event.data.inserted.some(m => m.id === 'm-second'))
+    assert.ok(claimed > second, 'the second message is queued before it is claimed')
+    assert.deepEqual(h.shared.inbox['next-turn'], [])
+    h.complete()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('a remounted Agent restores the queue and never replays a claimed message', async () => {
+  const shared = state()
+  shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: historyFingerprint({ count: 0, messages: [] }), pending: false })
+  // The Host restores pending input from the durable splice, not from adapter memory.
+  const splice = { target: 'next-turn', start: 0, inserted: [message('unsent')] }
+  shared.events.push({ seq: 0, type: 'agent/inbox/spliced', data: splice })
+  shared.inbox['next-turn'] = [message('unsent')]
+  const h = await host(shared, {})
+  const submits = () => shared.requests.filter(r => r.method === 'prompt.submit').map(r => r.params.text.split(/\n\n/).at(-1))
+  try {
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-unsent'])
+    for (let i = 0; i < 20; i++) await tick()
+    assert.deepEqual(submits(), [], 'a restored queue waits for the next run instead of replaying itself')
+    h.agent.followup(message('next'))
+    for (let i = 0; i < 50 && submits().length < 1; i++) await tick()
+    assert.equal(submits().at(-1), 'unsent', 'FIFO: the restored message runs before the fresh one')
+    h.complete()
+    for (let i = 0; i < 50 && submits().length < 2; i++) await tick()
+    assert.deepEqual(submits(), ['unsent', 'next'])
+    h.complete()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('a restored queue whose runtime needs recovery stays pending instead of draining', async () => {
+  const shared = state()
+  shared.mapping.set(sessionId, { storedId: 'stored-1', pending: true })
+  shared.events.push({ seq: 0, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [message('unsent')] } })
+  shared.inbox['next-turn'] = [message('unsent')]
+  const h = await host(shared, {})
+  try {
+    h.agent.followup(message('next'))
+    for (let i = 0; i < 20; i++) await tick()
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-unsent', 'm-next'],
+      'a refusal keeps every undelivered message pending')
+    assert.deepEqual(shared.requests.filter(r => r.method === 'prompt.submit'), [])
+    assert.equal(h.notifications.filter(event => event.name === 'agent/error').length, 1)
+  } finally { await h.dispose() }
+})
+
+test('Stop keeps the queued items', async () => {
+  const h = await host(state(), {})
+  try {
+    h.agent.followup(message('running'))
+    await tick()
+    h.agent.followup(message('waiting'))
+    assert.equal(h.shared.inbox['next-turn'].length, 1)
+    h.agent.cancel({ kind: 'user' })
+    assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-waiting'])
   } finally { await h.dispose() }
 })

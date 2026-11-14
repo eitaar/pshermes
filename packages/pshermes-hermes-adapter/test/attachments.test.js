@@ -112,3 +112,7 @@ test('images count toward the attachment limits', async () => {
 test('the plugin injects the attachment service it reads', () => {
   assert.ok(inject.includes('attachments'))
 })
+
+test('the plugin injects the projection service its queue reads', () => {
+  assert.ok(inject.includes('sessionProjections'))
+})

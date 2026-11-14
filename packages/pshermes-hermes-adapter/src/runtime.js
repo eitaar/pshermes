@@ -51,6 +51,12 @@ export function createRuntime(ctx, config, deps, emit) {
       yolo: typeof info.yolo === 'boolean' ? info.yolo : null, observedAt: Date.now() }
   }
 
+  // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
+  const refuse = message => Object.assign(new Error(message), { notDispatched: true })
+  const prepareInput = async request => {
+    try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
+  }
+
   const start = async signal => {
     if (disposed) throw new Error('Hermes adapter disposed')
     if (client && !client.closed && !backend?.exited?.()) return client
@@ -157,8 +163,7 @@ export function createRuntime(ctx, config, deps, emit) {
     const saved = mappings.get(sessionId)
     await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(gateway)), pending: false })
   }
-  const cancel = (cause = { kind: 'user' }) => {
-    if (!running || cancelCause) return
+  const cancel = (cause = { kind: 'user' }) => {    if (!running || cancelCause) return
     cancelCause = cause
     if (!submitted) return
     void client.request('session.interrupt', { session_id: nativeSessionId }).catch(error => {
@@ -168,15 +173,15 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const submit = async request => {
     if (request.signal?.aborted) return
-    if (running) throw new Error('Hermes turn is already running')
-    const prepared = await prepareContent(ctx, { sessionId, content: request.content ?? [], signal: request.signal })
+    if (running) throw refuse('Hermes turn is already running')
+    const prepared = await prepareInput({ sessionId, content: request.content ?? [], signal: request.signal })
     const text = prepared.text
     // Skill instructions stay separate from the owner's unchanged human message.
     const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
     // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
     // dsh renders Markdown images from local paths; Hermes has no other way to know that.
     const prompt = [DISPLAY_NOTE, ...(request.instructions ?? []), kept].filter(Boolean).join('\n\n')
-    if (!text.trim()) throw new Error('prompt content must include non-whitespace text')
+    if (!text.trim()) throw refuse('prompt content must include non-whitespace text')
     running = true
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
     submitted = false
@@ -300,6 +305,10 @@ export function createRuntime(ctx, config, deps, emit) {
         stopEvents?.()
         rejectActive = undefined
       }
+    } catch (error) {
+      // A refusal before the native hand-off left the prompt undelivered, so the caller may keep it.
+      if (!submitted) error.notDispatched = true
+      throw error
     } finally {
       request.signal?.removeEventListener('abort', onAbort)
       running = false

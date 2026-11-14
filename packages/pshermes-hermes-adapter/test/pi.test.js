@@ -1171,3 +1171,25 @@ test('steering sends the native steer behavior and keeps the user message durabl
     await assert.rejects(h.runtime.steer({ requestId: 'late', content: [{ type: 'text', text: 'x' }] }), /no admitted turn/)
   } finally { h.runtime.dispose() }
 })
+
+test('a recovery-required refusal is tagged as not dispatched so the queue survives', async () => {
+  const h = host()
+  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
+  try {
+    const error = await h.runtime.submit({ requestId: 'r1', content: [{ type: 'text', text: 'hello' }] }).catch(caught => caught)
+    assert.match(error.message, /recovery required, no resend/)
+    assert.equal(error.notDispatched, true)
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+  } finally { h.runtime.dispose() }
+})
+
+test('an unreadable attachment batch is tagged as not dispatched', async () => {
+  const h = host(undefined, { attachments: { async readImage() { throw new Error('image is too large') } } })
+  try {
+    const error = await h.runtime.submit({ requestId: 'r1',
+      content: [{ type: 'image', attachment: { attachmentId: 'a', mediaType: 'image/png', bytes: 3 } }] }).catch(caught => caught)
+    assert.equal(error.message, 'image is too large')
+    assert.equal(error.notDispatched, true)
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+  } finally { h.runtime.dispose() }
+})
