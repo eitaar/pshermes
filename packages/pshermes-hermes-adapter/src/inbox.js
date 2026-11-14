@@ -43,6 +43,8 @@ export function createInbox({ session, read, label }) {
     get nextStep() { return [] },
     append(target, message) { mutate(target, pending().length, 0, [message], false) },
     prepend(target, message) { mutate(target, 0, 0, [message], false) },
+    // The Inbox contract returns whether the item was still pending; throwing instead keeps a
+    // race between an edit and a dispatch visible to the caller rather than silently dropped.
     replace(messageId, message) { mutate(TARGET, require(messageId), 1, [message], false) },
     remove(messageId) { mutate(TARGET, require(messageId), 1, [], true) },
     splice(target, start, deleteCount, inserted) { return mutate(target, start, deleteCount, inserted, true) },
