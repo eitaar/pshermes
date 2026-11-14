@@ -388,6 +388,22 @@ export function createRuntime(ctx, config, deps, emit) {
       try {
         const gateway = await start()
         await prepare(gateway)
+        // Compare raw rows across the switch: its hidden marker can change the display/export representation.
+        const snapshot = async () => {
+          const current = await history(gateway)
+          const fingerprint = historyFingerprint(current)
+          const canonical = gateway.readCanonicalHistory
+            ? await gateway.readCanonicalHistory(nativeStoredId, current.count) : current
+          if (historyFingerprint(await history(gateway)) !== fingerprint) {
+            throw new Error('Hermes history changed during model selection; reconciliation required')
+          }
+          return { fingerprint, messages: canonical.messages }
+        }
+        const before = await snapshot()
+        const saved = mappings?.get(sessionId)
+        if (saved && (saved.pending || saved.fingerprint !== before.fingerprint)) {
+          throw new Error('Hermes history is unverified or changed; reconciliation required before changing model')
+        }
         // The provider travels in the value: Hermes reads it from there, and keeps the change session-scoped.
         const reply = await gateway.request('config.set', { key: 'model', session_id: nativeSessionId,
           value: `${model} --provider ${provider} --session`,
@@ -427,6 +443,19 @@ export function createRuntime(ctx, config, deps, emit) {
             await settleRoute(typeof observed === 'string' && allowed.includes(observed) ? observed : undefined)
           }
         }
+        const after = await snapshot()
+        if (JSON.stringify(before.messages) !== JSON.stringify(after.messages)) {
+          const marker = after.messages.at(-1)
+          const prefix = '[System: The active model for this chat has changed to '
+          const previous = before.messages.filter(row => !(row.role === 'user' && row.display_kind === 'model_switch'
+            && typeof row.content === 'string' && row.content.startsWith(prefix)))
+          if (marker?.role !== 'user' || marker.display_kind !== 'model_switch'
+            || marker.content !== `${prefix}${model} via provider ${provider}. From this point forward, use this runtime metadata when answering questions about what model/provider is active.]`
+            || JSON.stringify(previous) !== JSON.stringify(after.messages.slice(0, -1))) {
+            throw new Error('Hermes history changed beyond the model-switch marker; reconciliation required')
+          }
+        }
+        if (saved) await mappings.put(sessionId, { ...saved, fingerprint: after.fingerprint })
         return { ...config.modelRoute }
       } finally { running = false }
     },

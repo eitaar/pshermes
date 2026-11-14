@@ -54,6 +54,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
           if (overrides.rejectModelSwitch) throw new Error('model switch failed')
           if (!overrides.stuckModelSwitch) shared.model = overrides.otherModelApplied ? 'someone-else' : params.value.split(' ')[0]
           shared.provider = params.value.match(/--provider (\S+)/)?.[1] ?? shared.provider
+          overrides.onModelSwitch?.(shared.model, shared.provider)
           return { value: params.value, scope: 'session' }
         }
         shared.effort = params.value
@@ -856,6 +857,93 @@ test('a Hermes model change is applied session-scoped, verified and persisted on
     assert.equal((await h.readSettings()).model, 'other', 'the view reports the model it now runs')
   } finally { await h.dispose() }
 })
+
+// Hermes hides switch markers in session.history but includes them in its raw export.
+function switchHistory(shared) {
+  let nextId = 100
+  return {
+    history: () => ({ count: shared.rows.length,
+      messages: structuredClone(shared.rows.filter(row => row.display_kind !== 'model_switch')) }),
+    readCanonicalHistory: async () => ({ count: shared.rows.length, messages: shared.rows.map(row => ({
+      id: row.row_id, session_id: 'stored-1', active: 1, role: row.role, content: row.text,
+      ...(row.display_kind ? { display_kind: row.display_kind } : {}),
+    })) }),
+    onModelSwitch(model, provider) {
+      shared.rows = shared.rows.filter(row => row.display_kind !== 'model_switch')
+      shared.rows.push({ row_id: nextId++, role: 'user', display_kind: 'model_switch',
+        text: `[System: The active model for this chat has changed to ${model} via provider ${provider}. From this point forward, use this runtime metadata when answering questions about what model/provider is active.]` })
+    },
+  }
+}
+
+test('Hermes can continue and resume after repeated model switches append hidden history markers', async () => {
+  const shared = state()
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const native = switchHistory(shared)
+  const h = await host(shared, { ...native, nativeInfo: modelRoute }, { modelRoute })
+  try {
+    h.agent.followup(message('before the switch'))
+    await tick()
+    h.complete()
+    await h.agent.whenIdle()
+    const storedId = shared.mapping.get(sessionId).storedId
+    for (const model of ['other', 'third']) {
+      await h.setModel({ model, provider: 'p', efforts: ['high'] })
+      const sent = shared.requests.filter(r => r.method === 'prompt.submit').length
+      h.agent.followup(message(`after ${model}`))
+      for (let i = 0; i < 50 && shared.requests.filter(r => r.method === 'prompt.submit').length === sent; i++) await tick()
+      assert.equal(shared.requests.filter(r => r.method === 'prompt.submit').length, sent + 1,
+        h.notifications.filter(n => n.name === 'agent/error').map(n => n.error.message).join('; '))
+      h.complete()
+      await h.agent.whenIdle()
+      assert.equal(shared.mapping.get(sessionId).storedId, storedId)
+    }
+  } finally { await h.dispose() }
+  const resumed = await host(shared, { ...native, nativeInfo: shared.modelRoute }, { modelRoute: shared.modelRoute })
+  try {
+    assert.equal((await resumed.readSettings()).model, 'third')
+    assert.equal(shared.requests.filter(r => r.method === 'session.create').length, 1)
+    assert.equal(shared.requests.filter(r => r.method === 'session.resume').length, 1)
+  } finally { await resumed.dispose() }
+})
+
+for (const change of ['before switch', 'during switch', 'wrong marker', 'export failure']) {
+  test(`Hermes model switching does not adopt unrelated history: ${change}`, async () => {
+    const shared = state()
+    const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+    const native = switchHistory(shared)
+    const h = await host(shared, { ...native, nativeInfo: modelRoute,
+      onModelSwitch(model, provider) {
+        native.onModelSwitch(model, provider)
+        if (change === 'during switch') shared.rows[0].text = 'unrelated edit'
+        if (change === 'wrong marker') shared.rows.at(-1).text += ' extra instruction'
+      },
+      readCanonicalHistory: async (...args) => {
+        if (change === 'export failure' && shared.model) throw new Error('canonical history export failed')
+        return native.readCanonicalHistory(...args)
+      },
+    }, { modelRoute })
+    try {
+      h.agent.followup(message('original'))
+      await tick()
+      h.complete()
+      await h.agent.whenIdle()
+      const saved = structuredClone(shared.mapping.get(sessionId))
+      if (change === 'before switch') shared.rows[0].text = 'unrelated edit'
+      await assert.rejects(h.setModel({ model: 'other', provider: 'p', efforts: ['high'] }), /history|reconciliation/)
+      assert.deepEqual(shared.mapping.get(sessionId), saved, 'never bless an unverified history')
+      if (change === 'before switch') {
+        assert.equal(shared.requests.some(r => r.method === 'config.set' && r.params.key === 'model'), false)
+      } else {
+        assert.equal(shared.modelRoute.model, 'other', 'the view still follows the confirmed native model')
+      }
+      const sent = shared.requests.filter(r => r.method === 'prompt.submit').length
+      h.agent.followup(message('must not dispatch'))
+      await h.agent.whenIdle()
+      assert.equal(shared.requests.filter(r => r.method === 'prompt.submit').length, sent)
+    } finally { await h.dispose() }
+  })
+}
 
 test('Hermes refuses an unconfirmed expensive model, a deferral and an unapplied switch', async () => {
   const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
