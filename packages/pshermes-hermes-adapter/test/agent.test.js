@@ -41,7 +41,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
       if (method === 'session.history') return overrides.history?.()
         ?? { count: shared.rows.length, messages: structuredClone(shared.rows) }
-      if (method === 'config.get') return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
+      if (method === 'config.get') {
+        if (overrides.rejectReasoningAfterModel && params.key === 'reasoning' && shared.model) throw new Error('reasoning is unavailable for this model')
+        return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
+      }
       if (method === 'config.set') {
         if (params.key === 'model') {
           if (overrides.modelConfirmRequired) return { value: params.value, confirm_required: true, confirm_message: 'This model is expensive' }
@@ -843,7 +846,8 @@ test('a Hermes model change is applied session-scoped, verified and persisted on
   try {
     await h.readSettings()
     const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
-    assert.deepEqual(selected, { model: 'other', provider: 'p' })
+    // The route always carries an effort the target model accepts, never the replaced model's.
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'high' })
     const set = h.shared.requests.find(r => r.method === 'config.set' && r.params.key === 'model')
     assert.equal(set.params.value, 'other --provider p --session')
     assert.equal(set.params.confirm_expensive_model, false)
@@ -911,5 +915,38 @@ test('a Hermes readback without a matching live session is not confirmation', as
     await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
     assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
     assert.equal(h.shared.modelRoute, undefined)
+  } finally { await h.dispose() }
+})
+
+test('a reasoning failure after a confirmed Hermes model change leaves the view on the new model', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'off' }
+  const h = await host(state(), { nativeInfo: modelRoute, rejectReasoningAfterModel: true }, { modelRoute })
+  try {
+    await h.readSettings()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p', efforts: ['high'], reasoningEffort: 'high' }),
+      /reasoning/)
+    // Hermes already runs `other`; a view still naming `chosen` would block every later prompt.
+    assert.equal((await h.readSettings()).model, 'other')
+    assert.equal(h.shared.modelRoute.model, 'other')
+  } finally { await h.dispose() }
+})
+
+test('a model change off the managed route stops requiring the managed credential', async () => {
+  const modelRoute = { model: 'chosen', provider: 'openai', reasoningEffort: 'high' }
+  const preflights = []
+  // The Host decides which routes need the shared ChatGPT credential; the runtime must ask per route.
+  const h = await host(state(), { nativeInfo: modelRoute,
+    authentication: { async preflight() { preflights.push('preflight') } },
+    managedAuthentication: route => route?.provider === 'openai' }, { modelRoute })
+  try {
+    await h.readSettings()
+    await h.setModel({ model: 'other', provider: 'p' })
+    assert.equal(h.shared.modelRoute.provider, 'p')
+    const before = preflights.length
+    // Signing out of ChatGPT must not block a prompt on the API-key route that replaced it.
+    h.agent.followup(message('after the switch'))
+    h.complete()
+    await h.agent.whenIdle()
+    assert.equal(preflights.length, before, 'the managed gate is skipped once the route is API-key')
   } finally { await h.dispose() }
 })

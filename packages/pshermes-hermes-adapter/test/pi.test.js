@@ -73,6 +73,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (type === 'set_thinking_level') {
         // Only the model that was just switched rejects, so startup of the original stays valid.
         if (options.rejectThinkingLevel && model.id !== 'glm') throw new Error('thinking level was refused')
+        if (options.rejectEffortFor?.includes(model.id) && args.level === 'off') throw new Error('unsupported thinking level')
         effort = args.level
         return
       }
@@ -1282,5 +1283,19 @@ test('switching to a managed route closes the child built for the previous route
     assert.ok(failure instanceof Error, 'the managed route needs credentials this test does not provide')
     assert.equal(h.client.closed, true, 'a child built for the API-key route is never reused for the managed one')
     assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'openai')
+  } finally { h.runtime.dispose() }
+})
+
+test('a managed-route restart already holds a target-valid effort, never the replaced model’s', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, rejectEffortFor: ['gpt-6.1-sol'] })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai',
+      efforts: ['high'], reasoningEffort: 'high' }).catch(error => error)
+    // The target rejects `off`; a restart that still carried the old effort would fail on startup,
+    // and would retain the rejected start promise for every later call.
+    assert.doesNotMatch(String(failure?.message), /unsupported thinking level/)
+    assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'gpt-6.1-sol')
   } finally { h.runtime.dispose() }
 })

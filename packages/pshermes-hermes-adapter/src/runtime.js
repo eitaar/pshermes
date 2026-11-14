@@ -53,6 +53,9 @@ export function createRuntime(ctx, config, deps, emit) {
 
   // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
   const refuse = message => Object.assign(new Error(message), { notDispatched: true })
+  // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
+  const authentication = () => deps.managedAuthentication === undefined ? deps.authentication
+    : deps.managedAuthentication(config.modelRoute) ? deps.authentication : undefined
   const prepareInput = async request => {
     try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
   }
@@ -61,7 +64,7 @@ export function createRuntime(ctx, config, deps, emit) {
     if (disposed) throw new Error('Hermes adapter disposed')
     if (client && !client.closed && !backend?.exited?.()) return client
     connecting ??= (async () => {
-      await deps.authentication?.preflight({ signal })
+      await authentication()?.preflight({ signal })
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -188,7 +191,7 @@ export function createRuntime(ctx, config, deps, emit) {
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      if (client && !client.closed && !backend?.exited?.()) await deps.authentication?.preflight({ signal: request.signal })
+      if (client && !client.closed && !backend?.exited?.()) await authentication()?.preflight({ signal: request.signal })
       const gateway = await start(request.signal)
       await prepare(gateway)
       verifyModel(settings)
@@ -402,16 +405,17 @@ export function createRuntime(ctx, config, deps, emit) {
         const live = await gateway.request('session.active_list', {})
         const row = (live?.sessions ?? []).find(item => item?.id === nativeSessionId || item?.session_key === nativeStoredId)
         if (row?.model !== model) throw new Error('Hermes model change was not confirmed')
-        if (settings) settings = { ...settings, model, provider }
-        if (effort !== undefined) await applyReasoning(gateway, effort, true)
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')
-        const modelRoute = { model, provider, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
-        await mappings.rememberView(sessionId, { ...view, modelRoute })
-        config.modelRoute = modelRoute
-        // Later reasoning selections must offer the new model's levels.
+        // Hermes already runs this model: the view follows it before the fallible reasoning step,
+        // and later reasoning selections must offer the new model's levels.
+        if (settings) settings = { ...settings, model, provider }
         config.efforts = allowed
-        return { ...modelRoute }
+        const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
+        config.modelRoute = { model, provider, ...(target === undefined ? {} : { reasoningEffort: target }) }
+        await mappings.rememberView(sessionId, { ...view, modelRoute: config.modelRoute })
+        if (target !== undefined) await applyReasoning(gateway, target, true)
+        return { ...config.modelRoute }
       } finally { running = false }
     },
     async setReasoning(effort) {

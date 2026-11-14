@@ -257,6 +257,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const effort = selection.reasoningEffort ?? efforts[0]
       if (!efforts.includes(effort)) throw new Error('Unsupported Pi thinking level')
       const authBefore = centralAuthentication()
+      const persist = async modelRoute => {
+        config.modelRoute = modelRoute
+        const view = mappings.views().find(([key]) => key === id)?.[1]
+        await mappings.rememberView(id, { ...view, modelRoute })
+      }
       running = true
       try {
         await start()
@@ -273,14 +278,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
           recoveryRequired = true
           throw new Error('Pi model change was not confirmed; reconciliation required')
         }
-        // Native already runs this model: the view must follow it before any further step can fail.
-        config.modelRoute = { ...route(), model, provider }
+        // Native already runs this model: the view, the route and the target's levels follow it
+        // before any remaining step can fail, and so the effort is target-valid ahead of a restart.
         config.efforts = efforts
-        const persist = async patch => {
-          const view = mappings.views().find(([key]) => key === id)?.[1]
-          await mappings.rememberView(id, { ...view, modelRoute: { ...config.modelRoute, ...patch } })
-        }
-        await persist({})
+        const modelRoute = { model, provider, reasoningEffort: effort }
+        await persist(modelRoute)
         // The managed credential is installed at child start, so a provider switch that changes
         // its need must restart the child instead of reusing one built for the old route.
         if (centralAuthentication() !== authBefore) {
@@ -298,10 +300,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
         await client.request('set_thinking_level', { level: effort })
         state = await client.request('get_state')
         if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')
-        config.modelRoute = { ...config.modelRoute, reasoningEffort: effort }
-        await persist({ reasoningEffort: effort })
         await mappings.put(id, { ...mappings.get(id), fingerprint: await history() })
-        return { ...config.modelRoute }
+        return { ...modelRoute }
       } finally { running = false }
     },
     async setReasoning(effort) {
