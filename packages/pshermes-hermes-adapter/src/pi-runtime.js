@@ -467,6 +467,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
         acceptedSteers.length = 0
         await queue.catch(() => {})
         if (attemptId) emit({ type: 'end', attemptId, index, revision: ++revision, outcome: { kind: 'abandoned' } })
+        // A refusal before the native hand-off left the prompt undelivered, so the caller may keep it.
+        if (!dispatched) error.notDispatched = true
         // An exit/timeout is not native completion. Keep pending and its display checkpoint.
         if (mappings.get(id)?.pending) { status = 'unavailable'; client?.close() }
         throw error

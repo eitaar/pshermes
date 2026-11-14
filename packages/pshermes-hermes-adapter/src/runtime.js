@@ -300,6 +300,10 @@ export function createRuntime(ctx, config, deps, emit) {
         stopEvents?.()
         rejectActive = undefined
       }
+    } catch (error) {
+      // A refusal before the native hand-off left the prompt undelivered, so the caller may keep it.
+      if (!submitted) error.notDispatched = true
+      throw error
     } finally {
       request.signal?.removeEventListener('abort', onAbort)
       running = false
