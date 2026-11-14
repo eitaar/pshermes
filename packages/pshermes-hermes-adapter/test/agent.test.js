@@ -542,8 +542,8 @@ test('a /name gesture reaches Hermes as skill instructions while the display mes
   const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
   // Instructions lead and the resolved gesture is dropped, so the runtime never
   // sees a leading `/name` it would answer as its own command.
-  assert.equal(submitted.params.text,
-    '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>\n\nand /missing do the thing')
+  assert.equal(submitted.params.text.endsWith(
+    '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>\n\nand /missing do the thing'), true)
   h.complete()
   await h.agent.whenIdle()
   const displayed = h.shared.events.filter(e => e.type === 'user/message')
@@ -682,7 +682,7 @@ test('a message sent during a turn waits in the inbox and runs next', async () =
     h.complete()
     for (let i = 0; i < 50 && h.shared.requests.filter(r => r.method === 'prompt.submit').length < 2; i++) await tick()
     assert.equal(h.agent.status, 'running', 'the queue keeps the agent running between turns')
-    assert.deepEqual(h.shared.requests.filter(r => r.method === 'prompt.submit').map(r => r.params.text), ['first', 'edited'])
+    assert.deepEqual(h.shared.requests.filter(r => r.method === 'prompt.submit').map(r => r.params.text.split(/\n\n/).at(-1)), ['first', 'edited'])
     assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-edited'])
     h.complete()
     await h.agent.whenIdle()

@@ -92,7 +92,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
-    changes: options.changes, startPi: async args => { starts++; if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
+    changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
     ui: request => callbacks.onUI(request),
@@ -121,6 +121,21 @@ test('an admitted image travels as native Pi image input, not prompt text', asyn
     h.end()
     await running
   } finally { h.runtime.dispose() }
+})
+
+test('the Pi child inherits the registry directory so a bare Host launch still authenticates', async () => {
+  const previous = process.env.PSHERMES_MODEL_CONFIG_DIR
+  process.env.PSHERMES_MODEL_CONFIG_DIR = 'C:/registry'
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    assert.equal(seen.environment.PSHERMES_MODEL_CONFIG_DIR, 'C:/registry')
+  } finally {
+    if (previous === undefined) delete process.env.PSHERMES_MODEL_CONFIG_DIR
+    else process.env.PSHERMES_MODEL_CONFIG_DIR = previous
+    h.runtime.dispose()
+  }
 })
 
 test('Pi settings do not misclassify non-central startup failures or expose their diagnostics', async () => {
@@ -188,6 +203,21 @@ test('Plan Mode normalization preserves meaningful state, unknown fields and bra
   assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, idle], leafId: null }))
   assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, { ...idle, type: 'custom_message' }], leafId: 'b' }))
   assert.throws(() => piHistoryFingerprint({ entries: [entry, { ...idle, parentId: 'b' }], leafId: 'b' }), /cyclic/)
+})
+
+test('Pi records admitted attachments on the user message so dsh renders them natively', async () => {
+  const h = host(undefined, { attachments: { async readImage(ref) { return { ref, data: new Uint8Array([1, 2, 3]) } } } })
+  try {
+    const running = h.runtime.submit({ requestId: 'r1', content: [
+      { type: 'text', text: 'look at this' },
+      { type: 'image', attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } },
+    ] })
+    await admitted(h)
+    const user = h.shared.events.find(event => event.type === 'user/message')
+    assert.deepEqual(user.data.content.map(part => part.type), ['text', 'image'])
+    h.end()
+    await running
+  } finally { h.runtime.dispose() }
 })
 
 test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {

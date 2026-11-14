@@ -42,6 +42,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const id = config.sessionId
   const session = ctx.sessions.get(id)
   const mappings = deps.mappings
+  // Bare `dsh web` has no projected environment; the auth extension only reads this variable.
+  const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
   const dialogs = new Map()
   const removeDialog = id => {
     const dialog = dialogs.get(id)
@@ -123,6 +125,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       }
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
         modelRoute: route(), ...config.pi, centralAuthentication,
+        ...(registryDirectory ? { environment: { ...config.pi?.environment,
+          PSHERMES_MODEL_CONFIG_DIR: registryDirectory } } : {}),
         onUI: request => {
           if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
             let text
@@ -321,7 +325,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
           started = true
           session.append('turn/start', { turn })
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
-            content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+            // dsh renders admitted attachments from these parts; text alone hides them.
+            content: [{ type: 'text', text },
+              ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))] },
+          { surfaceOp: 'append' })
           appendSkillInvocations(session, request)
         }
         const frames = []

@@ -7,6 +7,10 @@ import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { prepareContent } from './attachments.js'
 
+// dsh draws a Markdown image with a local path; Hermes otherwise prints a bare path.
+const DISPLAY_NOTE = 'このチャットは Markdown の ![説明](絶対パス) を画像として表示する。'
+  + 'ローカル画像を示すときは素のパスを書かず、その記法で書くこと。'
+
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
   const sessionId = config.sessionId
@@ -170,7 +174,8 @@ export function createRuntime(ctx, config, deps, emit) {
     // Skill instructions stay separate from the owner's unchanged human message.
     const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
     // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
-    const prompt = request.instructions?.length ? `${request.instructions.join('\n\n')}\n\n${kept}` : text
+    // dsh renders Markdown images from local paths; Hermes has no other way to know that.
+    const prompt = [DISPLAY_NOTE, ...(request.instructions ?? []), kept].filter(Boolean).join('\n\n')
     if (!text.trim()) throw new Error('prompt content must include non-whitespace text')
     running = true
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
@@ -201,7 +206,10 @@ export function createRuntime(ctx, config, deps, emit) {
         started = true
         lastTurn = turn
         session.append('user/message', { id: randomUUID(), role: 'user',
-          source: { kind: 'user', rpcId: request.requestId }, content: [{ type: 'text', text }],
+          source: { kind: 'user', rpcId: request.requestId },
+          // dsh renders admitted attachments from these parts; text alone hides them.
+          content: [{ type: 'text', text },
+            ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))],
         }, { surfaceOp: 'append' })
         appendSkillInvocations(session, request)
       }
@@ -302,6 +310,10 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const supervise = async () => {
     if (disposed) return
+    // A turn waiting on a lost backend would otherwise keep the session busy forever.
+    if (rejectActive && (!client || client.closed || backend?.exited?.())) {
+      rejectActive(new Error('Hermes backend exited during the turn; outcome is unknown, no retry'))
+    }
     try {
       if (!client || client.closed || backend?.exited?.()) await start()
       retryMs = 500
