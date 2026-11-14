@@ -12,12 +12,13 @@ import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { initializeHostAuthentication } from './native-auth.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
+import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
-export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
+export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'llm',
   'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments']
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
@@ -54,6 +55,7 @@ export async function apply(ctx, config = {}) {
         centralAuthentication: false,
         centralAuthenticationProvider: central.entries.pi.find(entry => entry.definition.auth === 'chatgpt')?.provider } }
   }
+  await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
   const unset = central && Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
