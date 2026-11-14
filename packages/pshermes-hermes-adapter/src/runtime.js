@@ -412,9 +412,21 @@ export function createRuntime(ctx, config, deps, emit) {
         if (settings) settings = { ...settings, model, provider }
         config.efforts = allowed
         const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
-        config.modelRoute = { model, provider, ...(target === undefined ? {} : { reasoningEffort: target }) }
-        await mappings.rememberView(sessionId, { ...view, modelRoute: config.modelRoute })
-        if (target !== undefined) await applyReasoning(gateway, target, true)
+        const settleRoute = async reasoningEffort => {
+          config.modelRoute = { model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+          if (settings) settings.reasoningEffort = reasoningEffort
+          await mappings.rememberView(sessionId, { ...view, modelRoute: config.modelRoute })
+        }
+        await settleRoute(target)
+        if (target !== undefined) {
+          try { await applyReasoning(gateway, target, true) } catch {
+            // The model switch stands; the effort did not. Record the effort Hermes actually runs,
+            // or the next prompt would be refused by its own effort check.
+            let observed
+            try { observed = (await gateway.request('config.get', { key: 'reasoning', session_id: nativeSessionId }))?.value } catch {}
+            await settleRoute(typeof observed === 'string' && allowed.includes(observed) ? observed : undefined)
+          }
+        }
         return { ...config.modelRoute }
       } finally { running = false }
     },

@@ -46,6 +46,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
         return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
       }
       if (method === 'config.set') {
+        if (params.key === 'reasoning' && overrides.rejectReasoningSet) throw new Error('reasoning setter refused')
         if (params.key === 'model') {
           if (overrides.modelConfirmRequired) return { value: params.value, confirm_required: true, confirm_message: 'This model is expensive' }
           if (overrides.deferModelSwitch) return { value: params.value, deferred: true }
@@ -918,16 +919,23 @@ test('a Hermes readback without a matching live session is not confirmation', as
   } finally { await h.dispose() }
 })
 
-test('a reasoning failure after a confirmed Hermes model change leaves the view on the new model', async () => {
+test('a refused Hermes effort keeps the confirmed model and records the effort it actually runs', async () => {
   const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'off' }
-  const h = await host(state(), { nativeInfo: modelRoute, rejectReasoningAfterModel: true }, { modelRoute })
+  const h = await host(state(), { nativeInfo: modelRoute, rejectReasoningSet: true }, { modelRoute })
   try {
     await h.readSettings()
-    await assert.rejects(h.setModel({ model: 'other', provider: 'p', efforts: ['high'], reasoningEffort: 'high' }),
-      /reasoning/)
-    // Hermes already runs `other`; a view still naming `chosen` would block every later prompt.
-    assert.equal((await h.readSettings()).model, 'other')
-    assert.equal(h.shared.modelRoute.model, 'other')
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['off', 'high'], reasoningEffort: 'high' })
+    // The model switch stands; the effort setter refused, so the view must not claim `high`.
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'off' })
+    const settings = await h.readSettings()
+    assert.equal(settings.model, 'other')
+    assert.equal(settings.reasoningEffort, 'off')
+    // Hermes still runs the old effort, so the next prompt must not be refused by its own check.
+    h.agent.followup(message('after the refused effort'))
+    for (let i = 0; i < 50 && !h.shared.requests.some(r => r.method === 'prompt.submit'); i++) await tick()
+    assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), true)
+    h.complete()
+    await h.agent.whenIdle()
   } finally { await h.dispose() }
 })
 
