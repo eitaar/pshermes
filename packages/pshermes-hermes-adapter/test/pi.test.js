@@ -1332,3 +1332,28 @@ test('a failed managed-route admission is recoverable instead of poisoning every
     assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
   } finally { h.runtime.dispose() }
 })
+
+
+test('a history mismatch is not repairable by only changing the route', async () => {
+  // The guard requires send()'s failure: a native edit after a settled turn.
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const h = host(shared)
+  const run = h.submit(); await admitted(h)
+  h.end('first'); await run
+  h.runtime.dispose()
+  // The fake derives leafId from the entry count, so the new entry must be that leaf.
+  shared.native.push({ type: 'custom', id: String(shared.native.length + 1),
+    parentId: String(shared.native.length), customType: 'other', data: {} })
+  const restored = host(shared, { pi: { centralAuthenticationProvider: 'openai' } })
+  try {
+    // Both gates refuse the same edit; a start-time refusal is equally unrepairable by route.
+    const blocked = await restored.runtime.start().catch(error => error)
+    assert.match(String(blocked?.message), /canonical history changed/)
+    assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+    // Crossing the credential boundary must not be mistaken for a failed admission.
+    const across = await restored.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    assert.ok(across instanceof Error, 'a history mismatch is never a route-only repair')
+    assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+  } finally { restored.runtime.dispose() }
+})

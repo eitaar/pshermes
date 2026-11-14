@@ -71,6 +71,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let rejectActive
   let onOutput
   let recoveryRequired = false
+  // Only a failed admission leaves no working child, so only it can be repaired by route alone.
+  let admissionFailed = false
   let authenticationError
   let startFailure
   const replyable = error => String(error?.code ?? error?.message ?? error)
@@ -177,6 +179,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       await mappings.put(id, { ...saved, fingerprint: await history(),
         ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
       status = 'ready'
+      admissionFailed = false
       return client
     })().catch(error => {
       status = 'unavailable'
@@ -252,7 +255,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     async setModel(selection) {
       // A route the previous attempt could not open must not be refused by that attempt's flag.
       const routeNow = route()
-      const retrying = recoveryRequired && !mappings.get(id)?.pending && selection?.provider !== undefined
+      const retrying = admissionFailed && !mappings.get(id)?.pending && selection?.provider !== undefined
         && centralAuthentication(selection) !== centralAuthentication(routeNow)
       if (running || disposed || (recoveryRequired && !retrying) || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       const model = selection?.model
@@ -269,6 +272,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         await mappings.rememberView(id, { ...view, modelRoute: config.modelRoute })
         config.efforts = efforts
         recoveryRequired = false
+        admissionFailed = false
         startFailure = undefined
         return { ...config.modelRoute }
       }
@@ -317,6 +321,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
             // failure visible while dropping the rejected opening so a repair can be retried.
             opening = undefined
             recoveryRequired = true
+            admissionFailed = true
             throw error
           }
           state = await client.request('get_state')
