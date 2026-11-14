@@ -19,7 +19,8 @@ import { openStartupLock } from './startup-lock.js'
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
 export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'llm',
-  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments']
+  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments',
+  'sessionProjections']
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
