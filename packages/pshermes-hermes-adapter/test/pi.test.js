@@ -55,7 +55,9 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   let closed = false
   let starts = 0
   let effort = 'off'
-  const state = () => ({ sessionId: mappings.get(id).storedId, model: { id: options.wrongModel ? 'wrong' : 'glm', provider: 'river' },
+  let model = { id: 'glm', provider: 'river' }
+  const state = () => ({ sessionId: mappings.get(id).storedId,
+    model: options.wrongModel ? { id: 'wrong', provider: 'river' } : { ...model },
     thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
   const client = {
     get closed() { return closed },
@@ -69,6 +71,12 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
       if (type === 'get_commands') return { commands: [{ name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' }, { name: 'skill:pdf', description: 'A skill', source: 'skill' }] }
       if (type === 'set_thinking_level') { effort = args.level; return }
+      if (type === 'set_model') {
+        if (options.rejectSetModel) throw new Error(`Model not found: ${args.provider}/${args.modelId}`)
+        // A model the runtime accepts but does not apply is a separate failure from a rejected one.
+        if (!options.stuckModel) model = { id: args.modelId, provider: args.provider }
+        return model
+      }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
         if (options.command) return
@@ -1192,4 +1200,56 @@ test('an unreadable attachment batch is tagged as not dispatched', async () => {
     assert.equal(error.notDispatched, true)
     assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
   } finally { h.runtime.dispose() }
+})
+
+test('a live Pi model change is applied, verified and persisted on the view', async () => {
+  const h = host(undefined, { currentModel: undefined })
+  try {
+    await h.runtime.start()
+    const selected = await h.runtime.setModel({ model: 'glm-air', provider: 'river',
+      reasoningEffort: 'high', efforts: ['off', 'high'] })
+    assert.deepEqual(selected, { model: 'glm-air', provider: 'river', reasoningEffort: 'high' })
+    assert.deepEqual(h.requests.find(([type]) => type === 'set_model')[1], { provider: 'river', modelId: 'glm-air' })
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'river')
+    assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi refuses a model change the runtime cannot apply, and keeps the view on the observed model', async () => {
+  const rejected = host(undefined, { rejectSetModel: true })
+  try {
+    await rejected.runtime.start()
+    await assert.rejects(rejected.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /not found/i)
+    assert.equal(rejected.shared.views.get(rejected.id).modelRoute.model, 'glm')
+  } finally { rejected.runtime.dispose() }
+
+  const stuck = host(undefined, { stuckModel: true })
+  try {
+    await stuck.runtime.start()
+    await assert.rejects(stuck.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /was not confirmed|not preserved/i)
+    assert.equal(stuck.shared.views.get(stuck.id).modelRoute.model, 'glm')
+    assert.deepEqual((await stuck.runtime.readSettings()).model, 'glm', 'the view reports the native model, not the request')
+  } finally { stuck.runtime.dispose() }
+})
+
+test('Pi refuses a model change while a turn runs or an unknown outcome is pending', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    const running = h.submit()
+    await admitted(h)
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /busy|running/i)
+    h.end()
+    await running
+    assert.equal(h.requests.some(([type]) => type === 'set_model'), false, 'a refused change sends no native switch')
+  } finally { h.runtime.dispose() }
+
+  const unknown = host()
+  try {
+    unknown.shared.mappings.set(unknown.id, { storedId: 'native-id', fingerprint: '', pending: true })
+    await assert.rejects(unknown.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }),
+      /recovery is required/)
+    assert.equal(unknown.requests.some(([type]) => type === 'set_model'), false)
+  } finally { unknown.runtime.dispose() }
 })

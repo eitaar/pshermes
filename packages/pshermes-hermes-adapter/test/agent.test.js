@@ -42,7 +42,22 @@ async function host(shared = state(), overrides = {}, config = {}) {
       if (method === 'session.history') return overrides.history?.()
         ?? { count: shared.rows.length, messages: structuredClone(shared.rows) }
       if (method === 'config.get') return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
-      if (method === 'config.set') { shared.effort = params.value; return { value: params.value } }
+      if (method === 'config.set') {
+        if (params.key === 'model') {
+          if (overrides.modelConfirmRequired) return { value: params.value, confirm_required: true, confirm_message: 'This model is expensive' }
+          if (overrides.deferModelSwitch) return { value: params.value, deferred: true }
+          // An explicit provider that cannot serve the model is an RPC error, as in the real gateway.
+          if (overrides.rejectModelSwitch) throw new Error('model switch failed')
+          if (!overrides.stuckModelSwitch) shared.model = overrides.otherModelApplied ? 'someone-else' : params.value.split(' ')[0]
+          shared.provider = params.value.match(/--provider (\S+)/)?.[1] ?? shared.provider
+          return { value: params.value, scope: 'session' }
+        }
+        shared.effort = params.value
+        return { value: params.value }
+      }
+      if (method === 'session.active_list') return { sessions: [{ id: 'live-' + shared.serial,
+        session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1', model: shared.model ?? overrides.nativeInfo?.model,
+        running: false }] }
       if (method === 'session.interrupt') {
         setImmediate(() => emit('message.complete', { status: 'interrupted' }))
         return { status: 'interrupted' }
@@ -817,4 +832,56 @@ test('Stop keeps the queued items', async () => {
     h.agent.cancel({ kind: 'user' })
     assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-waiting'])
   } finally { await h.dispose() }
+})
+
+test('a Hermes model change is applied session-scoped, verified and persisted on the view', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    await h.readSettings()
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
+    assert.deepEqual(selected, { model: 'other', provider: 'p' })
+    const set = h.shared.requests.find(r => r.method === 'config.set' && r.params.key === 'model')
+    assert.equal(set.params.value, 'other --provider p --session')
+    assert.equal(set.params.confirm_expensive_model, false)
+    assert.equal(h.shared.modelRoute.model, 'other')
+    assert.equal((await h.readSettings()).model, 'other', 'the view reports the model it now runs')
+  } finally { await h.dispose() }
+})
+
+test('Hermes refuses an unconfirmed expensive model, a deferral and an unapplied switch', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  for (const [overrides, pattern] of [
+    [{ modelConfirmRequired: true }, /expensive/],
+    [{ deferModelSwitch: true }, /deferred/i],
+    [{ otherModelApplied: true }, /not confirmed/i],
+    [{ rejectModelSwitch: true }, /switch failed|not confirmed/i],
+  ]) {
+    const h = await host(state(), { nativeInfo: modelRoute, ...overrides }, { modelRoute })
+    try {
+      await h.readSettings()
+      await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), pattern)
+      assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
+    } finally { await h.dispose() }
+  }
+})
+
+test('Hermes refuses a model change while a turn runs or an unknown outcome is pending', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const running = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    running.agent.followup(message('long turn'))
+    await tick()
+    await assert.rejects(running.setModel({ model: 'other', provider: 'p' }), /busy|disposed/i)
+    assert.equal(running.shared.requests.some(r => r.method === 'config.set' && r.params.key === 'model'), false)
+    running.complete()
+    await running.agent.whenIdle()
+  } finally { await running.dispose() }
+
+  const shared = state()
+  shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: '', pending: true })
+  const unknown = await host(shared, { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    await assert.rejects(unknown.setModel({ model: 'other', provider: 'p' }), /unknown|recovery/i)
+  } finally { await unknown.dispose() }
 })

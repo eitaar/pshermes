@@ -246,6 +246,40 @@ export function createPiRuntime(ctx, config, deps, emit) {
         return { discarded: true }
       } finally { running = false }
     },
+    /** Owner-chosen model change inside the same native session; verified before the view follows it. */
+    async setModel(selection) {
+      if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
+      const model = selection?.model
+      const provider = selection?.provider
+      if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) throw new Error('Choose a model and its provider')
+      const efforts = selection.efforts ?? allowed()
+      const effort = selection.reasoningEffort ?? efforts[0]
+      if (!efforts.includes(effort)) throw new Error('Unsupported Pi thinking level')
+      running = true
+      try {
+        await start()
+        state = await client.request('get_state')
+        verifyState(state)
+        if (await history() !== mappings.get(id).fingerprint) {
+          recoveryRequired = true
+          throw new Error('Pi history changed; reconciliation required before changing model')
+        }
+        await client.request('set_model', { provider, modelId: model })
+        state = await client.request('get_state')
+        // A vendor that keeps its old model must not leave the view claiming the new one.
+        if (state.model?.id !== model || state.model?.provider !== provider) throw new Error('Pi model change was not confirmed')
+        config.efforts = efforts
+        await client.request('set_thinking_level', { level: effort })
+        state = await client.request('get_state')
+        if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')
+        const modelRoute = { model, provider, reasoningEffort: effort }
+        const view = mappings.views().find(([key]) => key === id)?.[1]
+        await mappings.rememberView(id, { ...view, modelRoute })
+        config.modelRoute = modelRoute
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history() })
+        return { ...modelRoute }
+      } finally { running = false }
+    },
     async setReasoning(effort) {
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       effort ??= allowed()[0]
