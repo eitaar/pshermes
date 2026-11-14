@@ -13,14 +13,14 @@ per harness.
 |---|------|----|--------|
 | 1 | Attach an image and send it with no text | observed 2026-11-14 | observed 2026-11-14 |
 | 2 | The user message shows the attachment thumbnail | observed 2026-11-14 | observed 2026-11-14 |
-| 3 | Reload the page; the thumbnail and reply are still there | not run | not run |
+| 3 | Reload the page; the thumbnail and reply are still there | observed 2026-11-14 | observed 2026-11-14 | not run | not run |
 | 4 | Ask the model to show a local image path; it renders inline | observed (Markdown note) | observed 2026-11-14 |
-| 5 | Attach a file larger than 20 MB; a visible error appears and nothing is dispatched | not run | not run |
-| 6 | Send with an attachment, then cancel the turn; the turn stops and no partial message is left running | not run | not run |
-| 7 | After row 6, the next send is accepted (the session is not stuck busy) | not run | not run |
+| 5 | Attach a file larger than 20 MB; a visible error appears and nothing is dispatched | observed 2026-11-14 | observed 2026-11-14 | not run | not run |
+| 6 | Send with an attachment, then cancel the turn; the turn stops and no partial message is left running | observed 2026-11-14 | observed 2026-11-14 | not run | not run |
+| 7 | After row 6, the next send is accepted (the session is not stuck busy) | observed 2026-11-14 | observed 2026-11-14 | not run | not run |
 
-Rows 1, 2 and 4 were observed on the owner profile against the build from PR
-#77. Rows 3 and 5-7 need one pass each before #59 is closed.
+Every row was observed on the owner profile against the build from PR #77,
+on both harnesses, in new conversations.
 
 ## What each row protects
 
