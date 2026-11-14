@@ -465,3 +465,39 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
   h.dispose()
   assert.equal(directory.sessions, directory.sessions)
 })
+
+for (const [answer, ok, pattern] of [[{ selected: { model: 'luna', provider: 'nous' } }, true, null],
+  [{ error: 'This model is expensive' }, false, /expensive/]]) {
+  test(`composer model selection ${ok ? 'changes' : 'keeps'} the owned view without starting anything: ${pattern ?? 'accepted'}`, async () => {
+    const id = 'session-pshermes-hermes-owned'
+    const calls = []
+    const directory = {
+      catalog: { load: async () => {}, reasoningFor: () => undefined,
+        store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+      projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+      store: { update() {} }, async load() { await this.catalog.load() },
+    }
+    const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+      directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+    async (url, options) => {
+      calls.push({ url, body: options?.body && JSON.parse(options.body) })
+      if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+        { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+        { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+      ] })
+      if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+      if (url === '/api/pshermes/hermes/model') return Response.json(answer, ok ? undefined : { status: 409 })
+      throw new Error(`Unexpected request ${url}`)
+    })
+    h.modelDirectories.directoryFor(id)
+    await directory.catalog.load()
+    const result = await directory.sessions.selectModel({ sessionId: id, model: 'luna', provider: 'nous' })
+    assert.equal(result.ok, ok)
+    if (pattern) assert.match(result.error.message, pattern)
+    assert.deepEqual(calls.find(entry => entry.url === '/api/pshermes/hermes/model').body,
+      { sessionId: id, model: 'luna', provider: 'nous' })
+    assert.deepEqual(h.opened, [], 'no new conversation is opened')
+    assert.deepEqual(h.started, [], 'no harness session is started')
+    h.dispose()
+  })
+}

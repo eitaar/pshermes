@@ -43,7 +43,7 @@ const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
   const id = 'session-pshermes-pi-test'
   const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
-    efforts: ['off', 'high'] }
+    efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}) }
   shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
   const frames = []
   const requests = []
@@ -55,7 +55,9 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   let closed = false
   let starts = 0
   let effort = 'off'
-  const state = () => ({ sessionId: mappings.get(id).storedId, model: { id: options.wrongModel ? 'wrong' : 'glm', provider: 'river' },
+  let model = { id: 'glm', provider: 'river' }
+  const state = () => ({ sessionId: mappings.get(id).storedId,
+    model: options.wrongModel ? { id: 'wrong', provider: 'river' } : { ...model },
     thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
   const client = {
     get closed() { return closed },
@@ -68,7 +70,22 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (type === 'get_state') return state()
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
       if (type === 'get_commands') return { commands: [{ name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' }, { name: 'skill:pdf', description: 'A skill', source: 'skill' }] }
-      if (type === 'set_thinking_level') { effort = args.level; return }
+      if (type === 'set_thinking_level') {
+        // Only the model that was just switched rejects, so startup of the original stays valid.
+        if (options.rejectThinkingLevel && model.id !== 'glm') throw new Error('thinking level was refused')
+        if (options.rejectEffortFor?.includes(model.id) && args.level === 'off') throw new Error('unsupported thinking level')
+        effort = args.level
+        return
+      }
+      if (type === 'set_model') {
+        if (options.rejectSetModel) throw new Error(`Model not found: ${args.provider}/${args.modelId}`)
+        // A model the runtime accepts but does not apply is a separate failure from a rejected one.
+        if (!options.stuckModel) model = { id: args.modelId, provider: args.provider }
+        // The real RPC appends a native model-change entry, which changes the history fingerprint.
+        if (options.setModelAddsEntry) shared.native.push({ type: 'model_change', id: String(shared.native.length + 1),
+          parentId: shared.native.at(-1)?.id ?? null, model: args.modelId })
+        return model
+      }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
         if (options.command) return
@@ -1192,4 +1209,151 @@ test('an unreadable attachment batch is tagged as not dispatched', async () => {
     assert.equal(error.notDispatched, true)
     assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
   } finally { h.runtime.dispose() }
+})
+
+test('a live Pi model change is applied, verified and persisted on the view', async () => {
+  const h = host(undefined, { currentModel: undefined })
+  try {
+    await h.runtime.start()
+    const selected = await h.runtime.setModel({ model: 'glm-air', provider: 'river',
+      reasoningEffort: 'high', efforts: ['off', 'high'] })
+    assert.deepEqual(selected, { model: 'glm-air', provider: 'river', reasoningEffort: 'high' })
+    assert.deepEqual(h.requests.find(([type]) => type === 'set_model')[1], { provider: 'river', modelId: 'glm-air' })
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'river')
+    assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi refuses a model change the runtime cannot apply, and keeps the view on the observed model', async () => {
+  const rejected = host(undefined, { rejectSetModel: true })
+  try {
+    await rejected.runtime.start()
+    await assert.rejects(rejected.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /not found/i)
+    assert.equal(rejected.shared.views.get(rejected.id).modelRoute.model, 'glm')
+  } finally { rejected.runtime.dispose() }
+
+  const stuck = host(undefined, { stuckModel: true })
+  try {
+    await stuck.runtime.start()
+    await assert.rejects(stuck.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /was not confirmed|not preserved/i)
+    assert.equal(stuck.shared.views.get(stuck.id).modelRoute.model, 'glm', 'an unconfirmed switch never reaches the view')
+    assert.equal((await stuck.runtime.readSettings()).recoveryRequired, true,
+      'a runtime that keeps an unknown model requires reconciliation instead of pretending')
+  } finally { stuck.runtime.dispose() }
+})
+
+test('Pi refuses a model change while a turn runs or an unknown outcome is pending', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    const running = h.submit()
+    await admitted(h)
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /busy|running/i)
+    h.end()
+    await running
+    assert.equal(h.requests.some(([type]) => type === 'set_model'), false, 'a refused change sends no native switch')
+  } finally { h.runtime.dispose() }
+
+  const unknown = host()
+  try {
+    unknown.shared.mappings.set(unknown.id, { storedId: 'native-id', fingerprint: '', pending: true })
+    await assert.rejects(unknown.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }),
+      /recovery is required/)
+    assert.equal(unknown.requests.some(([type]) => type === 'set_model'), false)
+  } finally { unknown.runtime.dispose() }
+})
+
+test('a Pi model change that fails after the native switch still leaves the view on the model it runs', async () => {
+  const h = host(undefined, { rejectThinkingLevel: true })
+  try {
+    await h.runtime.start()
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /thinking level/)
+    // Native already runs glm-air; a view naming the old model would fail every later verification.
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'river')
+    assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
+  } finally { h.runtime.dispose() }
+})
+
+test('switching to a managed route closes the child built for the previous route', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' } })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    // Without a configured registry this test cannot authenticate, but the stale child must be gone.
+    assert.ok(failure instanceof Error, 'the managed route needs credentials this test does not provide')
+    assert.equal(h.client.closed, true, 'a child built for the API-key route is never reused for the managed one')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'openai')
+  } finally { h.runtime.dispose() }
+})
+
+test('a managed-route restart already holds a target-valid effort, never the replaced model’s', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, rejectEffortFor: ['gpt-6.1-sol'] })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai',
+      efforts: ['high'], reasoningEffort: 'high' }).catch(error => error)
+    // The target rejects `off`; a restart that still carried the old effort would fail on startup,
+    // and would retain the rejected start promise for every later call.
+    assert.doesNotMatch(String(failure?.message), /unsupported thinking level/)
+    assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'gpt-6.1-sol')
+  } finally { h.runtime.dispose() }
+})
+
+test('a managed-route restart accepts the history its own switch already changed', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, setModelAddsEntry: true })
+  try {
+    await h.runtime.start()
+    const before = h.shared.mappings.get(h.id).fingerprint
+    await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] }).catch(() => {})
+    // set_model appended a native entry, so the checkpoint must follow it before the restart;
+    // otherwise that restart compares the new history with the pre-switch fingerprint and refuses.
+    assert.notEqual(h.shared.mappings.get(h.id).fingerprint, before)
+    assert.equal(h.shared.native.at(-1).type, 'model_change')
+  } finally { h.runtime.dispose() }
+})
+
+test('a failed managed-route admission is recoverable instead of poisoning every later call', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' } })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    // No registry is configured, so the managed child can never be admitted here.
+    assert.ok(failure instanceof Error)
+    const settings = await h.runtime.readSettings()
+    assert.equal(settings.status, 'unavailable', 'the owner sees the failed admission')
+    // Switching back to the route the child can start must work without a reload.
+    const back = await h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }).catch(error => error)
+    assert.equal(back?.model, 'glm-air', String(back?.message ?? ''))
+    assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
+  } finally { h.runtime.dispose() }
+})
+
+
+test('a history mismatch is not repairable by only changing the route', async () => {
+  // The guard requires send()'s failure: a native edit after a settled turn.
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const h = host(shared)
+  const run = h.submit(); await admitted(h)
+  h.end('first'); await run
+  h.runtime.dispose()
+  // The fake derives leafId from the entry count, so the new entry must be that leaf.
+  shared.native.push({ type: 'custom', id: String(shared.native.length + 1),
+    parentId: String(shared.native.length), customType: 'other', data: {} })
+  const restored = host(shared, { pi: { centralAuthenticationProvider: 'openai' } })
+  try {
+    // Both gates refuse the same edit; a start-time refusal is equally unrepairable by route.
+    const blocked = await restored.runtime.start().catch(error => error)
+    assert.match(String(blocked?.message), /canonical history changed/)
+    assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+    // Crossing the credential boundary must not be mistaken for a failed admission.
+    const across = await restored.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    assert.ok(across instanceof Error, 'a history mismatch is never a route-only repair')
+    assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+  } finally { restored.runtime.dispose() }
 })

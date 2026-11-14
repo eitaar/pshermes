@@ -73,8 +73,13 @@ export async function apply(ctx, config = {}) {
       : entry.id === central.registry.defaults.hermes)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
-    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') },
-      needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
+    // The managed credential follows the route: a conversation that switches to an API-key
+    // provider must stop depending on the ChatGPT admission gate.
+    const authenticationDeps = authority === undefined ? deps : { ...deps,
+      authentication: authority,
+      managedAuthentication: route => needsManagedAuthentication(central?.entries.hermes.find(entry =>
+        entry.provider === route?.provider && entry.model === route?.model)) }
+    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
   }
@@ -97,6 +102,7 @@ export async function apply(ctx, config = {}) {
     defaultEntry: hermesDefault === undefined ? undefined : { model: hermesDefault.model, provider: hermesDefault.provider },
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
+    setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
   })
   const piMappings = await openMappings(ctx, 'pi')
@@ -123,6 +129,7 @@ export async function apply(ctx, config = {}) {
     },
     readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort) : undefined,
+    setModel: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
     respondUI: async (id, input) => {
       const handle = ctx.sessions.get(id) && piHandles.get(id)

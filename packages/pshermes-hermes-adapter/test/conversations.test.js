@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, discard, catalog = [],
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, catalog = [],
   harness = 'hermes', defaultEntry, beforePublish, deleting = [] } = {}) {
   const routes = new Map()
   const views = new Map(saved)
@@ -27,7 +27,7 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, discard, harness, defaultEntry, catalog,
+    readSettings, setReasoning, setModel, discard, harness, defaultEntry, catalog,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -306,4 +306,58 @@ test('a wire model reachable through two providers keeps the configured provider
   assert.equal((await h.post({ model: 'shared' })).status, 400)
   assert.equal((await h.post({ model: 'shared', provider: 'first' })).status, 201)
   assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'shared', provider: 'first' })
+})
+
+test('a model change on an owned view is routed to the harness and never creates a session', async () => {
+  const calls = []
+  const h = await host({
+    saved: [['owned', { cwd: '/work', modelRoute: { model: 'solar', provider: 'nous', reasoningEffort: 'low' } }]],
+    catalog: [{ model: 'solar', provider: 'nous', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+      { model: 'luna', provider: 'nous', reasoning: { efforts: [{ id: 'high' }] } },
+      { model: 'twin', provider: 'a', reasoning: { efforts: [{ id: 'low' }] } },
+      { model: 'twin', provider: 'b', reasoning: { efforts: [{ id: 'low' }] } }],
+    setModel: async (id, selection) => { calls.push([id, selection]); return { model: selection.model, provider: selection.provider } },
+  })
+  const route = h.routes.get('/api/pshermes/hermes/model')
+  const post = body => route.fetch(new Request('http://localhost/api/pshermes/hermes/model', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+  for (const body of [null, [], { model: 'luna' },
+    { sessionId: 'owned', model: 'luna', scope: 'global' }, { sessionId: 'owned', model: 'missing' },
+    { sessionId: 'owned', model: 'twin' }, { sessionId: 'owned', model: 'luna', reasoningEffort: 'low' },
+    { sessionId: 'owned', model: 'luna', confirmExpensive: 'yes' }]) {
+    assert.equal((await post(body)).status, 400, JSON.stringify(body))
+  }
+  for (const body of [{ sessionId: 'unknown', model: 'luna' }, { sessionId: 'native', model: 'luna' }]) {
+    assert.equal((await post(body)).status, 404, 'an unknown view is never created')
+  }
+  assert.deepEqual(calls, [], 'no refusal reaches the harness')
+  const mountedBefore = [...h.mounted]
+  const publishedBefore = h.published.length
+  const response = await post({ sessionId: 'owned', model: 'luna', provider: 'nous', reasoningEffort: 'high' })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { selected: { model: 'luna', provider: 'nous' } })
+  assert.deepEqual(calls, [['owned', { model: 'luna', provider: 'nous', efforts: ['high'], reasoningEffort: 'high', confirmExpensive: false }]])
+  assert.deepEqual(h.mounted, mountedBefore, 'a model change never mounts a view')
+  assert.equal(h.published.length, publishedBefore, 'a model change never publishes a session')
+})
+
+test('a model change reports busy, unconfirmed and unverified harness answers distinctly', async () => {
+  const answers = [
+    [{ code: 'pshermes/model-confirm', message: 'This model is expensive' }, 409, /expensive/],
+    [new Error('Hermes is disposed or busy running a turn'), 409, /busy/],
+    [new Error('Hermes turn outcome is unknown; reconciliation required'), 409, /reconciliation/],
+    [new Error('Hermes model change was not confirmed'), 503, /keeps its native model/],
+  ]
+  for (const [failure, status, pattern] of answers) {
+    const h = await host({
+      saved: [['owned', { cwd: '/work', modelRoute: { model: 'solar', provider: 'nous' } }]],
+      catalog: [{ model: 'luna', provider: 'nous', reasoning: { efforts: [{ id: 'high' }] } }],
+      setModel: async () => { throw failure },
+    })
+    const response = await h.routes.get('/api/pshermes/hermes/model').fetch(new Request('http://localhost/api/pshermes/hermes/model', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'owned', model: 'luna', provider: 'nous' }) }))
+    assert.equal(response.status, status)
+    assert.match((await response.json()).error, pattern)
+  }
 })

@@ -177,6 +177,6 @@ export async function mountAgent(ctx, config, deps) {
     // Opening the active view starts Pi; discovery need not wait for a paid model turn.
     if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
     return value
-  }, setReasoning: runtime.setReasoning,
+  }, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
     discard: runtime.discard?.bind(runtime), respondUI: runtime.respondUI }
 }

@@ -32,3 +32,6 @@ Consequences:
 - Choosing a model inside an existing Hermes or Pi conversation is out of scope: a different model
   starts a new conversation. This is the cost of the removal, and it removes the "pick a model, land
   on the right harness" shortcut with it.
+
+Revised by ADR-0143: a different model may now change an existing conversation in place. The
+harness-explicit rule and the per-harness eligibility above are unchanged.

@@ -53,6 +53,9 @@ export function createRuntime(ctx, config, deps, emit) {
 
   // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
   const refuse = message => Object.assign(new Error(message), { notDispatched: true })
+  // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
+  const authentication = () => deps.managedAuthentication === undefined ? deps.authentication
+    : deps.managedAuthentication(config.modelRoute) ? deps.authentication : undefined
   const prepareInput = async request => {
     try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
   }
@@ -61,7 +64,7 @@ export function createRuntime(ctx, config, deps, emit) {
     if (disposed) throw new Error('Hermes adapter disposed')
     if (client && !client.closed && !backend?.exited?.()) return client
     connecting ??= (async () => {
-      await deps.authentication?.preflight({ signal })
+      await authentication()?.preflight({ signal })
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -188,7 +191,7 @@ export function createRuntime(ctx, config, deps, emit) {
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      if (client && !client.closed && !backend?.exited?.()) await deps.authentication?.preflight({ signal: request.signal })
+      if (client && !client.closed && !backend?.exited?.()) await authentication()?.preflight({ signal: request.signal })
       const gateway = await start(request.signal)
       await prepare(gateway)
       verifyModel(settings)
@@ -368,6 +371,92 @@ export function createRuntime(ctx, config, deps, emit) {
         await mappings.put(sessionId, { ...rest, fingerprint: historyFingerprint(await history(gateway)),
           pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } })
         return { discarded: true }
+      } finally { running = false }
+    },
+    /** Owner-chosen model change inside the same native session; verified before the view follows it. */
+    async setModel(selection) {
+      if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
+      const model = selection?.model
+      const provider = selection?.provider
+      if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) throw new Error('Choose a model and its provider')
+      if (mappings?.get(sessionId)?.pending) throw new Error('Hermes turn outcome is unknown; reconciliation required before changing model')
+      // The target model's levels, not the ones the model being replaced declared.
+      const allowed = selection.efforts ?? config.efforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+      const effort = selection.reasoningEffort
+      if (effort !== undefined && !allowed.includes(effort)) throw new Error('Unsupported reasoning effort')
+      running = true
+      try {
+        const gateway = await start()
+        await prepare(gateway)
+        // Compare raw rows across the switch: its hidden marker can change the display/export representation.
+        const snapshot = async () => {
+          const current = await history(gateway)
+          const fingerprint = historyFingerprint(current)
+          const canonical = gateway.readCanonicalHistory
+            ? await gateway.readCanonicalHistory(nativeStoredId, current.count) : current
+          if (historyFingerprint(await history(gateway)) !== fingerprint) {
+            throw new Error('Hermes history changed during model selection; reconciliation required')
+          }
+          return { fingerprint, messages: canonical.messages }
+        }
+        const before = await snapshot()
+        const saved = mappings?.get(sessionId)
+        if (saved && (saved.pending || saved.fingerprint !== before.fingerprint)) {
+          throw new Error('Hermes history is unverified or changed; reconciliation required before changing model')
+        }
+        // The provider travels in the value: Hermes reads it from there, and keeps the change session-scoped.
+        const reply = await gateway.request('config.set', { key: 'model', session_id: nativeSessionId,
+          value: `${model} --provider ${provider} --session`,
+          confirm_expensive_model: selection.confirmExpensive === true })
+        // An expensive pick is not applied until the owner confirms it.
+        if (reply?.confirm_required === true) {
+          const error = new Error(reply.confirm_message || 'This model needs an explicit confirmation')
+          error.code = 'pshermes/model-confirm'
+          throw error
+        }
+        // A running session would only stash the pick for the next turn.
+        if (reply?.deferred === true) throw new Error('Hermes deferred the model change; no change was made')
+        // Read the live session back: the acknowledgement is not the effective model.
+        // No matching live row, or one that names another model, is not evidence of the switch.
+        const live = await gateway.request('session.active_list', {})
+        const row = (live?.sessions ?? []).find(item => item?.id === nativeSessionId || item?.session_key === nativeStoredId)
+        if (row?.model !== model) throw new Error('Hermes model change was not confirmed')
+        const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
+        if (!view) throw new Error('Hermes view is unavailable')
+        // Hermes already runs this model: the view follows it before the fallible reasoning step,
+        // and later reasoning selections must offer the new model's levels.
+        if (settings) settings = { ...settings, model, provider }
+        config.efforts = allowed
+        const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
+        const settleRoute = async reasoningEffort => {
+          config.modelRoute = { model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+          if (settings) settings.reasoningEffort = reasoningEffort
+          await mappings.rememberView(sessionId, { ...view, modelRoute: config.modelRoute })
+        }
+        await settleRoute(target)
+        if (target !== undefined) {
+          try { await applyReasoning(gateway, target, true) } catch {
+            // The model switch stands; the effort did not. Record the effort Hermes actually runs,
+            // or the next prompt would be refused by its own effort check.
+            let observed
+            try { observed = (await gateway.request('config.get', { key: 'reasoning', session_id: nativeSessionId }))?.value } catch {}
+            await settleRoute(typeof observed === 'string' && allowed.includes(observed) ? observed : undefined)
+          }
+        }
+        const after = await snapshot()
+        if (JSON.stringify(before.messages) !== JSON.stringify(after.messages)) {
+          const marker = after.messages.at(-1)
+          const prefix = '[System: The active model for this chat has changed to '
+          const previous = before.messages.filter(row => !(row.role === 'user' && row.display_kind === 'model_switch'
+            && typeof row.content === 'string' && row.content.startsWith(prefix)))
+          if (marker?.role !== 'user' || marker.display_kind !== 'model_switch'
+            || marker.content !== `${prefix}${model} via provider ${provider}. From this point forward, use this runtime metadata when answering questions about what model/provider is active.]`
+            || JSON.stringify(previous) !== JSON.stringify(after.messages.slice(0, -1))) {
+            throw new Error('Hermes history changed beyond the model-switch marker; reconciliation required')
+          }
+        }
+        if (saved) await mappings.put(sessionId, { ...saved, fingerprint: after.fingerprint })
+        return { ...config.modelRoute }
       } finally { running = false }
     },
     async setReasoning(effort) {

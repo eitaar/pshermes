@@ -71,6 +71,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let rejectActive
   let onOutput
   let recoveryRequired = false
+  // Only a failed admission leaves no working child, so only it can be repaired by route alone.
+  let admissionFailed = false
   let authenticationError
   let startFailure
   const replyable = error => String(error?.code ?? error?.message ?? error)
@@ -79,10 +81,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const route = () => config.modelRoute
   // The mounted entry carries the levels this model accepts on this harness.
   const allowed = () => config.efforts ?? []
-  const centralAuthentication = config.pi?.centralAuthentication === true
-    || (config.pi?.centralAuthenticationProvider === 'openai' && route()?.provider === 'openai')
+  // The managed credential is selected per route, so a provider switch must re-evaluate it.
+  // `route` can be overridden while a switch is being validated, before it is persisted.
+  const centralAuthentication = (candidate = route()) => config.pi?.centralAuthentication === true
+    || (config.pi?.centralAuthenticationProvider === 'openai' && candidate?.provider === 'openai')
   const admit = async signal => {
-    if (!centralAuthentication) return
+    if (!centralAuthentication()) return
     try {
       const authority = await openNativeAuthentication(config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR)
       await authority.preflight({ signal })
@@ -129,7 +133,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         await mappings.put(id, saved)
       }
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
-        modelRoute: route(), ...config.pi, centralAuthentication,
+        modelRoute: route(), ...config.pi, centralAuthentication: centralAuthentication(),
         ...(registryDirectory ? { environment: { ...config.pi?.environment,
           PSHERMES_MODEL_CONFIG_DIR: registryDirectory } } : {}),
         onUI: request => {
@@ -175,6 +179,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       await mappings.put(id, { ...saved, fingerprint: await history(),
         ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
       status = 'ready'
+      admissionFailed = false
       return client
     })().catch(error => {
       status = 'unavailable'
@@ -222,7 +227,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!opening && !disposed) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication ? { startFailure } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication() ? { startFailure } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
@@ -244,6 +249,92 @@ export function createPiRuntime(ctx, config, deps, emit) {
           abandoned: { at: Date.now(), reason: 'abandoned by user', ...(checkpoint ? { checkpoint } : {}) } })
         recoveryRequired = false
         return { discarded: true }
+      } finally { running = false }
+    },
+    /** Owner-chosen model change inside the same native session; verified before the view follows it. */
+    async setModel(selection) {
+      // A route the previous attempt could not open must not be refused by that attempt's flag.
+      const routeNow = route()
+      const retrying = admissionFailed && !mappings.get(id)?.pending && selection?.provider !== undefined
+        && centralAuthentication(selection) !== centralAuthentication(routeNow)
+      if (running || disposed || (recoveryRequired && !retrying) || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
+      const model = selection?.model
+      const provider = selection?.provider
+      if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) throw new Error('Choose a model and its provider')
+      const efforts = selection.efforts ?? allowed()
+      const effort = selection.reasoningEffort ?? efforts[0]
+      if (!efforts.includes(effort)) throw new Error('Unsupported Pi thinking level')
+      if (retrying) {
+        // The previous route could not be admitted, so its route, view and levels were already
+        // persisted. Nothing was switched natively; restoring the route is the whole recovery.
+        config.modelRoute = { model, provider, reasoningEffort: effort }
+        const view = mappings.views().find(([key]) => key === id)?.[1]
+        await mappings.rememberView(id, { ...view, modelRoute: config.modelRoute })
+        config.efforts = efforts
+        recoveryRequired = false
+        admissionFailed = false
+        startFailure = undefined
+        return { ...config.modelRoute }
+      }
+      const authBefore = centralAuthentication()
+      const authAfter = centralAuthentication({ model, provider })
+      const persist = async modelRoute => {
+        config.modelRoute = modelRoute
+        const view = mappings.views().find(([key]) => key === id)?.[1]
+        await mappings.rememberView(id, { ...view, modelRoute })
+      }
+      running = true
+      try {
+        await start()
+        state = await client.request('get_state')
+        verifyState(state)
+        if (await history() !== mappings.get(id).fingerprint) {
+          recoveryRequired = true
+          throw new Error('Pi history changed; reconciliation required before changing model')
+        }
+        await client.request('set_model', { provider, modelId: model })
+        state = await client.request('get_state')
+        // A vendor that keeps its old model must not leave the view claiming the new one.
+        if (state.model?.id !== model || state.model?.provider !== provider) {
+          recoveryRequired = true
+          throw new Error('Pi model change was not confirmed; reconciliation required')
+        }
+        // Native already runs this model: the view, the route and the target's levels follow it
+        // before any remaining step can fail, and so the effort is target-valid ahead of a restart.
+        config.efforts = efforts
+        const modelRoute = { model, provider, reasoningEffort: effort }
+        await persist(modelRoute)
+        // set_model appends a native entry; checkpoint it before any restart, or start() compares
+        // that new history with the pre-switch fingerprint and refuses the switch that caused it.
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history() })
+        // The managed credential is installed at child start, so a provider switch that changes
+        // its need must restart the child instead of reusing one built for the old route.
+        if (authAfter !== authBefore) {
+          client?.close()
+          client = undefined
+          opening = undefined
+          status = 'starting'
+          try {
+            await start()
+          } catch (error) {
+            // The child is gone and the route names a model this session could not open. Keep the
+            // failure visible while dropping the rejected opening so a repair can be retried.
+            opening = undefined
+            recoveryRequired = true
+            admissionFailed = true
+            throw error
+          }
+          state = await client.request('get_state')
+          if (state.model?.id !== model || state.model?.provider !== provider) {
+            recoveryRequired = true
+            throw new Error('Pi did not keep the switched model after re-authenticating')
+          }
+        }
+        await client.request('set_thinking_level', { level: effort })
+        state = await client.request('get_state')
+        if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history() })
+        return { ...modelRoute }
       } finally { running = false }
     },
     async setReasoning(effort) {

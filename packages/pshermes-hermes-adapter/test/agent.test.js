@@ -41,8 +41,31 @@ async function host(shared = state(), overrides = {}, config = {}) {
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
       if (method === 'session.history') return overrides.history?.()
         ?? { count: shared.rows.length, messages: structuredClone(shared.rows) }
-      if (method === 'config.get') return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
-      if (method === 'config.set') { shared.effort = params.value; return { value: params.value } }
+      if (method === 'config.get') {
+        if (overrides.rejectReasoningAfterModel && params.key === 'reasoning' && shared.model) throw new Error('reasoning is unavailable for this model')
+        return { value: overrides.effortMismatch ? 'wrong' : params.session_id ? shared.effort ?? 'medium' : 'medium' }
+      }
+      if (method === 'config.set') {
+        if (params.key === 'reasoning' && overrides.rejectReasoningSet) throw new Error('reasoning setter refused')
+        if (params.key === 'model') {
+          if (overrides.modelConfirmRequired) return { value: params.value, confirm_required: true, confirm_message: 'This model is expensive' }
+          if (overrides.deferModelSwitch) return { value: params.value, deferred: true }
+          // An explicit provider that cannot serve the model is an RPC error, as in the real gateway.
+          if (overrides.rejectModelSwitch) throw new Error('model switch failed')
+          if (!overrides.stuckModelSwitch) shared.model = overrides.otherModelApplied ? 'someone-else' : params.value.split(' ')[0]
+          shared.provider = params.value.match(/--provider (\S+)/)?.[1] ?? shared.provider
+          overrides.onModelSwitch?.(shared.model, shared.provider)
+          return { value: params.value, scope: 'session' }
+        }
+        shared.effort = params.value
+        return { value: params.value }
+      }
+      if (method === 'session.active_list') {
+        if (overrides.missingActiveSession) return { sessions: [] }
+        return { sessions: [{ id: 'live-' + shared.serial,
+          session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1', model: shared.model ?? overrides.nativeInfo?.model,
+          running: false }] }
+      }
       if (method === 'session.interrupt') {
         setImmediate(() => emit('message.complete', { status: 'interrupted' }))
         return { status: 'interrupted' }
@@ -816,5 +839,200 @@ test('Stop keeps the queued items', async () => {
     assert.equal(h.shared.inbox['next-turn'].length, 1)
     h.agent.cancel({ kind: 'user' })
     assert.deepEqual(h.agent.inbox.nextTurn.map(m => m.id), ['m-waiting'])
+  } finally { await h.dispose() }
+})
+
+test('a Hermes model change is applied session-scoped, verified and persisted on the view', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    await h.readSettings()
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
+    // The route always carries an effort the target model accepts, never the replaced model's.
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'high' })
+    const set = h.shared.requests.find(r => r.method === 'config.set' && r.params.key === 'model')
+    assert.equal(set.params.value, 'other --provider p --session')
+    assert.equal(set.params.confirm_expensive_model, false)
+    assert.equal(h.shared.modelRoute.model, 'other')
+    assert.equal((await h.readSettings()).model, 'other', 'the view reports the model it now runs')
+  } finally { await h.dispose() }
+})
+
+// Hermes hides switch markers in session.history but includes them in its raw export.
+function switchHistory(shared) {
+  let nextId = 100
+  return {
+    history: () => ({ count: shared.rows.length,
+      messages: structuredClone(shared.rows.filter(row => row.display_kind !== 'model_switch')) }),
+    readCanonicalHistory: async () => ({ count: shared.rows.length, messages: shared.rows.map(row => ({
+      id: row.row_id, session_id: 'stored-1', active: 1, role: row.role, content: row.text,
+      ...(row.display_kind ? { display_kind: row.display_kind } : {}),
+    })) }),
+    onModelSwitch(model, provider) {
+      shared.rows = shared.rows.filter(row => row.display_kind !== 'model_switch')
+      shared.rows.push({ row_id: nextId++, role: 'user', display_kind: 'model_switch',
+        text: `[System: The active model for this chat has changed to ${model} via provider ${provider}. From this point forward, use this runtime metadata when answering questions about what model/provider is active.]` })
+    },
+  }
+}
+
+test('Hermes can continue and resume after repeated model switches append hidden history markers', async () => {
+  const shared = state()
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const native = switchHistory(shared)
+  const h = await host(shared, { ...native, nativeInfo: modelRoute }, { modelRoute })
+  try {
+    h.agent.followup(message('before the switch'))
+    await tick()
+    h.complete()
+    await h.agent.whenIdle()
+    const storedId = shared.mapping.get(sessionId).storedId
+    for (const model of ['other', 'third']) {
+      await h.setModel({ model, provider: 'p', efforts: ['high'] })
+      const sent = shared.requests.filter(r => r.method === 'prompt.submit').length
+      h.agent.followup(message(`after ${model}`))
+      for (let i = 0; i < 50 && shared.requests.filter(r => r.method === 'prompt.submit').length === sent; i++) await tick()
+      assert.equal(shared.requests.filter(r => r.method === 'prompt.submit').length, sent + 1,
+        h.notifications.filter(n => n.name === 'agent/error').map(n => n.error.message).join('; '))
+      h.complete()
+      await h.agent.whenIdle()
+      assert.equal(shared.mapping.get(sessionId).storedId, storedId)
+    }
+  } finally { await h.dispose() }
+  const resumed = await host(shared, { ...native, nativeInfo: shared.modelRoute }, { modelRoute: shared.modelRoute })
+  try {
+    assert.equal((await resumed.readSettings()).model, 'third')
+    assert.equal(shared.requests.filter(r => r.method === 'session.create').length, 1)
+    assert.equal(shared.requests.filter(r => r.method === 'session.resume').length, 1)
+  } finally { await resumed.dispose() }
+})
+
+for (const change of ['before switch', 'during switch', 'wrong marker', 'export failure']) {
+  test(`Hermes model switching does not adopt unrelated history: ${change}`, async () => {
+    const shared = state()
+    const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+    const native = switchHistory(shared)
+    const h = await host(shared, { ...native, nativeInfo: modelRoute,
+      onModelSwitch(model, provider) {
+        native.onModelSwitch(model, provider)
+        if (change === 'during switch') shared.rows[0].text = 'unrelated edit'
+        if (change === 'wrong marker') shared.rows.at(-1).text += ' extra instruction'
+      },
+      readCanonicalHistory: async (...args) => {
+        if (change === 'export failure' && shared.model) throw new Error('canonical history export failed')
+        return native.readCanonicalHistory(...args)
+      },
+    }, { modelRoute })
+    try {
+      h.agent.followup(message('original'))
+      await tick()
+      h.complete()
+      await h.agent.whenIdle()
+      const saved = structuredClone(shared.mapping.get(sessionId))
+      if (change === 'before switch') shared.rows[0].text = 'unrelated edit'
+      await assert.rejects(h.setModel({ model: 'other', provider: 'p', efforts: ['high'] }), /history|reconciliation/)
+      assert.deepEqual(shared.mapping.get(sessionId), saved, 'never bless an unverified history')
+      if (change === 'before switch') {
+        assert.equal(shared.requests.some(r => r.method === 'config.set' && r.params.key === 'model'), false)
+      } else {
+        assert.equal(shared.modelRoute.model, 'other', 'the view still follows the confirmed native model')
+      }
+      const sent = shared.requests.filter(r => r.method === 'prompt.submit').length
+      h.agent.followup(message('must not dispatch'))
+      await h.agent.whenIdle()
+      assert.equal(shared.requests.filter(r => r.method === 'prompt.submit').length, sent)
+    } finally { await h.dispose() }
+  })
+}
+
+test('Hermes refuses an unconfirmed expensive model, a deferral and an unapplied switch', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  for (const [overrides, pattern] of [
+    [{ modelConfirmRequired: true }, /expensive/],
+    [{ deferModelSwitch: true }, /deferred/i],
+    [{ otherModelApplied: true }, /not confirmed/i],
+    [{ rejectModelSwitch: true }, /switch failed|not confirmed/i],
+    [{ missingActiveSession: true }, /not confirmed/i],
+  ]) {
+    const h = await host(state(), { nativeInfo: modelRoute, ...overrides }, { modelRoute })
+    try {
+      await h.readSettings()
+      await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), pattern)
+      assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
+    } finally { await h.dispose() }
+  }
+})
+
+test('Hermes refuses a model change while a turn runs or an unknown outcome is pending', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const running = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    running.agent.followup(message('long turn'))
+    await tick()
+    await assert.rejects(running.setModel({ model: 'other', provider: 'p' }), /busy|disposed/i)
+    assert.equal(running.shared.requests.some(r => r.method === 'config.set' && r.params.key === 'model'), false)
+    running.complete()
+    await running.agent.whenIdle()
+  } finally { await running.dispose() }
+
+  const shared = state()
+  shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: '', pending: true })
+  const unknown = await host(shared, { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    await assert.rejects(unknown.setModel({ model: 'other', provider: 'p' }), /unknown|recovery/i)
+  } finally { await unknown.dispose() }
+})
+
+test('a Hermes model change validates and keeps the target model’s reasoning levels', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'off' }
+  const h = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    await h.readSettings()
+    await h.setModel({ model: 'other', provider: 'p', efforts: ['high'], reasoningEffort: 'high' })
+    assert.equal(h.shared.effort, 'high')
+    assert.equal(h.shared.modelRoute.reasoningEffort, 'high')
+    // The mounted entry's old level list must not keep restricting the new model.
+    await h.setReasoning('high')
+    await assert.rejects(h.setReasoning('off'), /Unsupported reasoning effort/)
+  } finally { await h.dispose() }
+})
+
+test('a refused Hermes effort keeps the confirmed model and records the effort it actually runs', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'off' }
+  const h = await host(state(), { nativeInfo: modelRoute, rejectReasoningSet: true }, { modelRoute })
+  try {
+    await h.readSettings()
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['off', 'high'], reasoningEffort: 'high' })
+    // The model switch stands; the effort setter refused, so the view must not claim `high`.
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'off' })
+    const settings = await h.readSettings()
+    assert.equal(settings.model, 'other')
+    assert.equal(settings.reasoningEffort, 'off')
+    // Hermes still runs the old effort, so the next prompt must not be refused by its own check.
+    h.agent.followup(message('after the refused effort'))
+    for (let i = 0; i < 50 && !h.shared.requests.some(r => r.method === 'prompt.submit'); i++) await tick()
+    assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), true)
+    h.complete()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('a model change off the managed route stops requiring the managed credential', async () => {
+  const modelRoute = { model: 'chosen', provider: 'openai', reasoningEffort: 'high' }
+  const preflights = []
+  // The Host decides which routes need the shared ChatGPT credential; the runtime must ask per route.
+  const h = await host(state(), { nativeInfo: modelRoute,
+    authentication: { async preflight() { preflights.push('preflight') } },
+    managedAuthentication: route => route?.provider === 'openai' }, { modelRoute })
+  try {
+    await h.readSettings()
+    await h.setModel({ model: 'other', provider: 'p' })
+    assert.equal(h.shared.modelRoute.provider, 'p')
+    const before = preflights.length
+    // Signing out of ChatGPT must not block a prompt on the API-key route that replaced it.
+    h.agent.followup(message('after the switch'))
+    h.complete()
+    await h.agent.whenIdle()
+    assert.equal(preflights.length, before, 'the managed gate is skipped once the route is API-key')
   } finally { await h.dispose() }
 })

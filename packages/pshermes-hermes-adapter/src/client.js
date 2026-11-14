@@ -303,11 +303,18 @@ window.__ModuleLoader__.load({
               directory.syncInputs?.()
               return { ok: true, value: { selected: current } }
             }
-            // A different model cannot be swapped in place on an owned view; it starts a new one.
-            const workspaces = ctx.workspaces.list.getSnapshot().items
-            await startHarness(harness, currentWorkspace(workspaces, sessionId), { ...entry,
-              ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) })
-            return { ok: true, value: {} }
+            // A different model changes this owned view in place; a refusal keeps its native session.
+            const response = await fetch(`/api/pshermes/${harness}/model`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sessionId, model: entry.model, provider: entry.provider,
+                ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }),
+              signal: AbortSignal.timeout(30_000),
+            })
+            const result = await response.json()
+            if (!response.ok) throw new Error(result.error ?? 'モデルを変更できませんでした')
+            current = { ...(result.selected ?? { model: entry.model, provider: entry.provider }) }
+            directory.syncInputs?.()
+            return { ok: true, value: { selected: current } }
           } catch (error) {
             return { ok: false, error: { code: 'pshermes/model-selection', message: error.message } }
           }
