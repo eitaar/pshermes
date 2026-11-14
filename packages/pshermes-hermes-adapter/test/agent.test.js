@@ -55,9 +55,12 @@ async function host(shared = state(), overrides = {}, config = {}) {
         shared.effort = params.value
         return { value: params.value }
       }
-      if (method === 'session.active_list') return { sessions: [{ id: 'live-' + shared.serial,
-        session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1', model: shared.model ?? overrides.nativeInfo?.model,
-        running: false }] }
+      if (method === 'session.active_list') {
+        if (overrides.missingActiveSession) return { sessions: [] }
+        return { sessions: [{ id: 'live-' + shared.serial,
+          session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1', model: shared.model ?? overrides.nativeInfo?.model,
+          running: false }] }
+      }
       if (method === 'session.interrupt') {
         setImmediate(() => emit('message.complete', { status: 'interrupted' }))
         return { status: 'interrupted' }
@@ -884,4 +887,29 @@ test('Hermes refuses a model change while a turn runs or an unknown outcome is p
   try {
     await assert.rejects(unknown.setModel({ model: 'other', provider: 'p' }), /unknown|recovery/i)
   } finally { await unknown.dispose() }
+})
+
+test('a Hermes model change validates and keeps the target model’s reasoning levels', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'off' }
+  const h = await host(state(), { nativeInfo: modelRoute }, { modelRoute })
+  try {
+    await h.readSettings()
+    await h.setModel({ model: 'other', provider: 'p', efforts: ['high'], reasoningEffort: 'high' })
+    assert.equal(h.shared.effort, 'high')
+    assert.equal(h.shared.modelRoute.reasoningEffort, 'high')
+    // The mounted entry's old level list must not keep restricting the new model.
+    await h.setReasoning('high')
+    await assert.rejects(h.setReasoning('off'), /Unsupported reasoning effort/)
+  } finally { await h.dispose() }
+})
+
+test('a Hermes readback without a matching live session is not confirmation', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), { nativeInfo: modelRoute, missingActiveSession: true }, { modelRoute })
+  try {
+    await h.readSettings()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
+    assert.equal(h.shared.modelRoute, undefined)
+  } finally { await h.dispose() }
 })

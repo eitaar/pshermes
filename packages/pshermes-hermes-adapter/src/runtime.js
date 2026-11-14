@@ -377,7 +377,8 @@ export function createRuntime(ctx, config, deps, emit) {
       const provider = selection?.provider
       if (typeof model !== 'string' || !model || typeof provider !== 'string' || !provider) throw new Error('Choose a model and its provider')
       if (mappings?.get(sessionId)?.pending) throw new Error('Hermes turn outcome is unknown; reconciliation required before changing model')
-      const allowed = config.efforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+      // The target model's levels, not the ones the model being replaced declared.
+      const allowed = selection.efforts ?? config.efforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
       const effort = selection.reasoningEffort
       if (effort !== undefined && !allowed.includes(effort)) throw new Error('Unsupported reasoning effort')
       running = true
@@ -397,9 +398,10 @@ export function createRuntime(ctx, config, deps, emit) {
         // A running session would only stash the pick for the next turn.
         if (reply?.deferred === true) throw new Error('Hermes deferred the model change; no change was made')
         // Read the live session back: the acknowledgement is not the effective model.
+        // No matching live row, or one that names another model, is not evidence of the switch.
         const live = await gateway.request('session.active_list', {})
         const row = (live?.sessions ?? []).find(item => item?.id === nativeSessionId || item?.session_key === nativeStoredId)
-        if (row?.model !== undefined && row.model !== model) throw new Error('Hermes model change was not confirmed')
+        if (row?.model !== model) throw new Error('Hermes model change was not confirmed')
         if (settings) settings = { ...settings, model, provider }
         if (effort !== undefined) await applyReasoning(gateway, effort, true)
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
@@ -407,6 +409,7 @@ export function createRuntime(ctx, config, deps, emit) {
         const modelRoute = { model, provider, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
         await mappings.rememberView(sessionId, { ...view, modelRoute })
         config.modelRoute = modelRoute
+        // Later reasoning selections must offer the new model's levels.
         config.efforts = allowed
         return { ...modelRoute }
       } finally { running = false }

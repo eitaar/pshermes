@@ -43,7 +43,7 @@ const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
   const id = 'session-pshermes-pi-test'
   const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
-    efforts: ['off', 'high'] }
+    efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}) }
   shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
   const frames = []
   const requests = []
@@ -70,7 +70,12 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (type === 'get_state') return state()
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
       if (type === 'get_commands') return { commands: [{ name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' }, { name: 'skill:pdf', description: 'A skill', source: 'skill' }] }
-      if (type === 'set_thinking_level') { effort = args.level; return }
+      if (type === 'set_thinking_level') {
+        // Only the model that was just switched rejects, so startup of the original stays valid.
+        if (options.rejectThinkingLevel && model.id !== 'glm') throw new Error('thinking level was refused')
+        effort = args.level
+        return
+      }
       if (type === 'set_model') {
         if (options.rejectSetModel) throw new Error(`Model not found: ${args.provider}/${args.modelId}`)
         // A model the runtime accepts but does not apply is a separate failure from a rejected one.
@@ -1228,8 +1233,9 @@ test('Pi refuses a model change the runtime cannot apply, and keeps the view on 
   try {
     await stuck.runtime.start()
     await assert.rejects(stuck.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /was not confirmed|not preserved/i)
-    assert.equal(stuck.shared.views.get(stuck.id).modelRoute.model, 'glm')
-    assert.deepEqual((await stuck.runtime.readSettings()).model, 'glm', 'the view reports the native model, not the request')
+    assert.equal(stuck.shared.views.get(stuck.id).modelRoute.model, 'glm', 'an unconfirmed switch never reaches the view')
+    assert.equal((await stuck.runtime.readSettings()).recoveryRequired, true,
+      'a runtime that keeps an unknown model requires reconciliation instead of pretending')
   } finally { stuck.runtime.dispose() }
 })
 
@@ -1252,4 +1258,29 @@ test('Pi refuses a model change while a turn runs or an unknown outcome is pendi
       /recovery is required/)
     assert.equal(unknown.requests.some(([type]) => type === 'set_model'), false)
   } finally { unknown.runtime.dispose() }
+})
+
+test('a Pi model change that fails after the native switch still leaves the view on the model it runs', async () => {
+  const h = host(undefined, { rejectThinkingLevel: true })
+  try {
+    await h.runtime.start()
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /thinking level/)
+    // Native already runs glm-air; a view naming the old model would fail every later verification.
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'river')
+    assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
+  } finally { h.runtime.dispose() }
+})
+
+test('switching to a managed route closes the child built for the previous route', async () => {
+  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' } })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    // Without a configured registry this test cannot authenticate, but the stale child must be gone.
+    assert.ok(failure instanceof Error, 'the managed route needs credentials this test does not provide')
+    assert.equal(h.client.closed, true, 'a child built for the API-key route is never reused for the managed one')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'openai')
+  } finally { h.runtime.dispose() }
 })
