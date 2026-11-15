@@ -1504,3 +1504,19 @@ test('a turn with no attributed attempt reports an incomplete total, never zero'
     assert.deepEqual(end.data.usageAccounting, { attributed: 0, unattributed: 1, complete: false })
   } finally { h.runtime.dispose() }
 })
+
+test('the recorded system prompt carries a producer-owned source kind', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are a coding assistant.', capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const system = h.shared.events.find(event => event.type === 'system/message')
+    assert.ok(system, 'a system node was recorded')
+    // dsh's v4 decoder refuses a message with no source.kind, and refuses kind 'plugin';
+    // a stored log without one makes the whole session unreadable on the next Host start.
+    assert.equal(system.data.message.source?.kind, 'system-prompt')
+  } finally { h.runtime.dispose() }
+})
