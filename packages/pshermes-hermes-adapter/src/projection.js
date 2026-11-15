@@ -1,5 +1,30 @@
 import { randomUUID } from 'node:crypto'
 
+/**
+ * One attempt's provider-reported usage, in dsh's token buckets.
+ *
+ * Only the buckets the provider actually reports are kept, so a provider that omits cache
+ * traffic does not have zeros invented for it.
+ *
+ * @param usage - native usage sample, or `undefined` when the runtime cannot attribute one.
+ * @returns the dsh bucket shape, or `undefined` when nothing was reported.
+ */
+export function usageBuckets(usage) {
+  if (usage === null || typeof usage !== 'object') return undefined
+  const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  const input = number(usage.input)
+  const output = number(usage.output)
+  const cacheRead = number(usage.cacheRead)
+  const cacheWrite = number(usage.cacheWrite)
+  if (input === undefined && output === undefined && cacheRead === undefined && cacheWrite === undefined) return undefined
+  return {
+    ...(input === undefined ? {} : { uncachedInputTokens: input }),
+    ...(output === undefined ? {} : { outputTokens: output }),
+    ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
+  }
+}
+
 /** Translate one Hermes turn into dsh presentation, never execute its tools. */
 export function createProjection({ session, turn, nativeSessionId, startTurn, emit, harness = 'hermes' }) {
   let active
@@ -64,7 +89,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
   }
-  const settle = (reason, interrupted = false) => {
+  const settle = (reason, interrupted = false, usage) => {
     if (!active) return
     const state = active
     // Final argument mapping must match the advertised call and its saved stream.
@@ -78,6 +103,11 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     const content = state.blocks.map(entry => ({ ...entry.content }))
     const eventType = content.length ? 'assistant/message' : 'assistant/attempt'
     const data = { turn, step, stream: state.stream }
+    // The attempt's own usage, in the buckets dsh's tokenUsage projection folds. An attempt
+    // that cannot attribute usage omits the field; the panel must never read a zero instead of
+    // "unknown", which is why nothing is synthesised here.
+    const buckets = usageBuckets(usage)
+    if (buckets !== undefined) data.usage = buckets
     if (content.length) {
       data.message = {
         id: randomUUID(), role: 'assistant',
@@ -150,7 +180,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       } else if (type === 'message.interim' && typeof payload.text === 'string' && payload.text) {
         beforeAssistant()
         setText(payload.text)
-        settle({ kind: 'stop' })
+        settle({ kind: 'stop' }, false, payload.usage)
       } else if (type === 'tool.start') startTool(payload)
       else if (type === 'tool.complete') {
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
@@ -176,7 +206,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         open()
         setText(payload.text)
       }
-      settle({ kind: 'stop' })
+      settle({ kind: 'stop' }, false, payload.usage)
     },
     fail(error) {
       settle({ kind: 'error', failure: { code: 'UNKNOWN', message: String(error?.message ?? error) } }, true)

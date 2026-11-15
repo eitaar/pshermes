@@ -400,6 +400,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       let awaitingPrompt = false
       let dispatched = false
       let terminal = false
+      // Usage of the attempt this turn settles, or undefined when Pi reported none.
+      let lastUsage
       const output = []
       let outputSize = 0
       let outputError = false
@@ -503,11 +505,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 const message = record.message
                 failure = message.stopReason === 'error' ? new Error(message.errorMessage ?? 'Pi provider error') : undefined
                 aborted = message.stopReason === 'aborted'
+                // Pi reports this attempt's own usage; keep the last self-reporting attempt only.
+                if (message.usage !== undefined) lastUsage = message.usage
                 await publish(() => {
                   projection.replaceContent(content(message))
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)
-                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join('') })
+                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join(''), usage: message.usage })
                 })
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
                 tool_id: record.toolCallId, name: record.toolName, args: record.args }))
@@ -536,7 +540,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 await publish(() => {
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)
-                  else projection.complete({ response_reused: true })
+                  else projection.complete({ response_reused: true, usage: lastUsage })
                 })
                 if (started) {
                   projection.closeStep()

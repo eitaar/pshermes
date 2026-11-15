@@ -117,7 +117,8 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
     delta: text => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }),
     end(text = 'done', stopReason = 'stop') {
       shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'assistant', content: text })
-      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } })
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }],
+        ...(options.messageUsage ? { usage: options.messageUsage } : {}) } })
       emit({ type: 'agent_settled', aborted: stopReason === 'aborted' })
     },
   }
@@ -1398,5 +1399,26 @@ test('a turn without a reported prompt records no system node rather than invent
     const run = h.submit(); await admitted(h)
     h.end('done'); await run
     assert.equal(h.shared.events.some(event => event.type === 'system/message'), false)
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi’s own usage rides the settlement as the buckets dsh folds', async () => {
+  const h = host(undefined, { messageUsage: { input: 30075, output: 11, cacheRead: 4, cacheWrite: 2, totalTokens: 30086 } })
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.deepEqual(settled.data.usage, { uncachedInputTokens: 30075, outputTokens: 11,
+      cacheReadTokens: 4, cacheWriteTokens: 2 })
+  } finally { h.runtime.dispose() }
+})
+
+test('a Pi attempt that reports no usage leaves the field off the settlement', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.equal('usage' in settled.data, false, 'unknown usage is never reported as zero')
   } finally { h.runtime.dispose() }
 })
