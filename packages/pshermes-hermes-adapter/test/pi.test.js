@@ -123,7 +123,8 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
     end(text = 'done', stopReason = 'stop') {
       shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'assistant', content: text })
       emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }],
-        ...(options.messageUsage ? { usage: options.messageUsage } : {}) } })
+        ...(options.messageUsage ? { usage: options.messageUsage } : {}),
+        ...(options.messageDurationMs === undefined ? {} : { durationMs: options.messageDurationMs }) } })
       emit({ type: 'agent_settled', aborted: stopReason === 'aborted' })
     },
   }
@@ -1408,13 +1409,15 @@ test('a turn without a reported prompt records no system node rather than invent
 })
 
 test('Pi’s own usage rides the settlement as the buckets dsh folds', async () => {
-  const h = host(undefined, { messageUsage: { input: 30075, output: 11, cacheRead: 4, cacheWrite: 2, totalTokens: 30086 } })
+  const h = host(undefined, { messageUsage: { input: 30075, output: 11, cacheRead: 4, cacheWrite: 2, totalTokens: 30086 }, messageDurationMs: 2480 })
   try {
     const run = h.submit(); await admitted(h)
     h.end('done'); await run
     const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
-    assert.deepEqual(settled.data.usage, { uncachedInputTokens: 30075, outputTokens: 11,
+    assert.deepEqual(settled.data.usage, { inputTokens: 30075, outputTokens: 11,
       cacheReadTokens: 4, cacheWriteTokens: 2 })
+    // Pi measured the call itself, so the duration is native and labelled as such.
+    assert.deepEqual(settled.data.timing, { durationMs: 2480, durationSource: 'native' })
   } finally { h.runtime.dispose() }
 })
 
@@ -1479,5 +1482,25 @@ test('a compaction Pi refused leaves the view needing reconciliation, not silent
   try {
     await h.runtime.start()
     await assert.rejects(h.runtime.compact(), /compaction refused/)
+  } finally { h.runtime.dispose() }
+})
+
+test('the turn end says whether its usage total is complete', async () => {
+  const h = host(undefined, { messageUsage: { input: 10, output: 2 } })
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.deepEqual(end.data.usageAccounting, { attributed: 1, unattributed: 0, complete: true })
+  } finally { h.runtime.dispose() }
+})
+
+test('a turn with no attributed attempt reports an incomplete total, never zero', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.deepEqual(end.data.usageAccounting, { attributed: 0, unattributed: 1, complete: false })
   } finally { h.runtime.dispose() }
 })

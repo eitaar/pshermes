@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { classifyFailure } from './diagnostics.js'
 
 /**
- * One attempt's provider-reported usage, in dsh's token buckets.
+ * One attempt's provider-reported usage, as dsh's declared TokenUsage.
  *
- * Only the buckets the provider actually reports are kept, so a provider that omits cache
- * traffic does not have zeros invented for it.
+ * dsh requires `inputTokens` and derives its own buckets from it, so the derived bucket
+ * names must not be emitted here. Only what the provider reports is kept: a provider that
+ * omits cache traffic does not have zeros invented for it.
  *
  * @param usage - native usage sample, or `undefined` when the runtime cannot attribute one.
- * @returns the dsh bucket shape, or `undefined` when nothing was reported.
+ * @returns a TokenUsage, or `undefined` when nothing was reported.
  */
 export function usageBuckets(usage) {
   if (usage === null || typeof usage !== 'object') return undefined
@@ -19,7 +20,7 @@ export function usageBuckets(usage) {
   const cacheWrite = number(usage.cacheWrite)
   if (input === undefined && output === undefined && cacheRead === undefined && cacheWrite === undefined) return undefined
   return {
-    ...(input === undefined ? {} : { uncachedInputTokens: input }),
+    ...(input === undefined ? {} : { inputTokens: input }),
     ...(output === undefined ? {} : { outputTokens: output }),
     ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
     ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
@@ -31,6 +32,12 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
   let active
   let step = 0
   let stepOpen = false
+  // Retries within this turn, as dsh's LlmRetryStartedEventData numbers them.
+  let retries = 0
+  // Whether every attempt in this turn could be attributed usage, so a turn total is never
+  // presented as complete when an attempt was silently left out of it.
+  let attributed = 0
+  let unattributed = 0
   let reasoningSeen = false
   const tools = new Map()
 
@@ -90,7 +97,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
   }
-  const settle = (reason, interrupted = false, usage) => {
+  const settle = (reason, interrupted = false, usage, durationMs) => {
     if (!active) return
     const state = active
     // Final argument mapping must match the advertised call and its saved stream.
@@ -109,6 +116,13 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     // "unknown", which is why nothing is synthesised here.
     const buckets = usageBuckets(usage)
     if (buckets !== undefined) data.usage = buckets
+    if (buckets !== undefined) attributed += 1
+    else unattributed += 1
+    // The runtime's own measurement of the model call. A runtime that reports none leaves the
+    // field off; substituting a pshermes receipt time here would present transport as inference.
+    if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
+      data.timing = { durationMs, durationSource: 'native' }
+    }
     if (content.length) {
       data.message = {
         id: randomUUID(), role: 'assistant',
@@ -184,7 +198,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       } else if (type === 'message.interim' && typeof payload.text === 'string' && payload.text) {
         beforeAssistant()
         setText(payload.text)
-        settle({ kind: 'stop' }, false, payload.usage)
+        settle({ kind: 'stop' }, false, payload.usage, payload.durationMs)
       } else if (type === 'tool.start') startTool(payload)
       else if (type === 'tool.complete') {
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
@@ -210,7 +224,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         open()
         setText(payload.text)
       }
-      settle({ kind: 'stop' }, false, payload.usage)
+      settle({ kind: 'stop' }, false, payload.usage, payload.durationMs)
     },
     fail(error) {
       settle({ kind: 'error', failure: classifyFailure(error) }, true)
@@ -225,10 +239,20 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     retrying() {
       // The slot to close belongs to the attempt being retried, which is the step in flight or
       // the last settled one; either way it is the counter's current value.
-      session.append('llm/retry-started', { turn, step })
+      session.append('llm/retry-started', { retryId: randomUUID(), turn, step, retry: ++retries })
     },
     abort() {
       settle({ kind: 'aborted', failure: { code: 'ABORTED', message: 'Stopped by request' } }, true)
+    },
+    /**
+     * What this turn could actually account for.
+     *
+     * dsh's own totals are sums over the attempts that reported usage, so a turn with a mix
+     * would silently understate. The caller attaches this to `turn/end`; `complete: false`
+     * means the total is a lower bound rather than the turn's cost.
+     */
+    accounting() {
+      return { attributed, unattributed, complete: unattributed === 0 }
     },
   }
 }

@@ -421,6 +421,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       let dispatched = false
       let terminal = false
       // Usage of the attempt this turn settles, or undefined when Pi reported none.
+      let lastDurationMs
       let lastUsage
       const output = []
       let outputSize = 0
@@ -527,11 +528,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 aborted = message.stopReason === 'aborted'
                 // Pi reports this attempt's own usage; keep the last self-reporting attempt only.
                 if (message.usage !== undefined) lastUsage = message.usage
+                // Pi measures the model call itself, so this is native, not a receipt time.
+                if (typeof message.durationMs === 'number') lastDurationMs = message.durationMs
                 await publish(() => {
                   projection.replaceContent(content(message))
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)
-                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join(''), usage: message.usage })
+                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join(''), usage: message.usage, durationMs: message.durationMs })
                 })
               } else if (record.type === 'auto_retry_start') {
                 // Pi decided to retry; report it so dsh opens a new usage slot. pshermes adds no
@@ -564,13 +567,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 await publish(() => {
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)
-                  else projection.complete({ response_reused: true, usage: lastUsage })
+                  else projection.complete({ response_reused: true, usage: lastUsage, durationMs: lastDurationMs })
                 })
                 if (started) {
                   projection.closeStep()
                   // Evidence is durably retained before its turn closes and announces changes.
                   await deps.changes?.recordTurn?.({ session, turn, records: observed })
-                  session.append('turn/end', { turn, reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
+                  session.append('turn/end', { turn, usageAccounting: projection.accounting(), reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
                     : failure ? { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } } : { kind: 'completed' } })
                   await ctx.sessions.flush(session)
                 }

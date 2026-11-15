@@ -257,7 +257,7 @@ export function createRuntime(ctx, config, deps, emit) {
       const closeTurn = async reason => {
         if (!started || closed) return
         projection.closeStep()
-        session.append('turn/end', { turn, reason })
+        session.append('turn/end', { turn, usageAccounting: projection.accounting(), reason })
         closed = true
         await ctx.sessions.flush(session)
       }
