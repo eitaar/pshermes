@@ -76,6 +76,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let admissionFailed = false
   let authenticationError
   let startFailure
+  // The last system prompt Pi reported rendering, and whether that is current.
+  let observedContext
   const replyable = error => String(error?.code ?? error?.message ?? error)
     .slice(0, 400).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
   let revision = 0
@@ -167,6 +169,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
             })
         },
         onExit: error => { status = 'unavailable'; closeDialogs(); rejectActive?.(error) },
+        // The observed system prompt is display evidence, never a gate on the turn.
+        onContext: report => { observedContext = report },
       })
       if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
       state = await client.request('get_state')
@@ -228,7 +232,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!opening && !disposed) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication() ? { startFailure } : {}), dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
+        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication() ? { startFailure } : {}),
+        // Display evidence: Pi reports what it rendered, so this is observed, not inferred.
+        ...(observedContext ? { nativeContext: { systemPrompt: observedContext.systemPrompt,
+          toolNames: observedContext.toolNames, capturedAt: observedContext.capturedAt,
+          truncated: observedContext.truncated === true } } : {}),
+        dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */

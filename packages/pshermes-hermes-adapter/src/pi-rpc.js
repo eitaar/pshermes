@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url'
 // it only records standard write/edit results and never runs or gates a tool.
 const CHANGE_EXTENSION = fileURLToPath(new URL('./pi-change-extension.js', import.meta.url))
 const AUTH_EXTENSION = fileURLToPath(new URL('./pi-auth-extension.js', import.meta.url))
+// Reports the system prompt Pi actually renders. Pi's RPC surface has no command
+// for it, so Trajectory would otherwise describe Pi's request as an approximation.
+const CONTEXT_EXTENSION = fileURLToPath(new URL('./pi-context-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
 export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
@@ -21,6 +24,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   const cli = await resolvePiCli({ cliPath, roots: [root, process.env.PI_MANAGED_INSTALL_ROOT, join(homedir(), '.pi', 'agent', 'install')] })
   const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     '--extension', CHANGE_EXTENSION,
+    '--extension', CONTEXT_EXTENSION,
     ...(centralAuthentication ? ['--no-extensions', '--no-mcp', '--extension', AUTH_EXTENSION] : []),
     '--provider', modelRoute.provider, '--model', modelRoute.model]
   const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
@@ -32,9 +36,9 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   }
   let child
   try {
-    // The managed auth extension reports readiness over the child's IPC channel.
+    // Both observers report over the child's IPC channel, so it is always open.
     child = spawn(process.execPath, args, { cwd, windowsHide: true, env: childEnv,
-      stdio: centralAuthentication ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'] })
   } catch (error) { throw error }
   // A Pi child that dies before the handshake keeps its only explanation on stderr,
   // which used to be discarded. Keep a bounded, redacted tail for the refusal.
@@ -112,7 +116,7 @@ function waitForAuthentication(child, route, stderrTail = () => '') {
   })
 }
 
-export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs = 90_000 } = {}) {
+export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext = () => {}, timeoutMs = 90_000 } = {}) {
   const pending = new Map()
   const listeners = new Set()
   let fragments = []
@@ -142,6 +146,10 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, timeoutMs
   }
   child.stdin.on('error', fail)
   child.on('error', fail)
+  // The context observer reports over IPC; a report is optional evidence, never a gate.
+  child.on('message', message => {
+    if (message?.type === 'pshermes/pi-context') onContext(message)
+  })
   child.on('exit', () => fail(new Error('Pi process exited; outcome may be unknown, no resend')))
   // Drain without logging: extension/provider diagnostics can contain secrets.
   child.stderr.resume()

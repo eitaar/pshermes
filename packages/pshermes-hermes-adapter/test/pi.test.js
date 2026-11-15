@@ -1357,3 +1357,18 @@ test('a history mismatch is not repairable by only changing the route', async ()
     assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
   } finally { restored.runtime.dispose() }
 })
+
+test('the reported system prompt is exposed as observed context, not inferred', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    assert.equal((await h.runtime.readSettings()).nativeContext, undefined, 'nothing is claimed before Pi reports')
+    // Exactly what the child extension sends over IPC.
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'], capturedAt: 1, truncated: false })
+    const settings = await h.runtime.readSettings()
+    assert.equal(settings.nativeContext.systemPrompt, 'You are Pi.')
+    assert.deepEqual(settings.nativeContext.toolNames, ['read'])
+    assert.equal(settings.nativeContext.truncated, false)
+  } finally { h.runtime.dispose() }
+})
