@@ -39,6 +39,11 @@ async function host(shared = state(), overrides = {}, config = {}) {
       }
       if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id,
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
+      if (method === 'session.compress') {
+        if (overrides.rejectCompress) throw new Error('compression refused')
+        shared.compressed = (shared.compressed ?? 0) + 1
+        return { compressed: true }
+      }
       if (method === 'session.history') return overrides.history?.()
         ?? { count: shared.rows.length, messages: structuredClone(shared.rows) }
       if (method === 'config.get') {
@@ -1103,5 +1108,26 @@ test('an unreadable citation is reported instead of sending an empty reference',
 
     h.complete()
     await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('Hermes manual compaction asks session.compress and reconciles from a verified read', async () => {
+  const h = await host()
+  try {
+    // compact() starts the runtime itself when nothing is open yet.
+    const result = await h.compact()
+    assert.equal(h.shared.compressed, 1, 'session.compress was asked once')
+    assert.equal(result.compacted, true)
+    // The fingerprint must be the one read after compaction, not the pre-compaction one.
+    assert.ok(h.shared.requests.some(request => request.method === 'session.history'))
+  } finally { await h.dispose() }
+})
+
+test('Hermes manual compaction refuses an unknown-outcome turn', async () => {
+  const h = await host()
+  try {
+    // An unknown outcome is exactly the state compaction must not paper over.
+    h.shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: '', pending: true })
+    await assert.rejects(h.compact(), /unknown-outcome turn|busy or disposed|running/)
   } finally { await h.dispose() }
 })

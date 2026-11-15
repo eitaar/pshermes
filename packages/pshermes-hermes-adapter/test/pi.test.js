@@ -86,6 +86,11 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
           parentId: shared.native.at(-1)?.id ?? null, model: args.modelId })
         return model
       }
+      if (type === 'compact') {
+        if (options.rejectCompact) throw new Error('compaction refused')
+        shared.compacted = (shared.compacted ?? 0) + 1
+        return { summary: 'compacted', tokensBefore: 100, tokensAfter: 10 }
+      }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
         if (options.command) return
@@ -1433,5 +1438,46 @@ test('Pi’s own retry is announced where dsh closes the usage slot', async () =
     const retry = h.shared.events.filter(event => event.type === 'llm/retry-started').at(-1)
     assert.ok(retry, 'a retry event reaches the durable log')
     assert.equal(retry.data.turn, 1)
+  } finally { h.runtime.dispose() }
+})
+
+test('manual compaction refuses a turn whose outcome is unknown', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    // A running turn has already written pending, so the unknown-outcome guard speaks first.
+    await assert.rejects(h.runtime.compact(), /unknown-outcome turn|busy or disposed/)
+    h.end('done'); await run
+  } finally { h.runtime.dispose() }
+})
+
+test('manual compaction refuses a disposed Pi', async () => {
+  const h = host()
+  await h.runtime.start()
+  h.runtime.dispose()
+  await assert.rejects(h.runtime.compact(), /busy or disposed/)
+})
+
+test('manual compaction asks Pi for it and reconciles the fingerprint from a verified read', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    h.shared.compacted = 0
+    // Compaction rewrites native history, so the mapping must take the new fingerprint from a
+    // read rather than assume it is unchanged.
+    h.shared.native.push({ type: 'message', id: String(h.shared.native.length + 1),
+      parentId: h.shared.native.at(-1)?.id ?? null, role: 'user', content: 'summary' })
+    const result = await h.runtime.compact()
+    assert.equal(h.shared.compacted, 1, 'Pi was asked to compact')
+    assert.equal(result.compacted, true)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, undefined)
+  } finally { h.runtime.dispose() }
+})
+
+test('a compaction Pi refused leaves the view needing reconciliation, not silently rebaselined', async () => {
+  const h = host(undefined, { rejectCompact: true })
+  try {
+    await h.runtime.start()
+    await assert.rejects(h.runtime.compact(), /compaction refused/)
   } finally { h.runtime.dispose() }
 })

@@ -240,6 +240,26 @@ export function createPiRuntime(ctx, config, deps, emit) {
         dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
+    /**
+     * Ask Pi to compact the conversation.
+     *
+     * Compaction rewrites native history, so the fingerprint is re-established from a verified
+     * read afterwards rather than assumed unchanged. A refusal leaves the view needing
+     * reconciliation instead of being rebaselined blind.
+     */
+    async compact() {
+      const saved = mappings.get(id)
+      if (saved?.pending || recoveryRequired) throw new Error('Pi has an unknown-outcome turn; recovery required before compaction')
+      if (running || disposed) throw new Error('Pi is busy or disposed')
+      running = true
+      try {
+        if (!opening) await start()
+        const result = await client.request('compact')
+        const { checkpoint, ...rest } = mappings.get(id)
+        await mappings.put(id, { ...rest, fingerprint: await history(), pending: false })
+        return { compacted: true, ...(result ?? {}) }
+      } finally { running = false }
+    },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
     async discard() {
       const saved = mappings.get(id)

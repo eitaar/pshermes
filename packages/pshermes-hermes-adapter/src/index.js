@@ -104,6 +104,7 @@ export async function apply(ctx, config = {}) {
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
+    compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
   const piMappings = await openMappings(ctx, 'pi')
   ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
@@ -131,6 +132,7 @@ export async function apply(ctx, config = {}) {
     setReasoning: (id, effort) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
+    compact: id => ctx.sessions.get(id) ? piHandles.get(id)?.compact?.() : undefined,
     respondUI: async (id, input) => {
       const handle = ctx.sessions.get(id) && piHandles.get(id)
       if (!handle) return false

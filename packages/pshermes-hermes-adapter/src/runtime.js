@@ -356,6 +356,26 @@ export function createRuntime(ctx, config, deps, emit) {
     async steer() {
       throw new Error('Hermes steering requires display.busy_input_mode=steer; queued follow-ups are supported instead')
     },
+    /**
+     * Ask Hermes to compress the conversation.
+     *
+     * As with Pi, compaction rewrites native history, so the fingerprint is taken from a
+     * verified read afterwards. A refusal keeps the view needing reconciliation.
+     */
+    async compact() {
+      const saved = mappings?.get(sessionId)
+      if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
+      if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
+      running = true
+      try {
+        // Starting here opens the native session if nothing is open yet, so compaction works
+        // from a freshly loaded view too.
+        const connected = await start()
+        const result = await connected.request('session.compress', { session_id: nativeSessionId })
+        await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(connected)), pending: false })
+        return { compacted: true, ...(result ?? {}) }
+      } finally { running = false }
+    },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
     async discard() {
       const saved = mappings?.get(sessionId)

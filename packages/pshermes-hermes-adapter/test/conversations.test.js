@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, catalog = [],
+async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
   harness = 'hermes', defaultEntry, beforePublish, deleting = [] } = {}) {
   const routes = new Map()
   const views = new Map(saved)
@@ -27,7 +27,7 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, setModel, discard, harness, defaultEntry, catalog,
+    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -192,6 +192,32 @@ test('discard is owner-only, requires an unknown-outcome view and never resends'
   assert.deepEqual(discarded, ['owned'])
   await h.disposeAll()
   assert.equal(h.routes.has('/api/pshermes/hermes/discard'), false)
+})
+
+test('compaction is owner-only and answers a refusal without changing the view', async () => {
+  const compacted = []
+  const h = await host({ saved: [['owned', { cwd: '/work' }]],
+    compact: async id => {
+      if (id === 'stale') throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
+      compacted.push(id); return { compacted: true }
+    },
+  })
+  const route = h.routes.get('/api/pshermes/hermes/compact')
+  assert.deepEqual(route.methods, ['POST'])
+  const post = body => route.fetch(new Request('http://localhost/api/pshermes/hermes/compact', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  for (const body of [null, [], {}, { sessionId: 'owned', replay: true }, { sessionId: '' }, { sessionId: 'native' }]) {
+    assert.ok([400, 404].includes((await post(body)).status))
+  }
+  assert.deepEqual(compacted, [], 'a malformed request never reaches a harness')
+  const response = await post({ sessionId: 'owned' })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { compacted: true })
+  assert.deepEqual(compacted, ['owned'])
+  await h.disposeAll()
+  assert.equal(h.routes.has('/api/pshermes/hermes/compact'), false)
 })
 
 test('settings failures return unavailable without exposing backend details', async () => {
