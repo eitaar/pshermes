@@ -371,11 +371,20 @@ export function createRuntime(ctx, config, deps, emit) {
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       running = true
       try {
-        // Starting here opens the native session if nothing is open yet, so compaction works
-        // from a freshly loaded view too.
+        // start() only connects the gateway; prepare() is what resumes or creates the native
+        // conversation and verifies its identity and fingerprint, so compression needs both.
         const connected = await start()
+        await prepare(connected)
+        if (mappings?.get(sessionId)?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
+        // prepare() is memoised, so an already-prepared view skips its verification. Compaction
+        // rewrites history, so the current native identity is compared here too: an unrelated
+        // change must be reconciled rather than absorbed by the post-compaction fingerprint.
+        if (historyFingerprint(await history(connected)) !== mappings?.get(sessionId)?.fingerprint) {
+          throw new Error('Hermes canonical history changed; view reconciliation required before compaction')
+        }
         const result = await connected.request('session.compress', { session_id: nativeSessionId })
-        await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(connected)), pending: false })
+        // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
+        await mappings.put(sessionId, { ...mappings.get(sessionId), fingerprint: historyFingerprint(await history(connected)), pending: false })
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
     },

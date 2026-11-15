@@ -1466,10 +1466,6 @@ test('manual compaction asks Pi for it and reconciles the fingerprint from a ver
   try {
     await h.runtime.start()
     h.shared.compacted = 0
-    // Compaction rewrites native history, so the mapping must take the new fingerprint from a
-    // read rather than assume it is unchanged.
-    h.shared.native.push({ type: 'message', id: String(h.shared.native.length + 1),
-      parentId: h.shared.native.at(-1)?.id ?? null, role: 'user', content: 'summary' })
     const result = await h.runtime.compact()
     assert.equal(h.shared.compacted, 1, 'Pi was asked to compact')
     assert.equal(result.compacted, true)
@@ -1518,5 +1514,27 @@ test('the recorded system prompt carries a producer-owned source kind', async ()
     // dsh's v4 decoder refuses a message with no source.kind, and refuses kind 'plugin';
     // a stored log without one makes the whole session unreadable on the next Host start.
     assert.equal(system.data.message.source?.kind, 'system-prompt')
+  } finally { h.runtime.dispose() }
+})
+
+test('compaction waits for a startup already in progress instead of failing', async () => {
+  const h = host(undefined, { slowStart: 30 })
+  try {
+    // readSettings() is what opens Pi in the background; compaction must not race it.
+    void h.runtime.readSettings()
+    const result = await h.runtime.compact()
+    assert.equal(result.compacted, true)
+  } finally { h.runtime.dispose() }
+})
+
+test('compaction refuses when native history changed outside the view', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    // An external history change must be reconciled before compaction, never absorbed by it.
+    h.shared.native.push({ type: 'message', id: String(h.shared.native.length + 1),
+      parentId: h.shared.native.at(-1)?.id ?? null, role: 'user', content: 'external' })
+    await assert.rejects(h.runtime.compact(), /history changed|reconciliation required/)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
   } finally { h.runtime.dispose() }
 })

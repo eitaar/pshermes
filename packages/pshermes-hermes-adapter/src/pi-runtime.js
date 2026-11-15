@@ -253,10 +253,18 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (running || disposed) throw new Error('Pi is busy or disposed')
       running = true
       try {
-        if (!opening) await start()
+        // Awaiting start() also waits for an opening already in progress; skipping it would let
+        // compaction run before startup verified the native identity and history.
+        await start()
+        // Compaction rewrites history, so an unrelated change must be reconciled first rather
+        // than absorbed by the post-compaction fingerprint.
+        const identity = await history()
+        if (identity !== mappings.get(id).fingerprint) {
+          recoveryRequired = true
+          throw new Error('Pi history changed; reconciliation required before compaction')
+        }
         const result = await client.request('compact')
-        const { checkpoint, ...rest } = mappings.get(id)
-        await mappings.put(id, { ...rest, fingerprint: await history(), pending: false })
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history(), pending: false })
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
     },
@@ -534,6 +542,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 // Pi measures the model call itself, so this is native, not a receipt time.
                 if (typeof message.durationMs === 'number') lastDurationMs = message.durationMs
                 await publish(() => {
+                  // Kept before any settle: a tool-only or failing attempt settles through a path
+                  // that would otherwise drop the usage and duration this message reported.
+                  projection.observe({ usage: message.usage, durationMs: message.durationMs })
                   projection.replaceContent(content(message))
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)

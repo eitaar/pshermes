@@ -12,7 +12,9 @@ const harness = () => {
   const projections = createProjection({ session, turn: 1, nativeSessionId: 'native', startTurn: () => {}, emit: () => {} })
   return { projections, appended }
 }
-const settledOf = appended => appended.filter(event => event.type === 'assistant/message').at(-1)
+// dsh folds both types, so a settlement is whichever the attempt actually appended: a
+// tool-only attempt has no content blocks and therefore settles as assistant/attempt.
+const settledOf = appended => appended.filter(event => event.type === 'assistant/message' || event.type === 'assistant/attempt').at(-1)
 
 test('a settlement reports usage in the buckets dsh token-meter folds', () => {
   const { projections, appended } = harness()
@@ -104,4 +106,43 @@ test('a turn whose every attempt reported usage is complete', () => {
   projections.accept('message.delta', { text: 'more' })
   projections.complete({ usage: { input: 4, output: 1 } })
   assert.deepEqual(projections.accounting(), { attributed: 2, unattributed: 0, complete: true })
+})
+
+test('a settlement that cannot be appended does not count as attributed', () => {
+  const appended = []
+  let fail = false
+  const session = { append: (type, data, options) => {
+    if (fail && type === 'assistant/message') throw new Error('append refused')
+    const event = { seq: appended.length, type, data, ...options }
+    appended.push(event)
+    return event
+  } }
+  const projections = createProjection({ session, turn: 1, nativeSessionId: 'native', startTurn: () => {}, emit: () => {} })
+  projections.accept('message.delta', { text: 'answer' })
+  fail = true
+  assert.throws(() => projections.complete({ usage: { input: 10, output: 2 } }), /append refused/)
+  // dsh folds nothing for a settlement that was never stored, so nothing may be claimed.
+  assert.deepEqual(projections.accounting(), { attributed: 0, unattributed: 0, complete: true })
+})
+
+test('a tool-only attempt keeps the usage its message reported', () => {
+  const { projections, appended } = harness()
+  // Pi reports usage on every assistant message, including one that carries only tool calls,
+  // whose extracted text is empty. Dropping it would omit every tool-using attempt's tokens.
+  projections.observe({ usage: { input: 500, output: 20 }, durationMs: 900 })
+  projections.accept('tool.start', { tool_id: 't1', name: 'read', nativeArgs: { path: 'a' } })
+  projections.accept('tool.complete', { tool_id: 't1', name: 'read', result_text: 'ok' })
+  const settled = settledOf(appended)
+  assert.deepEqual(settled.data.usage, { inputTokens: 500, outputTokens: 20 })
+  assert.deepEqual(settled.data.timing, { durationMs: 900, durationSource: 'native' })
+})
+
+test('a failed attempt keeps the usage it already reported', () => {
+  const { projections, appended } = harness()
+  projections.observe({ usage: { input: 700, output: 5 } })
+  projections.accept('message.delta', { text: 'partial' })
+  projections.fail(Object.assign(new Error('overloaded'), { code: 'provider-unavailable' }))
+  const settled = settledOf(appended)
+  assert.deepEqual(settled.data.usage, { inputTokens: 700, outputTokens: 5 })
+  assert.deepEqual(projections.accounting(), { attributed: 1, unattributed: 0, complete: true })
 })

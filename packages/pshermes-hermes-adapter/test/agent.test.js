@@ -1150,3 +1150,26 @@ test('Hermes never reports its session-cumulative usage as this attempt’s cost
     assert.equal(end.data.usageAccounting.complete, false, 'the turn total is honestly incomplete')
   } finally { await h.dispose() }
 })
+
+test('compaction on a fresh view compresses the owned conversation, not an undefined id', async () => {
+  const h = await host()
+  try {
+    // Nothing has opened the native conversation yet: start() alone would leave
+    // nativeSessionId undefined and send session.compress for no session.
+    await h.compact()
+    const compressed = h.shared.requests.filter(request => request.method === 'session.compress')
+    assert.equal(compressed.length, 1)
+    assert.equal(typeof compressed[0].params.session_id, 'string')
+    assert.ok(compressed[0].params.session_id, 'the live native id, not undefined')
+  } finally { await h.dispose() }
+})
+
+test('compaction refuses when native history changed outside the view', async () => {
+  const h = await host()
+  try {
+    // Prepare once so a fingerprint exists, then move the native history behind the view's back.
+    await h.compact()
+    h.shared.rows.push({ row_id: 999, role: 'user', text: 'external edit' })
+    await assert.rejects(h.compact(), /history changed|reconciliation required/)
+  } finally { await h.dispose() }
+})

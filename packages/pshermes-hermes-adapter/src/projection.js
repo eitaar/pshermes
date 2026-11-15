@@ -38,6 +38,10 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
   // presented as complete when an attempt was silently left out of it.
   let attributed = 0
   let unattributed = 0
+  // Diagnostics a runtime reported for the attempt in flight, kept until that attempt settles.
+  // Pi reports usage on every assistant message, including tool-only and failing ones, so
+  // forwarding it only through the non-empty-text path would drop it.
+  let pending
   let reasoningSeen = false
   const tools = new Map()
 
@@ -52,6 +56,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     session.append('step/start', { turn, step: ++step })
     stepOpen = true
     active = { attemptId: randomUUID(), stream: [], blocks: [], tools: [], index: 0 }
+    pending = undefined
     emit({ type: 'start', attemptId: active.attemptId, turn, step })
     return active
   }
@@ -97,7 +102,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
   }
-  const settle = (reason, interrupted = false, usage, durationMs) => {
+  const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs) => {
     if (!active) return
     const state = active
     // Final argument mapping must match the advertised call and its saved stream.
@@ -116,8 +121,6 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     // "unknown", which is why nothing is synthesised here.
     const buckets = usageBuckets(usage)
     if (buckets !== undefined) data.usage = buckets
-    if (buckets !== undefined) attributed += 1
-    else unattributed += 1
     // The runtime's own measurement of the model call. A runtime that reports none leaves the
     // field off; substituting a pshermes receipt time here would present transport as inference.
     if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
@@ -140,6 +143,10 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       emit({ type: 'end', attemptId: state.attemptId, index: state.index, outcome: { kind: 'abandoned' } })
       throw error
     } finally { active = undefined }
+    // Counted only now: a settlement the log refused stores nothing for dsh to fold, so
+    // claiming it would report a total that does not exist.
+    if (buckets !== undefined) attributed += 1
+    else unattributed += 1
     emit({ type: 'end', attemptId: state.attemptId, index: state.index,
       outcome: { kind: 'committed', eventType, seq: event.seq } })
     // Batch parallel calls into one step: Chat keeps only its last assistant
@@ -189,6 +196,18 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       if (!text) return
       const notice = '\n\n[Cached preview truncated; this is not the complete answer.]'
       return { turn, text: text.length > 1_000_000 ? text.slice(0, 1_000_000 - notice.length) + notice : text }
+    },
+    /**
+     * Record diagnostics the runtime reported for the attempt in flight.
+     *
+     * Kept separately from `complete` because a tool-only or failing attempt settles through a
+     * path that carries no payload of its own.
+     */
+    observe(diagnostics) {
+      // A tool-only attempt never writes text, so this is what opens its step. Diagnostics are
+      // applied after open(), which clears the slot, or they would be dropped with it.
+      open()
+      pending = { ...pending, ...diagnostics }
     },
     accept(type, payload) {
       if (type === 'message.delta') delta('text', payload.text)
