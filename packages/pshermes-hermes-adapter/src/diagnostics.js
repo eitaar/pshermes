@@ -57,5 +57,17 @@ export function turnUsageDelta(cumulative, baseline) {
   const baseOutput = baseline === undefined ? 0 : number(baseline.output)
   if (baseInput === undefined || baseOutput === undefined) return undefined
   if (input < baseInput || output < baseOutput) return undefined
-  return { input: input - baseInput, output: output - baseOutput }
+  const deltaInput = input - baseInput
+  const deltaOutput = output - baseOutput
+  // Hermes reports a cache-hit percentage rather than a per-attempt token count, and only when it
+  // is non-zero. dsh's TokenUsage has no rate field, so the cached share of this turn's input is
+  // expressed as token counts. A percentage outside 0-100 is not a measurement and is dropped.
+  const pct = cumulative.cache_hit_pct
+  const cacheRead = typeof pct === 'number' && Number.isFinite(pct) && pct > 0 && pct <= 100
+    ? Math.round(deltaInput * pct / 100) : undefined
+  return {
+    input: deltaInput,
+    output: deltaOutput,
+    ...(cacheRead === undefined ? {} : { cacheRead, cacheWrite: 0 }),
+  }
 }
