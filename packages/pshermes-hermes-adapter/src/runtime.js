@@ -306,7 +306,8 @@ export function createRuntime(ctx, config, deps, emit) {
           // The cumulative count at the end of this turn is the baseline for the next one, so a
           // resumed runtime compares against what Hermes had already spent.
           if (typeof reply.usage?.input === 'number' && typeof reply.usage?.output === 'number') {
-            usageBaseline = { input: reply.usage.input, output: reply.usage.output }
+            usageBaseline = { input: reply.usage.input, output: reply.usage.output,
+              ...(delta?.cumulativeCacheRead === undefined ? {} : { cacheRead: delta.cumulativeCacheRead }) }
           }
           await project(() => projection.complete({ ...reply, usage: delta, usageSource: 'delta' }))
           await closeTurn({ kind: 'completed' })

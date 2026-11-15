@@ -59,15 +59,20 @@ export function turnUsageDelta(cumulative, baseline) {
   if (input < baseInput || output < baseOutput) return undefined
   const deltaInput = input - baseInput
   const deltaOutput = output - baseOutput
-  // Hermes reports a cache-hit rate, not a per-attempt token count, and only when it is non-zero.
-  // It travels as the rate it is: the percentage is cumulative for the session while `deltaInput`
-  // is this turn's, so multiplying them would state a cached-token count neither measurement
-  // supports.
+  // Hermes reports a cache-hit rate rather than a cached-token count. Both harnesses divide the
+  // cached count by the same denominator — uncached input plus cached input plus cache writes —
+  // so the count is recoverable: c = u * r / (1 - r). The rate is cumulative for the session, so
+  // like every other figure here it is differenced against the baseline.
   const pct = cumulative.cache_hit_pct
-  const cacheHitPct = typeof pct === 'number' && Number.isFinite(pct) && pct > 0 && pct <= 100 ? pct : undefined
+  const rate = typeof pct === 'number' && Number.isFinite(pct) && pct > 0 && pct < 100 ? pct / 100 : undefined
+  const cumulativeCached = rate === undefined ? undefined : Math.round(input * rate / (1 - rate))
+  const baseCached = baseline?.cacheRead === undefined ? 0 : baseline.cacheRead
+  const cacheRead = cumulativeCached === undefined ? undefined : cumulativeCached - baseCached
   return {
     input: deltaInput,
     output: deltaOutput,
-    ...(cacheHitPct === undefined ? {} : { cacheHitPct }),
+    ...(cacheRead === undefined || cacheRead < 0 ? {} : { cacheRead }),
+    // Kept so the next turn can difference against the cumulative cached count it implies.
+    ...(cumulativeCached === undefined ? {} : { cumulativeCacheRead: cumulativeCached }),
   }
 }

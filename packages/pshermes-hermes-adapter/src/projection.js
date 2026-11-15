@@ -129,6 +129,8 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       // A runtime that can only report a rate keeps it beside the counts rather than folded into
       // them; dsh has no rate field, so this rides as an extra observation.
       if (typeof usage.cacheHitPct === 'number') data.usage.cacheHitPct = usage.cacheHitPct
+      // The runtime's own bookkeeping for the next turn, never a claim about this one.
+      delete data.usage.cumulativeCacheRead
       // A difference is not the provider's own per-attempt figure, so it says so rather than
       // passing itself off as native.
       if (source !== undefined) data.usageSource = source

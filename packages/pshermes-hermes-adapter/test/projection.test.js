@@ -179,3 +179,11 @@ test('a cache-hit rate rides beside the counts instead of inside them', () => {
   // dsh's bucketsFrom reads only the four token fields, so the rate cannot be mistaken for one.
   assert.equal(settled.data.usage.cacheReadTokens, undefined)
 })
+
+test('a runtime’s cumulative bookkeeping never reaches the durable usage', () => {
+  const { projections, appended } = harness()
+  projections.accept('message.delta', { text: 'answer' })
+  projections.complete({ usage: { input: 500, output: 10, cacheRead: 100, cumulativeCacheRead: 100 } })
+  const settled = settledOf(appended)
+  assert.deepEqual(settled.data.usage, { inputTokens: 500, outputTokens: 10, cacheReadTokens: 100 })
+})
