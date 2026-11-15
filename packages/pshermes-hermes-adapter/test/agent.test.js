@@ -130,9 +130,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
   })
   return { ...handle, shared, registry, notifications,
     delta: text => emit('message.delta', { text }),
-    complete(text = 'done') {
+    complete(text = 'done', usage = { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 }) {
       shared.rows.push({ row_id: shared.rows.length + 1, role: 'assistant', text })
-      emit('message.complete', { text })
+      // The real gateway always attaches session-cumulative usage here.
+      emit('message.complete', { text, status: 'complete', usage })
     },
   }
 }
@@ -1129,5 +1130,23 @@ test('Hermes manual compaction refuses an unknown-outcome turn', async () => {
     // An unknown outcome is exactly the state compaction must not paper over.
     h.shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: '', pending: true })
     await assert.rejects(h.compact(), /unknown-outcome turn|busy or disposed|running/)
+  } finally { await h.dispose() }
+})
+
+test('Hermes never reports its session-cumulative usage as this attempt’s cost', async () => {
+  const h = await host()
+  try {
+    h.agent.followup(message('go'))
+    await tick()
+    h.delta('answer')
+    // The gateway carries session totals on message.complete; attributing them to this attempt
+    // would state a cost the attempt did not incur.
+    h.complete('answer')
+    await h.agent.whenIdle()
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.ok(settled, 'the reply settled')
+    assert.equal('usage' in settled.data, false, 'no per-attempt figure is invented')
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.equal(end.data.usageAccounting.complete, false, 'the turn total is honestly incomplete')
   } finally { await h.dispose() }
 })

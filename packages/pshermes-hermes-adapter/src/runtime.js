@@ -300,7 +300,10 @@ export function createRuntime(ctx, config, deps, emit) {
           await project(() => projection.abort(cancelCause ?? { kind: 'user' }))
           await closeTurn({ kind: 'aborted', reason: cancelCause ?? { kind: 'user' } })
         } else {
-          await project(() => projection.complete(reply))
+          // Hermes reports session-cumulative usage on message.complete (agent.session_input_tokens
+          // and friends), not what this attempt cost, so it must not be attached per attempt:
+          // a plausible wrong number is worse than an absent one.
+          await project(() => projection.complete({ ...reply, usage: undefined }))
           await closeTurn({ kind: 'completed' })
         }
         await checkpoint(gateway)
