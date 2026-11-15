@@ -6,6 +6,7 @@ import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { appendReferences } from './session-reference.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 import { prepareContent } from './attachments.js'
 
@@ -370,9 +371,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
       // Skill instructions stay separate from the owner's unchanged human message.
       const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
       // Instructions lead, so no leading `/name` survives for Pi to re-parse as its own command.
-      const prompt = request.instructions?.length
-        ? `${request.instructions.join('\n\n')}\n\n${kept || 'Follow the skill instructions above.'}`
-        : text
+      // A cited conversation follows the human message, exactly where dsh puts its snapshot.
+      const prompt = [request.instructions?.length ? request.instructions.join('\n\n') : undefined,
+        request.instructions?.length ? (kept || 'Follow the skill instructions above.') : text,
+        ...(request.references ?? [])].filter(part => part !== undefined && part !== '').join('\n\n')
       if (!text.trim()) throw refuse('Pi needs nonempty text')
       running = true
       let stopEvents
@@ -426,6 +428,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
               ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))] },
           { surfaceOp: 'append' })
           appendSkillInvocations(session, request)
+          appendReferences(session, request)
         }
         const frames = []
         const observed = []

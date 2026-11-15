@@ -5,6 +5,7 @@ import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { appendReferences } from './session-reference.js'
 import { prepareContent } from './attachments.js'
 
 // dsh draws a Markdown image with a local path; Hermes otherwise prints a bare path.
@@ -183,7 +184,8 @@ export function createRuntime(ctx, config, deps, emit) {
     const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
     // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
     // dsh renders Markdown images from local paths; Hermes has no other way to know that.
-    const prompt = [DISPLAY_NOTE, ...(request.instructions ?? []), kept].filter(Boolean).join('\n\n')
+    // A cited conversation follows the human message, exactly where dsh puts its snapshot.
+    const prompt = [DISPLAY_NOTE, ...(request.instructions ?? []), kept, ...(request.references ?? [])].filter(Boolean).join('\n\n')
     if (!text.trim()) throw refuse('prompt content must include non-whitespace text')
     running = true
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
@@ -220,6 +222,7 @@ export function createRuntime(ctx, config, deps, emit) {
             ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))],
         }, { surfaceOp: 'append' })
         appendSkillInvocations(session, request)
+        appendReferences(session, request)
       }
       const publish = frame => emit({ ...frame, revision: ++revision })
       const frames = []
