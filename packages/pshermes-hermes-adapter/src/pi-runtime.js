@@ -439,7 +439,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
           // dsh's Trajectory reads the system prompt from this event; without it Pi's
           // request header and system nodes stay empty even though Pi rendered one.
           if (observedContext?.systemPrompt) {
+            // dsh's v4 decoder requires a producer-owned source kind on every durable message and
+            // refuses 'plugin'; 'system-prompt' is the kind dsh itself uses for the rendered prompt.
             session.append('system/message', { turn, step: 1, message: { id: randomUUID(), role: 'system',
+              source: { kind: 'system-prompt' },
               content: [{ type: 'text', text: observedContext.systemPrompt }] } }, { surfaceOp: 'append' })
           }
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
