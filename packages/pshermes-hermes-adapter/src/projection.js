@@ -205,6 +205,15 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       return { turn, text: text.length > 1_000_000 ? text.slice(0, 1_000_000 - notice.length) + notice : text }
     },
     /**
+     * Open the turn's first step.
+     *
+     * dsh's v4 decoder refuses a durable message that does not match an open turn and step, so a
+     * caller that must record a message before any model output has to open the step first.
+     */
+    openStep() {
+      return open()
+    },
+    /**
      * Record diagnostics the runtime reported for the attempt in flight.
      *
      * Kept separately from `complete` because a tool-only or failing attempt settles through a

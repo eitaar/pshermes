@@ -1538,3 +1538,20 @@ test('compaction refuses when native history changed outside the view', async ()
     assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
   } finally { h.runtime.dispose() }
 })
+
+test('the recorded system prompt sits inside an open step, not between turn and step', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    // dsh's v4 decoder refuses a message that does not match an open turn and step, so the
+    // system node must come after step/start or the whole stored log is unreadable.
+    const order = h.shared.events.filter(event => ['turn/start', 'step/start', 'system/message', 'user/message'].includes(event.type)).map(event => event.type)
+    assert.equal(order[0], 'turn/start')
+    assert.ok(order.indexOf('step/start') < order.indexOf('system/message'),
+      `system/message must follow an open step, got ${order.join(',')}`)
+  } finally { h.runtime.dispose() }
+})

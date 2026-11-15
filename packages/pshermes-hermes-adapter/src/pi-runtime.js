@@ -470,6 +470,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
           // dsh's Trajectory reads the system prompt from this event; without it Pi's
           // request header and system nodes stay empty even though Pi rendered one.
           if (observedContext?.systemPrompt) {
+            // The step must already be open: dsh's v4 decoder refuses a durable message that
+            // does not match an open turn and step, which makes the whole log unreadable.
+            projection.openStep()
             // dsh's v4 decoder requires a producer-owned source kind on every durable message and
             // refuses 'plugin'; 'system-prompt' is the kind dsh itself uses for the rendered prompt.
             session.append('system/message', { turn, step: 1, message: { id: randomUUID(), role: 'system',
