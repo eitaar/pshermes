@@ -1372,3 +1372,31 @@ test('the reported system prompt is exposed as observed context, not inferred', 
     assert.equal(settings.nativeContext.truncated, false)
   } finally { h.runtime.dispose() }
 })
+
+test('the rendered system prompt is recorded so Trajectory can show what Pi sent', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'], capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const system = h.shared.events.filter(event => event.type === 'system/message')
+    assert.equal(system.length, 1, 'the turn records the system prompt Pi rendered')
+    assert.equal(system[0].data.message.content[0].text, 'You are Pi.')
+    assert.equal(system[0].data.turn, 1)
+    // The owner's message still follows it, so the surface order stays truthful.
+    const order = h.shared.events.filter(event => ['system/message', 'user/message'].includes(event.type)).map(event => event.type)
+    assert.deepEqual(order, ['system/message', 'user/message'])
+  } finally { h.runtime.dispose() }
+})
+
+test('a turn without a reported prompt records no system node rather than inventing one', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    assert.equal(h.shared.events.some(event => event.type === 'system/message'), false)
+  } finally { h.runtime.dispose() }
+})

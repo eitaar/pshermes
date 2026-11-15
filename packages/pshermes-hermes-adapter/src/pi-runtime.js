@@ -436,6 +436,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
           if (started) return
           started = true
           session.append('turn/start', { turn })
+          // dsh's Trajectory reads the system prompt from this event; without it Pi's
+          // request header and system nodes stay empty even though Pi rendered one.
+          if (observedContext?.systemPrompt) {
+            session.append('system/message', { turn, step: 1, message: { id: randomUUID(), role: 'system',
+              content: [{ type: 'text', text: observedContext.systemPrompt }] } }, { surfaceOp: 'append' })
+          }
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
             // dsh renders admitted attachments from these parts; text alone hides them.
             // The durable message keeps the owner's original text, including citation URIs.
