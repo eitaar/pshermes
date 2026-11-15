@@ -32,3 +32,30 @@ export function classifyFailure(error) {
   const matched = PATTERNS.find(([pattern]) => pattern.test(message))
   return { code: matched ? matched[1] : 'unknown', message }
 }
+
+/**
+ * This turn's own token counts, as the difference against a session-cumulative baseline.
+ *
+ * Hermes reports `session_input_tokens` and friends, which grow for the whole session. dsh sums
+ * whatever it is given, so forwarding a cumulative value would stack the entire session again on
+ * every turn. A difference can be wrong when compaction or a concurrent task moved the total, so
+ * a shrinking or unmeasurable count yields `undefined` rather than a fabricated figure.
+ *
+ * @param cumulative - `{input, output}` as reported at the end of the turn.
+ * @param baseline - the same shape recorded when the turn started, or `undefined` on a first turn.
+ * @returns `{input, output}` for this turn, or `undefined` when it cannot be measured.
+ */
+export function turnUsageDelta(cumulative, baseline) {
+  if (cumulative === null || typeof cumulative !== 'object') return undefined
+  const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  const input = number(cumulative.input)
+  const output = number(cumulative.output)
+  if (input === undefined || output === undefined) return undefined
+  // A session that started before this runtime existed already has counts; without a baseline
+  // recorded at turn start, the cumulative total is not this turn's.
+  const baseInput = baseline === undefined ? 0 : number(baseline.input)
+  const baseOutput = baseline === undefined ? 0 : number(baseline.output)
+  if (baseInput === undefined || baseOutput === undefined) return undefined
+  if (input < baseInput || output < baseOutput) return undefined
+  return { input: input - baseInput, output: output - baseOutput }
+}

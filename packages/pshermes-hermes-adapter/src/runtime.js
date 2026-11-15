@@ -7,6 +7,7 @@ import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { appendReferences, omittedNotice } from './session-reference.js'
 import { prepareContent } from './attachments.js'
+import { turnUsageDelta } from './diagnostics.js'
 
 // dsh draws a Markdown image with a local path; Hermes otherwise prints a bare path.
 const DISPLAY_NOTE = 'このチャットは Markdown の ![説明](絶対パス) を画像として表示する。'
@@ -39,6 +40,10 @@ export function createRuntime(ctx, config, deps, emit) {
   let cancelCause
   let rejectActive
   let submitted = false
+  // Hermes reports session-cumulative token counts, so a turn's own cost is the difference
+  // against this baseline. dsh sums whatever it is given, so forwarding the cumulative value
+  // would stack the whole session again on every turn.
+  let usageBaseline
   let monitor
   let retryMs = 500
   let outage = false
@@ -193,6 +198,7 @@ export function createRuntime(ctx, config, deps, emit) {
       omittedNotice(request.notices)].filter(Boolean).join('\n\n')
     if (!text.trim()) throw refuse('prompt content must include non-whitespace text')
     running = true
+    // The baseline survives between turns: it is the session total as of the last turn's end.
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
     submitted = false
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
@@ -301,9 +307,15 @@ export function createRuntime(ctx, config, deps, emit) {
           await closeTurn({ kind: 'aborted', reason: cancelCause ?? { kind: 'user' } })
         } else {
           // Hermes reports session-cumulative usage on message.complete (agent.session_input_tokens
-          // and friends), not what this attempt cost, so it must not be attached per attempt:
-          // a plausible wrong number is worse than an absent one.
-          await project(() => projection.complete({ ...reply, usage: undefined }))
+          // and friends). Only the difference belongs on this attempt, and it is labelled a
+          // difference because it is not the provider's own per-attempt figure.
+          const delta = turnUsageDelta(reply.usage, usageBaseline)
+          // The cumulative count at the end of this turn is the baseline for the next one, so a
+          // resumed runtime compares against what Hermes had already spent.
+          if (typeof reply.usage?.input === 'number' && typeof reply.usage?.output === 'number') {
+            usageBaseline = { input: reply.usage.input, output: reply.usage.output }
+          }
+          await project(() => projection.complete({ ...reply, usage: delta, usageSource: 'delta' }))
           await closeTurn({ kind: 'completed' })
         }
         await checkpoint(gateway)

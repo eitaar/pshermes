@@ -106,7 +106,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
   }
-  const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs) => {
+  const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs, source) => {
     if (!active) return
     const state = active
     // Final argument mapping must match the advertised call and its saved stream.
@@ -124,7 +124,12 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     // that cannot attribute usage omits the field; the panel must never read a zero instead of
     // "unknown", which is why nothing is synthesised here.
     const buckets = usageBuckets(usage)
-    if (buckets !== undefined) data.usage = buckets
+    if (buckets !== undefined) {
+      data.usage = buckets
+      // A difference is not the provider's own per-attempt figure, so it says so rather than
+      // passing itself off as native.
+      if (source !== undefined) data.usageSource = source
+    }
     // The runtime's own measurement of the model call. A runtime that reports none leaves the
     // field off; substituting a pshermes receipt time here would present transport as inference.
     if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
@@ -236,7 +241,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       } else if (type === 'message.interim' && typeof payload.text === 'string' && payload.text) {
         beforeAssistant()
         setText(payload.text)
-        settle({ kind: 'stop' }, false, payload.usage, payload.durationMs)
+        settle({ kind: 'stop' }, false, payload.usage, payload.durationMs, payload.usageSource)
       } else if (type === 'tool.start') startTool(payload)
       else if (type === 'tool.complete') {
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
@@ -262,7 +267,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         open()
         setText(payload.text)
       }
-      settle({ kind: 'stop' }, false, payload.usage, payload.durationMs)
+      settle({ kind: 'stop' }, false, payload.usage, payload.durationMs, payload.usageSource)
     },
     fail(error) {
       settle({ kind: 'error', failure: classifyFailure(error) }, true)

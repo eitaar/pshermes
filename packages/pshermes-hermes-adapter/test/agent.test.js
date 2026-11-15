@@ -1133,21 +1133,61 @@ test('Hermes manual compaction refuses an unknown-outcome turn', async () => {
   } finally { await h.dispose() }
 })
 
-test('Hermes never reports its session-cumulative usage as this attempt’s cost', async () => {
-  const h = await host()
+test('Hermes reports this turn’s tokens as a difference, labelled as one', async () => {
+  // The gateway only carries session totals. dsh sums what it is given, so the cumulative value
+  // itself must never be forwarded: each turn would stack the whole session's tokens again.
+  const shared = state()
+  const h = await host(shared)
   try {
     h.agent.followup(message('go'))
     await tick()
     h.delta('answer')
-    // The gateway carries session totals on message.complete; attributing them to this attempt
-    // would state a cost the attempt did not incur.
-    h.complete('answer')
+    h.complete('answer', { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 })
     await h.agent.whenIdle()
     const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
     assert.ok(settled, 'the reply settled')
-    assert.equal('usage' in settled.data, false, 'no per-attempt figure is invented')
+    // First turn: the session started at zero, so the difference is the whole amount.
+    assert.deepEqual(settled.data.usage, { inputTokens: 12808, outputTokens: 9 })
+    assert.equal(settled.data.usageSource, 'delta', 'a difference never claims to be native')
+  } finally { await h.dispose() }
+})
+
+test('a second Hermes turn reports only its own tokens, not the running total', async () => {
+  const shared = state()
+  const h = await host(shared)
+  try {
+    h.agent.followup(message('one'))
+    await tick()
+    h.complete('one', { model: 'gpt-6-sol', input: 1000, output: 10, total: 1010, calls: 1 })
+    await h.agent.whenIdle()
+    h.agent.followup(message('two'))
+    await tick()
+    // The gateway's cumulative input grew to 1500; this turn only spent 500.
+    h.complete('two', { model: 'gpt-6-sol', input: 1500, output: 25, total: 1525, calls: 2 })
+    await h.agent.whenIdle()
+    const settlements = h.shared.events.filter(event => event.type === 'assistant/message')
+    const second = settlements.at(-1)
+    assert.deepEqual(second.data.usage, { inputTokens: 500, outputTokens: 15 })
+  } finally { await h.dispose() }
+})
+
+test('a Hermes turn whose cumulative usage went backwards reports no figure', async () => {
+  const shared = state()
+  const h = await host(shared)
+  try {
+    h.agent.followup(message('one'))
+    await tick()
+    h.complete('one', { model: 'gpt-6-sol', input: 1000, output: 10, total: 1010, calls: 1 })
+    await h.agent.whenIdle()
+    h.agent.followup(message('two'))
+    await tick()
+    // Compaction can shrink the running total; a negative difference is not a measurement.
+    h.complete('two', { model: 'gpt-6-sol', input: 400, output: 5, total: 405, calls: 2 })
+    await h.agent.whenIdle()
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.equal('usage' in settled.data, false, 'a negative difference is never reported')
     const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
-    assert.equal(end.data.usageAccounting.complete, false, 'the turn total is honestly incomplete')
+    assert.equal(end.data.usageAccounting.complete, false)
   } finally { await h.dispose() }
 })
 
