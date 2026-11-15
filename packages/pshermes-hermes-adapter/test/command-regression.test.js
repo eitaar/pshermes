@@ -54,3 +54,18 @@ test('refresh does not resurrect disposed command registrations after a late cat
   await refresh
   assert.deepEqual(definitions, [])
 })
+
+test('Pi transport forwards the context observer report instead of dropping it', () => {
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  child.stdin = new Writable({ write(_data, _encoding, callback) { callback() } })
+  child.kill = () => child.emit('exit', 1)
+  const reports = []
+  connectPi(child, { onContext: report => reports.push(report) })
+  child.emit('message', { type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'] })
+  // An unknown or auth-only message must not be mistaken for context.
+  child.emit('message', { type: 'pshermes/siwc-ready', provider: 'openai' })
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].systemPrompt, 'You are Pi.')
+  child.emit('exit', 0)
+})

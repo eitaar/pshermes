@@ -1357,3 +1357,46 @@ test('a history mismatch is not repairable by only changing the route', async ()
     assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
   } finally { restored.runtime.dispose() }
 })
+
+test('the reported system prompt is exposed as observed context, not inferred', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    assert.equal((await h.runtime.readSettings()).nativeContext, undefined, 'nothing is claimed before Pi reports')
+    // Exactly what the child extension sends over IPC.
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'], capturedAt: 1, truncated: false })
+    const settings = await h.runtime.readSettings()
+    assert.equal(settings.nativeContext.systemPrompt, 'You are Pi.')
+    assert.deepEqual(settings.nativeContext.toolNames, ['read'])
+    assert.equal(settings.nativeContext.truncated, false)
+  } finally { h.runtime.dispose() }
+})
+
+test('the rendered system prompt is recorded so Trajectory can show what Pi sent', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'], capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const system = h.shared.events.filter(event => event.type === 'system/message')
+    assert.equal(system.length, 1, 'the turn records the system prompt Pi rendered')
+    assert.equal(system[0].data.message.content[0].text, 'You are Pi.')
+    assert.equal(system[0].data.turn, 1)
+    // The owner's message still follows it, so the surface order stays truthful.
+    const order = h.shared.events.filter(event => ['system/message', 'user/message'].includes(event.type)).map(event => event.type)
+    assert.deepEqual(order, ['system/message', 'user/message'])
+  } finally { h.runtime.dispose() }
+})
+
+test('a turn without a reported prompt records no system node rather than inventing one', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    assert.equal(h.shared.events.some(event => event.type === 'system/message'), false)
+  } finally { h.runtime.dispose() }
+})
