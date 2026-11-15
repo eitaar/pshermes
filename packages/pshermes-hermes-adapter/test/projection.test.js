@@ -146,3 +146,26 @@ test('a failed attempt keeps the usage it already reported', () => {
   assert.deepEqual(settled.data.usage, { inputTokens: 700, outputTokens: 5 })
   assert.deepEqual(projections.accounting(), { attributed: 1, unattributed: 0, complete: true })
 })
+
+test('a text-plus-tool response counts as one attributed attempt, not one plus a gap', () => {
+  const { projections } = harness()
+  // Pi reports usage once per assistant message; the tool execution that follows is the same
+  // model call's presentation, not a second attempt that reported nothing.
+  projections.observe({ usage: { input: 100, output: 10 } })
+  projections.accept('message.interim', { text: 'let me read', usage: { input: 100, output: 10 } })
+  projections.accept('tool.start', { tool_id: 't1', name: 'read', nativeArgs: { path: 'a' } })
+  projections.accept('tool.complete', { tool_id: 't1', name: 'read', result_text: 'ok' })
+  projections.observe({ usage: { input: 200, output: 20 } })
+  projections.accept('message.interim', { text: 'done', usage: { input: 200, output: 20 } })
+  assert.deepEqual(projections.accounting(), { attributed: 2, unattributed: 0, complete: true })
+})
+
+test('a runtime that reports no usage still counts each settlement it makes', () => {
+  const { projections } = harness()
+  // Hermes settles a tool-first response before its final message, and neither carries usage,
+  // so both must be counted as unattributed rather than collapsed into one.
+  projections.accept('tool.start', { tool_id: 't1', name: 'read', nativeArgs: { path: 'a' } })
+  projections.accept('tool.complete', { tool_id: 't1', name: 'read', result_text: 'ok' })
+  projections.complete({ text: 'done' })
+  assert.deepEqual(projections.accounting(), { attributed: 0, unattributed: 2, complete: false })
+})

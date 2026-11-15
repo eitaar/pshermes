@@ -42,6 +42,10 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
   // Pi reports usage on every assistant message, including tool-only and failing ones, so
   // forwarding it only through the non-empty-text path would drop it.
   let pending
+  // True once a runtime reports native attempts itself. Counting then happens per report, since
+  // one native message can settle more than once (its text, then the tools it asked for) and
+  // those settlements are one attempt, not an attempt plus a gap.
+  let nativeAttempts = false
   let reasoningSeen = false
   const tools = new Map()
 
@@ -143,10 +147,13 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       emit({ type: 'end', attemptId: state.attemptId, index: state.index, outcome: { kind: 'abandoned' } })
       throw error
     } finally { active = undefined }
-    // Counted only now: a settlement the log refused stores nothing for dsh to fold, so
-    // claiming it would report a total that does not exist.
-    if (buckets !== undefined) attributed += 1
-    else unattributed += 1
+    // Counted only now, and only for a runtime that does not report its own attempts: a
+    // settlement the log refused stores nothing for dsh to fold, so claiming it would report a
+    // total that does not exist.
+    if (!nativeAttempts) {
+      if (buckets !== undefined) attributed += 1
+      else unattributed += 1
+    }
     emit({ type: 'end', attemptId: state.attemptId, index: state.index,
       outcome: { kind: 'committed', eventType, seq: event.seq } })
     // Batch parallel calls into one step: Chat keeps only its last assistant
@@ -208,6 +215,9 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       // applied after open(), which clears the slot, or they would be dropped with it.
       open()
       pending = { ...pending, ...diagnostics }
+      nativeAttempts = true
+      if (usageBuckets(diagnostics?.usage) !== undefined) attributed += 1
+      else unattributed += 1
     },
     accept(type, payload) {
       if (type === 'message.delta') delta('text', payload.text)
