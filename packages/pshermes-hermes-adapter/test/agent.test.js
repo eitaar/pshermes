@@ -1096,7 +1096,11 @@ test('an unreadable citation is reported instead of sending an empty reference',
     // The message still reaches the model, but no snapshot block claims it was included.
     assert.ok(submission)
     assert.doesNotMatch(submission.params.text, /<referenced-sessions>/)
-    assert.match(submission.params.text, /@Gone/, 'the owner sees which citation did not resolve')
+    assert.match(submission.params.text, /@Gone/, 'the model sees which citation did not resolve')
+    // The model must be told it lacks that context instead of answering from an absence.
+    assert.match(submission.params.text, /Cited conversations not included/)
+    assert.match(submission.params.text, /not found/)
+
     h.complete()
     await h.agent.whenIdle()
   } finally { await h.dispose() }

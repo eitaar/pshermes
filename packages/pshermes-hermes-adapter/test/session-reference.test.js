@@ -114,3 +114,34 @@ test('nothing is recorded when no reference was included', async () => {
   appendReferences({ append: (...args) => appended.push(args) }, { references: [], included: [] })
   assert.equal(appended.length, 0)
 })
+
+test('an omitted citation tells the model it lacks that context', async () => {
+  const { omittedNotice } = await import('../src/session-reference.js')
+  assert.equal(omittedNotice([]), undefined, 'nothing to say when every citation resolved')
+  assert.equal(omittedNotice(undefined), undefined)
+  const block = omittedNotice(['Gone: session "x" not found'])
+  assert.match(block, /not included/)
+  assert.match(block, /Do not answer from them/)
+  assert.match(block, /Gone: session "x" not found/)
+})
+
+test('an unreadable citation keeps the owner’s URI in the durable message', async () => {
+  const payload = Buffer.from('session-gone').toString('base64url')
+  const text = `see @[Gone](dsh-session:${payload})`
+  const { references, parts, original } = await readMentions([{ type: 'text', text }], { reference })
+  assert.deepEqual(references.map(entry => entry.sessionId), ['session-gone'])
+  assert.equal(parts[0].text, 'see @Gone', 'the model sees a readable label')
+  assert.equal(original[0].text, text, 'the stored text keeps the citation URI')
+})
+
+test('the durable message text is the owner’s original, not the model-facing label', async () => {
+  // Mirrors the expression both runtimes use when they build `user/message`.
+  const durableText = (original, text) => original === undefined ? text
+    : (original ?? []).filter(part => part?.type === 'text' && typeof part.text === 'string')
+      .map(part => part.text).join('\n') || text
+  const payload = Buffer.from('session-a').toString('base64url')
+  const typed = `look at @[Plans](dsh-session:${payload}) now`
+  const { parts, original } = await readMentions([{ type: 'text', text: typed }], { reference })
+  assert.equal(durableText(original, parts[0].text), typed)
+  assert.equal(durableText(undefined, parts[0].text), parts[0].text, 'a message without citations is unchanged')
+})

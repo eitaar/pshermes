@@ -45,7 +45,7 @@ export async function readMentions(content, deps = {}) {
     for (const entry of parsed.references ?? []) if (!references.some(seen => seen.sessionId === entry.sessionId)) references.push(entry)
     parts.push({ ...part, text: parsed.text })
   }
-  return { references, parts }
+  return { references, parts, original: content }
 }
 
 /**
@@ -71,9 +71,9 @@ export async function retainSnapshot(sessionQuery, sessionId, signal, maxBytes) 
     if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
     const message = event.data?.message ?? event.data
     const role = message?.role
-    const text = Array.isArray(message?.content)
-      ? message.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
-      : typeof message?.content === 'string' ? message.content : ''
+    const blocks = Array.isArray(message?.content) ? message.content : []
+    const text = typeof message?.content === 'string' ? message.content
+      : blocks.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
     if ((role === 'user' || role === 'assistant') && text) conversation.push({ role, text })
   }
   const data = () => ({ sessionId, conversation })
@@ -137,4 +137,22 @@ export function appendReferences(session, request) {
     source: { kind: 'session-reference', sessionIds: [...request.included] },
     content: [{ type: 'text', text }],
   }, { surfaceOp: 'append' })
+}
+
+/**
+ * Tell the model which citations it does not have.
+ *
+ * A message citing a conversation that could not be read must not look as if
+ * the snapshot were present; the model would then answer from an absence it
+ * cannot see. Rendered after the human message so it reads as a check on it.
+ *
+ * @param notices - `label: reason` lines for citations that were omitted.
+ * @returns the notice block, or `undefined` when every citation resolved.
+ */
+export function omittedNotice(notices) {
+  if (!(notices ?? []).length) return undefined
+  return ['## Cited conversations not included',
+    'You do not have the following cited conversations. Do not answer from them;',
+    'if the request depends on them, say what is missing.',
+    ...(notices ?? []).map(line => `- ${line}`)].join('\n')
 }
