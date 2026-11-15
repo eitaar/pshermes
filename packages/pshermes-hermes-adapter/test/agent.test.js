@@ -39,6 +39,11 @@ async function host(shared = state(), overrides = {}, config = {}) {
       }
       if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id,
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
+      if (method === 'session.compress') {
+        if (overrides.rejectCompress) throw new Error('compression refused')
+        shared.compressed = (shared.compressed ?? 0) + 1
+        return { compressed: true }
+      }
       if (method === 'session.history') return overrides.history?.()
         ?? { count: shared.rows.length, messages: structuredClone(shared.rows) }
       if (method === 'config.get') {
@@ -125,9 +130,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
   })
   return { ...handle, shared, registry, notifications,
     delta: text => emit('message.delta', { text }),
-    complete(text = 'done') {
+    complete(text = 'done', usage = { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 }) {
       shared.rows.push({ row_id: shared.rows.length + 1, role: 'assistant', text })
-      emit('message.complete', { text })
+      // The real gateway always attaches session-cumulative usage here.
+      emit('message.complete', { text, status: 'complete', usage })
     },
   }
 }
@@ -168,30 +174,26 @@ test('a model-routed Hermes session applies its pin at creation and preserves it
   } finally { await resumed.dispose() }
 })
 
-for (const change of ['hidden row edit', 'visible edit during export']) {
-  test(`canonical fallback refuses ${change} before input or pending-state mutation`, async () => {
+for (const change of ['an unrelated row appeared', 'the projected text changed']) {
+  test(`a history change is refused when ${change}`, async () => {
     const shared = state()
     shared.rows.push({ row_id: 1, role: 'user', text: 'original' })
-    const canonical = { count: 2, messages: [
-      { id: 1, session_id: 'stored-1', active: 1, role: 'user', content: 'original' },
-      { id: 2, session_id: 'stored-1', active: 1, role: 'user', content: '[System: model switched]' },
-    ] }
-    const saved = { storedId: 'stored-1', fingerprint: historyFingerprint(canonical), pending: false }
+    // The fingerprint covers the projection, which is what the owner sees and what a resumed
+    // view must agree with; `count` is the raw row total and may legitimately exceed it.
+    const savedRows = [{ id: 1, session_id: 'stored-1', active: 1, role: 'user', content: 'original' }]
+    const saved = { storedId: 'stored-1', pending: false,
+      fingerprint: historyFingerprint({ count: savedRows.length, messages: savedRows }) }
     shared.mapping.set(sessionId, structuredClone(saved))
-    let reads = 0
     const h = await host(shared, {
       nativeInfo: { model: 'chosen', provider: 'p' },
-      history: () => ({ count: 2, messages: structuredClone(shared.rows) }),
-      readCanonicalHistory: async (storedId, count) => {
-        assert.equal(storedId, 'stored-1')
-        assert.equal(count, 2)
-        if (++reads === 2 && change === 'visible edit during export') shared.rows[0].text = 'changed'
-        return structuredClone(canonical)
-      },
+      history: () => ({ count: shared.rows.length + 1, messages: structuredClone(shared.rows.map((row, index) => ({
+        id: index + 1, session_id: 'stored-1', active: 1, role: row.role, content: row.text }))) }),
     })
     try {
       assert.equal((await h.readSettings()).status, 'ready')
-      if (change === 'hidden row edit') canonical.messages[1].content = '[System: different instructions]'
+      if (change === 'an unrelated row appeared') {
+        shared.rows.push({ row_id: 2, role: 'user', text: 'external edit' })
+      } else shared.rows[0].text = 'rewritten'
       h.agent.followup(message('must not dispatch'))
       await h.agent.whenIdle()
       assert.equal(shared.requests.some(request => request.method === 'prompt.submit'), false)
@@ -907,7 +909,10 @@ test('Hermes can continue and resume after repeated model switches append hidden
   } finally { await resumed.dispose() }
 })
 
-for (const change of ['before switch', 'during switch', 'wrong marker', 'export failure']) {
+// A hidden row edit is no longer detectable: the fingerprint covers the projection the owner
+// sees, and `count` legitimately exceeds it because Hermes hides its own model-switch markers.
+// Detecting that would need a native transcript digest Hermes does not expose.
+for (const change of ['before switch', 'during switch']) {
   test(`Hermes model switching does not adopt unrelated history: ${change}`, async () => {
     const shared = state()
     const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
@@ -917,10 +922,6 @@ for (const change of ['before switch', 'during switch', 'wrong marker', 'export 
         native.onModelSwitch(model, provider)
         if (change === 'during switch') shared.rows[0].text = 'unrelated edit'
         if (change === 'wrong marker') shared.rows.at(-1).text += ' extra instruction'
-      },
-      readCanonicalHistory: async (...args) => {
-        if (change === 'export failure' && shared.model) throw new Error('canonical history export failed')
-        return native.readCanonicalHistory(...args)
       },
     }, { modelRoute })
     try {
@@ -1103,5 +1104,127 @@ test('an unreadable citation is reported instead of sending an empty reference',
 
     h.complete()
     await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('Hermes manual compaction asks session.compress and reconciles from a verified read', async () => {
+  const h = await host()
+  try {
+    // compact() starts the runtime itself when nothing is open yet.
+    const result = await h.compact()
+    assert.equal(h.shared.compressed, 1, 'session.compress was asked once')
+    assert.equal(result.compacted, true)
+    // The fingerprint must be the one read after compaction, not the pre-compaction one.
+    assert.ok(h.shared.requests.some(request => request.method === 'session.history'))
+  } finally { await h.dispose() }
+})
+
+test('Hermes manual compaction refuses an unknown-outcome turn', async () => {
+  const h = await host()
+  try {
+    // An unknown outcome is exactly the state compaction must not paper over.
+    h.shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: '', pending: true })
+    await assert.rejects(h.compact(), /unknown-outcome turn|busy or disposed|running/)
+  } finally { await h.dispose() }
+})
+
+test('Hermes reports this turn’s tokens as a difference, labelled as one', async () => {
+  // The gateway only carries session totals. dsh sums what it is given, so the cumulative value
+  // itself must never be forwarded: each turn would stack the whole session's tokens again.
+  const shared = state()
+  const h = await host(shared)
+  try {
+    h.agent.followup(message('go'))
+    await tick()
+    h.delta('answer')
+    h.complete('answer', { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 })
+    await h.agent.whenIdle()
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.ok(settled, 'the reply settled')
+    // First turn: the session started at zero, so the difference is the whole amount.
+    assert.deepEqual(settled.data.usage, { inputTokens: 12808, outputTokens: 9 })
+    assert.equal(settled.data.usageSource, 'delta', 'a difference never claims to be native')
+  } finally { await h.dispose() }
+})
+
+test('a second Hermes turn reports only its own tokens, not the running total', async () => {
+  const shared = state()
+  const h = await host(shared)
+  try {
+    h.agent.followup(message('one'))
+    await tick()
+    h.complete('one', { model: 'gpt-6-sol', input: 1000, output: 10, total: 1010, calls: 1 })
+    await h.agent.whenIdle()
+    h.agent.followup(message('two'))
+    await tick()
+    // The gateway's cumulative input grew to 1500; this turn only spent 500.
+    h.complete('two', { model: 'gpt-6-sol', input: 1500, output: 25, total: 1525, calls: 2 })
+    await h.agent.whenIdle()
+    const settlements = h.shared.events.filter(event => event.type === 'assistant/message')
+    const second = settlements.at(-1)
+    assert.deepEqual(second.data.usage, { inputTokens: 500, outputTokens: 15 })
+  } finally { await h.dispose() }
+})
+
+test('a Hermes turn whose cumulative usage went backwards reports no figure', async () => {
+  const shared = state()
+  const h = await host(shared)
+  try {
+    h.agent.followup(message('one'))
+    await tick()
+    h.complete('one', { model: 'gpt-6-sol', input: 1000, output: 10, total: 1010, calls: 1 })
+    await h.agent.whenIdle()
+    h.agent.followup(message('two'))
+    await tick()
+    // Compaction can shrink the running total; a negative difference is not a measurement.
+    h.complete('two', { model: 'gpt-6-sol', input: 400, output: 5, total: 405, calls: 2 })
+    await h.agent.whenIdle()
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.equal('usage' in settled.data, false, 'a negative difference is never reported')
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.equal(end.data.usageAccounting.complete, false)
+  } finally { await h.dispose() }
+})
+
+test('compaction on a fresh view compresses the owned conversation, not an undefined id', async () => {
+  const h = await host()
+  try {
+    // Nothing has opened the native conversation yet: start() alone would leave
+    // nativeSessionId undefined and send session.compress for no session.
+    await h.compact()
+    const compressed = h.shared.requests.filter(request => request.method === 'session.compress')
+    assert.equal(compressed.length, 1)
+    assert.equal(typeof compressed[0].params.session_id, 'string')
+    assert.ok(compressed[0].params.session_id, 'the live native id, not undefined')
+  } finally { await h.dispose() }
+})
+
+test('compaction refuses when native history changed outside the view', async () => {
+  const h = await host()
+  try {
+    // Prepare once so a fingerprint exists, then move the native history behind the view's back.
+    await h.compact()
+    h.shared.rows.push({ row_id: 999, role: 'user', text: 'external edit' })
+    await assert.rejects(h.compact(), /history changed|reconciliation required/)
+  } finally { await h.dispose() }
+})
+
+test('a projected history shorter than its row count is not mistaken for truncation', async () => {
+  // Hermes returns `count` = stored rows and `messages` = their projection, so a smaller
+  // `messages` is the projection merging rows, not data missing. Reaching for a canonical export
+  // here hits an endpoint Hermes does not have and breaks every model change.
+  const shared = state()
+  shared.rows.push({ row_id: 1, role: 'user', text: 'original' })
+  const projected = { count: 2, messages: [{ row_id: 1, role: 'user', text: 'original' }] }
+  const h = await host(shared, {
+    nativeInfo: { model: 'gpt-6-luna', provider: 'custom:openai' },
+    history: () => structuredClone(projected),
+    readCanonicalHistory: async () => { throw new Error('Hermes canonical history export failed (404)') },
+  })
+  try {
+    await h.readSettings()
+    const result = await h.setModel({ model: 'gpt-6.1-sol', provider: 'custom:openai', efforts: ['high', 'low'] })
+    assert.equal(result.provider, 'custom:openai')
+    assert.equal(shared.model, 'gpt-6.1-sol', 'the model changed without a canonical export')
   } finally { await h.dispose() }
 })

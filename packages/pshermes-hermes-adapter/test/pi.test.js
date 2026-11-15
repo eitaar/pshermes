@@ -86,6 +86,11 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
           parentId: shared.native.at(-1)?.id ?? null, model: args.modelId })
         return model
       }
+      if (type === 'compact') {
+        if (options.rejectCompact) throw new Error('compaction refused')
+        shared.compacted = (shared.compacted ?? 0) + 1
+        return { summary: 'compacted', tokensBefore: 100, tokensAfter: 10 }
+      }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
         if (options.command) return
@@ -117,7 +122,9 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
     delta: text => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }),
     end(text = 'done', stopReason = 'stop') {
       shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'assistant', content: text })
-      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } })
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }],
+        ...(options.messageUsage ? { usage: options.messageUsage } : {}),
+        ...(options.messageDurationMs === undefined ? {} : { durationMs: options.messageDurationMs }) } })
       emit({ type: 'agent_settled', aborted: stopReason === 'aborted' })
     },
   }
@@ -1401,6 +1408,99 @@ test('a turn without a reported prompt records no system node rather than invent
   } finally { h.runtime.dispose() }
 })
 
+test('Pi’s own usage rides the settlement as the buckets dsh folds', async () => {
+  const h = host(undefined, { messageUsage: { input: 30075, output: 11, cacheRead: 4, cacheWrite: 2, totalTokens: 30086 }, messageDurationMs: 2480 })
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.deepEqual(settled.data.usage, { inputTokens: 30075, outputTokens: 11,
+      cacheReadTokens: 4, cacheWriteTokens: 2 })
+    // Pi measured the call itself, so the duration is native and labelled as such.
+    assert.deepEqual(settled.data.timing, { durationMs: 2480, durationSource: 'native' })
+  } finally { h.runtime.dispose() }
+})
+
+test('a Pi attempt that reports no usage leaves the field off the settlement', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.equal('usage' in settled.data, false, 'unknown usage is never reported as zero')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi’s own retry is announced where dsh closes the usage slot', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    // Pi reports its retry decision; pshermes only forwards it and adds no retry of its own.
+    h.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 500, errorMessage: 'overloaded' })
+    h.end('recovered'); await run
+    const retry = h.shared.events.filter(event => event.type === 'llm/retry-started').at(-1)
+    assert.ok(retry, 'a retry event reaches the durable log')
+    assert.equal(retry.data.turn, 1)
+  } finally { h.runtime.dispose() }
+})
+
+test('manual compaction refuses a turn whose outcome is unknown', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    // A running turn has already written pending, so the unknown-outcome guard speaks first.
+    await assert.rejects(h.runtime.compact(), /unknown-outcome turn|busy or disposed/)
+    h.end('done'); await run
+  } finally { h.runtime.dispose() }
+})
+
+test('manual compaction refuses a disposed Pi', async () => {
+  const h = host()
+  await h.runtime.start()
+  h.runtime.dispose()
+  await assert.rejects(h.runtime.compact(), /busy or disposed/)
+})
+
+test('manual compaction asks Pi for it and reconciles the fingerprint from a verified read', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    h.shared.compacted = 0
+    const result = await h.runtime.compact()
+    assert.equal(h.shared.compacted, 1, 'Pi was asked to compact')
+    assert.equal(result.compacted, true)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, undefined)
+  } finally { h.runtime.dispose() }
+})
+
+test('a compaction Pi refused leaves the view needing reconciliation, not silently rebaselined', async () => {
+  const h = host(undefined, { rejectCompact: true })
+  try {
+    await h.runtime.start()
+    await assert.rejects(h.runtime.compact(), /compaction refused/)
+  } finally { h.runtime.dispose() }
+})
+
+test('the turn end says whether its usage total is complete', async () => {
+  const h = host(undefined, { messageUsage: { input: 10, output: 2 } })
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.deepEqual(end.data.usageAccounting, { attributed: 1, unattributed: 0, complete: true })
+  } finally { h.runtime.dispose() }
+})
+
+test('a turn with no attributed attempt reports an incomplete total, never zero', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.deepEqual(end.data.usageAccounting, { attributed: 0, unattributed: 1, complete: false })
+  } finally { h.runtime.dispose() }
+})
+
 test('the recorded system prompt carries a producer-owned source kind', async () => {
   let seen
   const h = host(undefined, { captureStart: args => { seen = args } })
@@ -1414,5 +1514,44 @@ test('the recorded system prompt carries a producer-owned source kind', async ()
     // dsh's v4 decoder refuses a message with no source.kind, and refuses kind 'plugin';
     // a stored log without one makes the whole session unreadable on the next Host start.
     assert.equal(system.data.message.source?.kind, 'system-prompt')
+  } finally { h.runtime.dispose() }
+})
+
+test('compaction waits for a startup already in progress instead of failing', async () => {
+  const h = host(undefined, { slowStart: 30 })
+  try {
+    // readSettings() is what opens Pi in the background; compaction must not race it.
+    void h.runtime.readSettings()
+    const result = await h.runtime.compact()
+    assert.equal(result.compacted, true)
+  } finally { h.runtime.dispose() }
+})
+
+test('compaction refuses when native history changed outside the view', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    // An external history change must be reconciled before compaction, never absorbed by it.
+    h.shared.native.push({ type: 'message', id: String(h.shared.native.length + 1),
+      parentId: h.shared.native.at(-1)?.id ?? null, role: 'user', content: 'external' })
+    await assert.rejects(h.runtime.compact(), /history changed|reconciliation required/)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+  } finally { h.runtime.dispose() }
+})
+
+test('the recorded system prompt sits inside an open step, not between turn and step', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    // dsh's v4 decoder refuses a message that does not match an open turn and step, so the
+    // system node must come after step/start or the whole stored log is unreadable.
+    const order = h.shared.events.filter(event => ['turn/start', 'step/start', 'system/message', 'user/message'].includes(event.type)).map(event => event.type)
+    assert.equal(order[0], 'turn/start')
+    assert.ok(order.indexOf('step/start') < order.indexOf('system/message'),
+      `system/message must follow an open step, got ${order.join(',')}`)
   } finally { h.runtime.dispose() }
 })

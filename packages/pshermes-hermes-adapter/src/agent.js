@@ -201,5 +201,5 @@ export async function mountAgent(ctx, config, deps) {
     if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
     return value
   }, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
-    discard: runtime.discard?.bind(runtime), respondUI: runtime.respondUI }
+    discard: runtime.discard?.bind(runtime), compact: runtime.compact?.bind(runtime), respondUI: runtime.respondUI }
 }

@@ -7,6 +7,7 @@ import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { appendReferences, omittedNotice } from './session-reference.js'
 import { prepareContent } from './attachments.js'
+import { turnUsageDelta } from './diagnostics.js'
 
 // dsh draws a Markdown image with a local path; Hermes otherwise prints a bare path.
 const DISPLAY_NOTE = 'このチャットは Markdown の ![説明](絶対パス) を画像として表示する。'
@@ -39,6 +40,10 @@ export function createRuntime(ctx, config, deps, emit) {
   let cancelCause
   let rejectActive
   let submitted = false
+  // Hermes reports session-cumulative token counts, so a turn's own cost is the difference
+  // against this baseline. dsh sums whatever it is given, so forwarding the cumulative value
+  // would stack the whole session again on every turn.
+  let usageBaseline
   let monitor
   let retryMs = 500
   let outage = false
@@ -103,17 +108,10 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const history = async gateway => {
     const params = { session_id: nativeSessionId }
-    const projected = await gateway.request('session.history', params)
-    if (Array.isArray(projected?.messages) && Number.isSafeInteger(projected.count)
-      && projected.count > projected.messages.length && gateway.readCanonicalHistory) {
-      const canonical = await gateway.readCanonicalHistory(nativeStoredId, projected.count)
-      const after = await gateway.request('session.history', params)
-      if (JSON.stringify(after) !== JSON.stringify(projected)) {
-        throw new Error('Hermes canonical history changed during export; recovery required')
-      }
-      return canonical
-    }
-    return projected
+    // `count` is the number of stored history rows and `messages` is the projection of those rows,
+    // so a smaller `messages` is the projection doing its job (merging, hiding), not truncation.
+    // The fingerprint therefore covers the projection itself, and nothing is fetched to pad it.
+    return gateway.request('session.history', params)
   }
   const prepare = async gateway => {
     nativePreparing ??= (async () => {
@@ -193,6 +191,7 @@ export function createRuntime(ctx, config, deps, emit) {
       omittedNotice(request.notices)].filter(Boolean).join('\n\n')
     if (!text.trim()) throw refuse('prompt content must include non-whitespace text')
     running = true
+    // The baseline survives between turns: it is the session total as of the last turn's end.
     cancelCause = request.signal?.aborted ? request.signal.reason ?? { kind: 'user' } : undefined
     submitted = false
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
@@ -257,7 +256,7 @@ export function createRuntime(ctx, config, deps, emit) {
       const closeTurn = async reason => {
         if (!started || closed) return
         projection.closeStep()
-        session.append('turn/end', { turn, reason })
+        session.append('turn/end', { turn, usageAccounting: projection.accounting(), reason })
         closed = true
         await ctx.sessions.flush(session)
       }
@@ -300,7 +299,17 @@ export function createRuntime(ctx, config, deps, emit) {
           await project(() => projection.abort(cancelCause ?? { kind: 'user' }))
           await closeTurn({ kind: 'aborted', reason: cancelCause ?? { kind: 'user' } })
         } else {
-          await project(() => projection.complete(reply))
+          // Hermes reports session-cumulative usage on message.complete (agent.session_input_tokens
+          // and friends). Only the difference belongs on this attempt, and it is labelled a
+          // difference because it is not the provider's own per-attempt figure.
+          const delta = turnUsageDelta(reply.usage, usageBaseline)
+          // The cumulative count at the end of this turn is the baseline for the next one, so a
+          // resumed runtime compares against what Hermes had already spent.
+          if (typeof reply.usage?.input === 'number' && typeof reply.usage?.output === 'number') {
+            usageBaseline = { input: reply.usage.input, output: reply.usage.output,
+              ...(delta?.cumulativeCacheRead === undefined ? {} : { cacheRead: delta.cumulativeCacheRead }) }
+          }
+          await project(() => projection.complete({ ...reply, usage: delta, usageSource: 'delta' }))
           await closeTurn({ kind: 'completed' })
         }
         await checkpoint(gateway)
@@ -356,6 +365,35 @@ export function createRuntime(ctx, config, deps, emit) {
     async steer() {
       throw new Error('Hermes steering requires display.busy_input_mode=steer; queued follow-ups are supported instead')
     },
+    /**
+     * Ask Hermes to compress the conversation.
+     *
+     * As with Pi, compaction rewrites native history, so the fingerprint is taken from a
+     * verified read afterwards. A refusal keeps the view needing reconciliation.
+     */
+    async compact() {
+      const saved = mappings?.get(sessionId)
+      if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
+      if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
+      running = true
+      try {
+        // start() only connects the gateway; prepare() is what resumes or creates the native
+        // conversation and verifies its identity and fingerprint, so compression needs both.
+        const connected = await start()
+        await prepare(connected)
+        if (mappings?.get(sessionId)?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
+        // prepare() is memoised, so an already-prepared view skips its verification. Compaction
+        // rewrites history, so the current native identity is compared here too: an unrelated
+        // change must be reconciled rather than absorbed by the post-compaction fingerprint.
+        if (historyFingerprint(await history(connected)) !== mappings?.get(sessionId)?.fingerprint) {
+          throw new Error('Hermes canonical history changed; view reconciliation required before compaction')
+        }
+        const result = await connected.request('session.compress', { session_id: nativeSessionId })
+        // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
+        await mappings.put(sessionId, { ...mappings.get(sessionId), fingerprint: historyFingerprint(await history(connected)), pending: false })
+        return { compacted: true, ...(result ?? {}) }
+      } finally { running = false }
+    },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
     async discard() {
       const saved = mappings?.get(sessionId)
@@ -401,12 +439,10 @@ export function createRuntime(ctx, config, deps, emit) {
         const snapshot = async () => {
           const current = await history(gateway)
           const fingerprint = historyFingerprint(current)
-          const canonical = gateway.readCanonicalHistory
-            ? await gateway.readCanonicalHistory(nativeStoredId, current.count) : current
           if (historyFingerprint(await history(gateway)) !== fingerprint) {
             throw new Error('Hermes history changed during model selection; reconciliation required')
           }
-          return { fingerprint, messages: canonical.messages }
+          return { fingerprint, messages: current.messages }
         }
         const before = await snapshot()
         const saved = mappings?.get(sessionId)

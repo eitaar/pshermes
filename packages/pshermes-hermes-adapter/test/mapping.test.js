@@ -3,8 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { historyFingerprint } from '../src/mapping.js'
 
-test('canonical history must be complete and its fingerprint detects edits', () => {
-  assert.throws(() => historyFingerprint({ count: 2, messages: [] }), /incomplete/)
+test('a history fingerprint covers the projection and detects edits', () => {
+  assert.throws(() => historyFingerprint({ count: 2 }), /no history/)
+  // Hermes hides its own rows from the projection, so a projection shorter than `count` is
+  // the normal case, not missing history.
+  assert.equal(typeof historyFingerprint({ count: 5, messages: [{ row_id: 1, role: 'user', text: 'a' }] }), 'string')
   const original = { count: 1, messages: [{ row_id: 1, role: 'user', text: 'original' }] }
   assert.equal(historyFingerprint(original), historyFingerprint(structuredClone(original)))
   assert.notEqual(historyFingerprint(original), historyFingerprint({ count: 1, messages: [{ ...original.messages[0], text: 'changed' }] }))

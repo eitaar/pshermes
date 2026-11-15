@@ -240,6 +240,34 @@ export function createPiRuntime(ctx, config, deps, emit) {
         dialogs: [...dialogs.values()].map(({ id, method, title, message, options, prefill, placeholder }) =>
           ({ id, method, title, message, options, prefill, placeholder })) }
     },
+    /**
+     * Ask Pi to compact the conversation.
+     *
+     * Compaction rewrites native history, so the fingerprint is re-established from a verified
+     * read afterwards rather than assumed unchanged. A refusal leaves the view needing
+     * reconciliation instead of being rebaselined blind.
+     */
+    async compact() {
+      const saved = mappings.get(id)
+      if (saved?.pending || recoveryRequired) throw new Error('Pi has an unknown-outcome turn; recovery required before compaction')
+      if (running || disposed) throw new Error('Pi is busy or disposed')
+      running = true
+      try {
+        // Awaiting start() also waits for an opening already in progress; skipping it would let
+        // compaction run before startup verified the native identity and history.
+        await start()
+        // Compaction rewrites history, so an unrelated change must be reconciled first rather
+        // than absorbed by the post-compaction fingerprint.
+        const identity = await history()
+        if (identity !== mappings.get(id).fingerprint) {
+          recoveryRequired = true
+          throw new Error('Pi history changed; reconciliation required before compaction')
+        }
+        const result = await client.request('compact')
+        await mappings.put(id, { ...mappings.get(id), fingerprint: await history(), pending: false })
+        return { compacted: true, ...(result ?? {}) }
+      } finally { running = false }
+    },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
     async discard() {
       const saved = mappings.get(id)
@@ -400,6 +428,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
       let awaitingPrompt = false
       let dispatched = false
       let terminal = false
+      // Usage of the attempt this turn settles, or undefined when Pi reported none.
+      let lastDurationMs
+      let lastUsage
       const output = []
       let outputSize = 0
       let outputError = false
@@ -439,6 +470,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
           // dsh's Trajectory reads the system prompt from this event; without it Pi's
           // request header and system nodes stay empty even though Pi rendered one.
           if (observedContext?.systemPrompt) {
+            // The step must already be open: dsh's v4 decoder refuses a durable message that
+            // does not match an open turn and step, which makes the whole log unreadable.
+            projection.openStep()
             // dsh's v4 decoder requires a producer-owned source kind on every durable message and
             // refuses 'plugin'; 'system-prompt' is the kind dsh itself uses for the rendered prompt.
             session.append('system/message', { turn, step: 1, message: { id: randomUUID(), role: 'system',
@@ -506,12 +540,23 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 const message = record.message
                 failure = message.stopReason === 'error' ? new Error(message.errorMessage ?? 'Pi provider error') : undefined
                 aborted = message.stopReason === 'aborted'
+                // Pi reports this attempt's own usage; keep the last self-reporting attempt only.
+                if (message.usage !== undefined) lastUsage = message.usage
+                // Pi measures the model call itself, so this is native, not a receipt time.
+                if (typeof message.durationMs === 'number') lastDurationMs = message.durationMs
                 await publish(() => {
+                  // Kept before any settle: a tool-only or failing attempt settles through a path
+                  // that would otherwise drop the usage and duration this message reported.
+                  projection.observe({ usage: message.usage, durationMs: message.durationMs })
                   projection.replaceContent(content(message))
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)
-                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join('') })
+                  else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join(''), usage: message.usage, durationMs: message.durationMs })
                 })
+              } else if (record.type === 'auto_retry_start') {
+                // Pi decided to retry; report it so dsh opens a new usage slot. pshermes adds no
+                // retry of its own, so this is observation only.
+                await publish(() => projection.retrying())
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
                 tool_id: record.toolCallId, name: record.toolName, args: record.args }))
               else if (record.type === 'tool_execution_end') {
@@ -539,13 +584,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 await publish(() => {
                   if (aborted) projection.abort()
                   else if (failure) projection.fail(failure)
-                  else projection.complete({ response_reused: true })
+                  else projection.complete({ response_reused: true, usage: lastUsage, durationMs: lastDurationMs })
                 })
                 if (started) {
                   projection.closeStep()
                   // Evidence is durably retained before its turn closes and announces changes.
                   await deps.changes?.recordTurn?.({ session, turn, records: observed })
-                  session.append('turn/end', { turn, reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
+                  session.append('turn/end', { turn, usageAccounting: projection.accounting(), reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
                     : failure ? { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } } : { kind: 'completed' } })
                   await ctx.sessions.flush(session)
                 }

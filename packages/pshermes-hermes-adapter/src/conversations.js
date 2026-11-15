@@ -7,7 +7,7 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
-  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard }) {
+  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
@@ -203,7 +203,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         if (/unknown|recovery/i.test(error?.message ?? '')) {
           return Response.json({ error: `${harness} needs reconciliation before its model can change` }, { status: 409, headers })
         }
-        return Response.json({ error: `Could not confirm the ${harness} model; the view keeps its native model` }, { status: 503, headers })
+        // The reason matters for diagnosis: a swallowed message hides a history mismatch, a
+        // provider refusal and an internal fault behind one sentence.
+        return Response.json({ error: `Could not confirm the ${harness} model; the view keeps its native model`,
+          reason: String(error?.message ?? error) }, { status: 503, headers })
       }
     },
   }), `pshermes-${harness}.model-route`)
@@ -235,6 +238,35 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
     },
   }), `pshermes-${harness}.discard-route`)
+  if (compact) ctx.effect(() => ctx.connection.fetch.register({
+    path: `${basePath}/compact`, methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      const headers = { 'cache-control': 'no-store' }
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+        return Response.json({ error: 'Expected application/json' }, { status: 415, headers })
+      }
+      let input
+      try { input = await request.json() } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400, headers })
+      }
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => key !== 'sessionId')
+        || typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 256) {
+        return Response.json({ error: 'Expected one sessionId' }, { status: 400, headers })
+      }
+      if (!mappings.views().some(([id]) => id === input.sessionId)) {
+        return Response.json({ error: `Not an owned ${harness} view` }, { status: 404, headers })
+      }
+      try {
+        const result = await compact(input.sessionId)
+        if (!result) throw new Error('View unavailable')
+        return Response.json(result, { headers })
+      } catch (error) {
+        // A refusal is a state problem, not a failure: the view stays exactly as it was.
+        return Response.json({ error: error?.message ?? `Could not compact this ${harness} view` }, { status: 409, headers })
+      }
+    },
+  }), `pshermes-${harness}.compact-route`)
   if (respondUI) ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/ui-response`, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
