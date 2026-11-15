@@ -169,3 +169,13 @@ test('a runtime that reports no usage still counts each settlement it makes', ()
   projections.complete({ text: 'done' })
   assert.deepEqual(projections.accounting(), { attributed: 0, unattributed: 2, complete: false })
 })
+
+test('a cache-hit rate rides beside the counts instead of inside them', () => {
+  const { projections, appended } = harness()
+  projections.accept('message.delta', { text: 'answer' })
+  projections.complete({ usage: { input: 500, output: 10, cacheHitPct: 2 } })
+  const settled = settledOf(appended)
+  assert.deepEqual(settled.data.usage, { inputTokens: 500, outputTokens: 10, cacheHitPct: 2 })
+  // dsh's bucketsFrom reads only the four token fields, so the rate cannot be mistaken for one.
+  assert.equal(settled.data.usage.cacheReadTokens, undefined)
+})

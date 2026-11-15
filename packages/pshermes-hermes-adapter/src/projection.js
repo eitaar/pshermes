@@ -126,6 +126,9 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     const buckets = usageBuckets(usage)
     if (buckets !== undefined) {
       data.usage = buckets
+      // A runtime that can only report a rate keeps it beside the counts rather than folded into
+      // them; dsh has no rate field, so this rides as an extra observation.
+      if (typeof usage.cacheHitPct === 'number') data.usage.cacheHitPct = usage.cacheHitPct
       // A difference is not the provider's own per-attempt figure, so it says so rather than
       // passing itself off as native.
       if (source !== undefined) data.usageSource = source
