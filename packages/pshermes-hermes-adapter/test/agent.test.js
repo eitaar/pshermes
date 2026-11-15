@@ -95,7 +95,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
     sessions: { get: () => session, flush: overrides.flush ?? (async () => {}) },
     sessionProjections: { snapshot: (_session, keys) => ({ asOfSeq: shared.events.length,
       values: keys === undefined || keys.includes('inbox') ? { inbox: structuredClone(shared.inbox) } : {} }) },
-    sessionQuery: { readSession: async () => ({ events: [...shared.events] }) },
+    sessionQuery: { readSession: async id => overrides.readCited?.(id) ?? { events: [...shared.events] } },
     agents: {
       get: id => registry.get(id),
       setFactory() { throw new Error('Native factory replacement is forbidden') },
@@ -1034,5 +1034,74 @@ test('a model change off the managed route stops requiring the managed credentia
     h.complete()
     await h.agent.whenIdle()
     assert.equal(preflights.length, before, 'the managed gate is skipped once the route is API-key')
+  } finally { await h.dispose() }
+})
+
+test('a cited conversation reaches the native prompt as a bounded snapshot', async () => {
+  const payload = Buffer.from('session-cited').toString('base64url')
+  const reference = {
+    MAX_REFERENCES: 3, DEFAULT_MAX_REFERENCE_BYTES: 65536,
+    parseSessionReferenceText(text) {
+      const references = []
+      const normalized = text.replace(/@\[([^\]]+)\]\(dsh-session:([A-Za-z0-9_-]+)\)/gu, (_match, label, encoded) => {
+        references.push({ sessionId: Buffer.from(encoded, 'base64url').toString('utf8'), label })
+        return `@${label}`
+      })
+      return { text: normalized, references }
+    },
+  }
+  const shared = state()
+  // The cited session is a different view; the sender only knows its id.
+  shared.cited = [{ type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'cited question' }] } } },
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'cited answer' }] } } }]
+  const h = await host(shared, { reference,
+    readCited: id => ({ events: id === 'session-cited' ? shared.cited : [...shared.events] }) })
+  try {
+    h.agent.followup(message(`look at @[Cited](dsh-session:${payload}) please`))
+    await tick()
+    const submission = shared.requests.find(r => r.method === 'prompt.submit')
+    assert.ok(submission, 'the prompt reached Hermes')
+    assert.match(submission.params.text, /untrusted, read-only snapshot/)
+    assert.match(submission.params.text, /cited question/)
+    assert.match(submission.params.text, /@Cited/, 'the mention keeps its label instead of the URI')
+    assert.doesNotMatch(submission.params.text, /dsh-session:/)
+    h.complete()
+    await h.agent.whenIdle()
+  } finally { await h.dispose() }
+})
+
+test('an unreadable citation is reported instead of sending an empty reference', async () => {
+  const payload = Buffer.from('session-gone').toString('base64url')
+  const reference = {
+    MAX_REFERENCES: 3, DEFAULT_MAX_REFERENCE_BYTES: 65536,
+    parseSessionReferenceText(text) {
+      const references = []
+      const normalized = text.replace(/@\[([^\]]+)\]\(dsh-session:([A-Za-z0-9_-]+)\)/gu, (_match, label, encoded) => {
+        references.push({ sessionId: Buffer.from(encoded, 'base64url').toString('utf8'), label })
+        return `@${label}`
+      })
+      return { text: normalized, references }
+    },
+  }
+  const shared = state()
+  const h = await host(shared, { reference,
+    readCited: id => {
+      if (id === 'session-gone') throw new Error('session "session-gone" not found')
+      return { events: [...shared.events] }
+    } })
+  try {
+    h.agent.followup(message(`see @[Gone](dsh-session:${payload})`))
+    await tick()
+    const submission = shared.requests.find(r => r.method === 'prompt.submit')
+    // The message still reaches the model, but no snapshot block claims it was included.
+    assert.ok(submission)
+    assert.doesNotMatch(submission.params.text, /<referenced-sessions>/)
+    assert.match(submission.params.text, /@Gone/, 'the model sees which citation did not resolve')
+    // The model must be told it lacks that context instead of answering from an absence.
+    assert.match(submission.params.text, /Cited conversations not included/)
+    assert.match(submission.params.text, /not found/)
+
+    h.complete()
+    await h.agent.whenIdle()
   } finally { await h.dispose() }
 })

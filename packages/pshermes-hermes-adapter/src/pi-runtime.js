@@ -6,6 +6,7 @@ import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { appendReferences, omittedNotice } from './session-reference.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 import { prepareContent } from './attachments.js'
 
@@ -367,12 +368,18 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (recoveryRequired || mappings.get(id)?.pending) throw refuse('Previous Pi history or outcome is unknown; recovery required, no resend')
       const prepared = await prepareInput({ sessionId: id, content: request.content, signal: request.signal })
       const text = prepared.text
+      // A citation normalized to `@label` only for the model; the owner's text is what is stored.
+      const durableText = request.original === undefined ? text
+        : (request.original ?? []).filter(part => part?.type === 'text' && typeof part.text === 'string')
+          .map(part => part.text).join('\n') || text
       // Skill instructions stay separate from the owner's unchanged human message.
       const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
       // Instructions lead, so no leading `/name` survives for Pi to re-parse as its own command.
-      const prompt = request.instructions?.length
-        ? `${request.instructions.join('\n\n')}\n\n${kept || 'Follow the skill instructions above.'}`
-        : text
+      // A cited conversation follows the human message, exactly where dsh puts its snapshot.
+      // A citation that could not be read is named, so the model never assumes it saw that context.
+      const prompt = [request.instructions?.length ? request.instructions.join('\n\n') : undefined,
+        request.instructions?.length ? (kept || 'Follow the skill instructions above.') : text,
+        ...(request.references ?? []), omittedNotice(request.notices)].filter(part => part !== undefined && part !== '').join('\n\n')
       if (!text.trim()) throw refuse('Pi needs nonempty text')
       running = true
       let stopEvents
@@ -422,10 +429,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
           session.append('turn/start', { turn })
           session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user', rpcId: request.requestId },
             // dsh renders admitted attachments from these parts; text alone hides them.
-            content: [{ type: 'text', text },
+            // The durable message keeps the owner's original text, including citation URIs.
+            content: [{ type: 'text', text: durableText },
               ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))] },
           { surfaceOp: 'append' })
           appendSkillInvocations(session, request)
+          appendReferences(session, request)
         }
         const frames = []
         const observed = []

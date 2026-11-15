@@ -4,6 +4,7 @@ import { createRuntime } from './runtime.js'
 import { mountSkillCatalog } from './skill-catalog.js'
 import { mountRuntimeCommands } from './runtime-commands.js'
 import { skillInstructions } from './skill-invocation.js'
+import { readMentions, referenceContext } from './session-reference.js'
 import { askPiQuestion } from './pi-questions.js'
 
 /** A narrow native-runtime handle, not a replacement dsh inference loop. */
@@ -49,9 +50,31 @@ export async function mountAgent(ctx, config, deps) {
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
         const asked = await skillInstructions(ctx, agent, message.content, signal, skillDeps)
+        // A cited conversation must reach the external model as its snapshot; the native
+        // pre-step hook that normally does this never runs here.
+        // The durable human message keeps the owner's original text and its citation URIs;
+        // only the model-facing text is normalized to `@label`.
+        let cited = { references: [], parts: message.content, original: message.content }
+        if ((message.content ?? []).some(part => part?.type === 'text' && typeof part.text === 'string'
+          && part.text.includes('dsh-session:'))) {
+          try {
+            cited = await readMentions(message.content, deps.reference ? { reference: deps.reference } : {})
+          } catch (error) {
+            // A malformed mention must not send a prompt that hides it.
+            error.notDispatched = true
+            throw error
+          }
+        }
+        const quoted = cited.references.length
+          ? await referenceContext(ctx, cited.references, signal, deps.reference ? { reference: deps.reference } : {})
+          : { blocks: [], included: [], unavailable: [] }
+        // A citation that could not be read must reach the model and the owner, not vanish.
+        const notices = quoted.unavailable.map(entry => `${entry.label}: ${entry.reason}`)
+        for (const notice of notices) deps.onError?.(new Error(`Cited conversation omitted: ${notice}`))
         // Pi answers `handled` to a leading `/name`, so the prompt must not keep the gesture.
-        return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
-          instructions: asked.instructions, gestures: asked.names })
+        return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: cited.parts, signal,
+          original: cited.original, notices, instructions: asked.instructions, gestures: asked.names,
+          references: quoted.blocks, included: quoted.included })
       })
       .catch(error => {
         // A refusal before the native hand-off means the message is still undelivered: keep it pending.
