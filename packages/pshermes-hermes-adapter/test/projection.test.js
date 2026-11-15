@@ -38,3 +38,29 @@ test('a partial usage sample keeps only the buckets it actually reports', () => 
   projections.complete({ usage: { input: 10, output: 2, totalTokens: 12 } })
   assert.deepEqual(settledOf(appended).data.usage, { uncachedInputTokens: 10, outputTokens: 2 })
 })
+
+test('a retried attempt is announced where dsh closes the usage slot', () => {
+  const { projections, appended } = harness()
+  // dsh's tokenUsage projection reads turn and step from this event to drop the failed slot,
+  // so a retry adds to the total instead of replacing the attempt it retried.
+  projections.retrying()
+  const retry = appended.filter(event => event.type === 'llm/retry-started').at(-1)
+  assert.deepEqual(retry.data, { turn: 1, step: 0 })
+})
+
+test('a retry inside an open step announces that step, not the next one', () => {
+  const { projections, appended } = harness()
+  projections.accept('message.delta', { text: 'partial' })
+  projections.retrying()
+  const retry = appended.filter(event => event.type === 'llm/retry-started').at(-1)
+  assert.deepEqual(retry.data, { turn: 1, step: 1 })
+})
+
+test('a failed attempt keeps the category the runtime reported', () => {
+  const { projections, appended } = harness()
+  projections.accept('message.delta', { text: 'partial' })
+  const error = Object.assign(new Error('quota exhausted'), { code: 'quota' })
+  projections.fail(error)
+  const settled = appended.filter(event => event.type === 'assistant/message').at(-1)
+  assert.deepEqual(settled.data.failure, { code: 'quota', message: 'quota exhausted' })
+})

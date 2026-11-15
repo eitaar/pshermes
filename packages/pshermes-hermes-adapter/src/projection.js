@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { classifyFailure } from './diagnostics.js'
 
 /**
  * One attempt's provider-reported usage, in dsh's token buckets.
@@ -114,6 +115,9 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         source: { kind: 'model', provider: harness, model: nativeSessionId }, content,
       }
       if (interrupted) data.interrupted = true
+      // A failed attempt keeps its category on the durable record; an owner diagnosing a turn
+      // needs to tell a quota refusal from a timeout after the fact.
+      if (reason.kind === 'error' && reason.failure !== undefined) data.failure = reason.failure
     }
     let event
     try {
@@ -209,7 +213,19 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       settle({ kind: 'stop' }, false, payload.usage)
     },
     fail(error) {
-      settle({ kind: 'error', failure: { code: 'UNKNOWN', message: String(error?.message ?? error) } }, true)
+      settle({ kind: 'error', failure: classifyFailure(error) }, true)
+    },
+    /**
+     * Announce that the runtime is retrying the attempt in flight.
+     *
+     * dsh's tokenUsage projection closes its slot on this event so the retried attempt adds
+     * to the total rather than replacing the attempt it retried. pshermes never retries
+     * anything itself; this only reports a decision the native runtime already made.
+     */
+    retrying() {
+      // The slot to close belongs to the attempt being retried, which is the step in flight or
+      // the last settled one; either way it is the counter's current value.
+      session.append('llm/retry-started', { turn, step })
     },
     abort() {
       settle({ kind: 'aborted', failure: { code: 'ABORTED', message: 'Stopped by request' } }, true)

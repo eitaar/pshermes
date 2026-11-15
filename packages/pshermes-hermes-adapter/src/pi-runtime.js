@@ -513,6 +513,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
                   else if (failure) projection.fail(failure)
                   else projection.accept('message.interim', { text: content(message).filter(part => part.type === 'text').map(part => part.text).join(''), usage: message.usage })
                 })
+              } else if (record.type === 'auto_retry_start') {
+                // Pi decided to retry; report it so dsh opens a new usage slot. pshermes adds no
+                // retry of its own, so this is observation only.
+                await publish(() => projection.retrying())
               } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
                 tool_id: record.toolCallId, name: record.toolName, args: record.args }))
               else if (record.type === 'tool_execution_end') {

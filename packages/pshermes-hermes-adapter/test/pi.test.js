@@ -1422,3 +1422,16 @@ test('a Pi attempt that reports no usage leaves the field off the settlement', a
     assert.equal('usage' in settled.data, false, 'unknown usage is never reported as zero')
   } finally { h.runtime.dispose() }
 })
+
+test('Pi’s own retry is announced where dsh closes the usage slot', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    // Pi reports its retry decision; pshermes only forwards it and adds no retry of its own.
+    h.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 500, errorMessage: 'overloaded' })
+    h.end('recovered'); await run
+    const retry = h.shared.events.filter(event => event.type === 'llm/retry-started').at(-1)
+    assert.ok(retry, 'a retry event reaches the durable log')
+    assert.equal(retry.data.turn, 1)
+  } finally { h.runtime.dispose() }
+})
