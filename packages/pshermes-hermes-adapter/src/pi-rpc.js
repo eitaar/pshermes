@@ -14,7 +14,7 @@ const AUTH_EXTENSION = fileURLToPath(new URL('./pi-auth-extension.js', import.me
 const CONTEXT_EXTENSION = fileURLToPath(new URL('./pi-context-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
-export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
+export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, onContext, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
   if (centralAuthentication && (!agentDir || modelRoute.provider !== 'openai')) throw new Error('Managed ChatGPT requires its dedicated Pi configuration and OpenAI route')
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
   // A configured cliPath or managedRoot can point at a release the user's Pi has
@@ -22,11 +22,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   // contract: pick the first configured or default install whose current-version is
   // 1.4.0 or newer and whose CLI exists, then let the RPC handshake verify it.
   const cli = await resolvePiCli({ cliPath, roots: [root, process.env.PI_MANAGED_INSTALL_ROOT, join(homedir(), '.pi', 'agent', 'install')] })
-  const args = [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
-    '--extension', CHANGE_EXTENSION,
-    '--extension', CONTEXT_EXTENSION,
-    ...(centralAuthentication ? ['--no-extensions', '--no-mcp', '--extension', AUTH_EXTENSION] : []),
-    '--provider', modelRoute.provider, '--model', modelRoute.model]
+  const args = piChildArgs({ cli, sessionId, sessionFile, modelRoute, centralAuthentication })
   const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
   for (const key of Object.keys(childEnv)) {
     // Never let the launching Pi session's identity leak into a managed child: its own
@@ -44,7 +40,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   // which used to be discarded. Keep a bounded, redacted tail for the refusal.
   let stderrTail = ''
   child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000) })
-  const client = connectPi(child, { onUI, onExit })
+  const client = connectPi(child, { onUI, onExit, onContext })
   try {
     const ready = centralAuthentication ? waitForAuthentication(child, modelRoute, () => stderrTail) : Promise.resolve()
     await ready
@@ -57,6 +53,22 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
 }
 
 const piCliIn = (root, version) => join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
+
+/**
+ * The argv for one pshermes-owned Pi child.
+ *
+ * A managed child loads only the extensions named after `--no-extensions`, so every
+ * pshermes observer must be named there as well. Naming one before that flag silently
+ * disables it, which is how the context report first went missing.
+ *
+ * @returns argv including the resolved CLI path.
+ */
+export function piChildArgs({ cli, sessionId, sessionFile, modelRoute, centralAuthentication = false }) {
+  const observers = ['--extension', CHANGE_EXTENSION, '--extension', CONTEXT_EXTENSION]
+  return [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
+    ...(centralAuthentication ? ['--no-extensions', '--no-mcp', ...observers, '--extension', AUTH_EXTENSION] : observers),
+    '--provider', modelRoute.provider, '--model', modelRoute.model]
+}
 
 /** Semver triple compare: 1.3.10 is older than 1.4.0, which digit concatenation gets wrong. */
 export function atLeastVersion(version, minimum) {
