@@ -174,30 +174,26 @@ test('a model-routed Hermes session applies its pin at creation and preserves it
   } finally { await resumed.dispose() }
 })
 
-for (const change of ['hidden row edit', 'visible edit during export']) {
-  test(`canonical fallback refuses ${change} before input or pending-state mutation`, async () => {
+for (const change of ['an unrelated row appeared', 'the projected text changed']) {
+  test(`a history change is refused when ${change}`, async () => {
     const shared = state()
     shared.rows.push({ row_id: 1, role: 'user', text: 'original' })
-    const canonical = { count: 2, messages: [
-      { id: 1, session_id: 'stored-1', active: 1, role: 'user', content: 'original' },
-      { id: 2, session_id: 'stored-1', active: 1, role: 'user', content: '[System: model switched]' },
-    ] }
-    const saved = { storedId: 'stored-1', fingerprint: historyFingerprint(canonical), pending: false }
+    // The fingerprint covers the projection, which is what the owner sees and what a resumed
+    // view must agree with; `count` is the raw row total and may legitimately exceed it.
+    const savedRows = [{ id: 1, session_id: 'stored-1', active: 1, role: 'user', content: 'original' }]
+    const saved = { storedId: 'stored-1', pending: false,
+      fingerprint: historyFingerprint({ count: savedRows.length, messages: savedRows }) }
     shared.mapping.set(sessionId, structuredClone(saved))
-    let reads = 0
     const h = await host(shared, {
       nativeInfo: { model: 'chosen', provider: 'p' },
-      history: () => ({ count: 2, messages: structuredClone(shared.rows) }),
-      readCanonicalHistory: async (storedId, count) => {
-        assert.equal(storedId, 'stored-1')
-        assert.equal(count, 2)
-        if (++reads === 2 && change === 'visible edit during export') shared.rows[0].text = 'changed'
-        return structuredClone(canonical)
-      },
+      history: () => ({ count: shared.rows.length + 1, messages: structuredClone(shared.rows.map((row, index) => ({
+        id: index + 1, session_id: 'stored-1', active: 1, role: row.role, content: row.text }))) }),
     })
     try {
       assert.equal((await h.readSettings()).status, 'ready')
-      if (change === 'hidden row edit') canonical.messages[1].content = '[System: different instructions]'
+      if (change === 'an unrelated row appeared') {
+        shared.rows.push({ row_id: 2, role: 'user', text: 'external edit' })
+      } else shared.rows[0].text = 'rewritten'
       h.agent.followup(message('must not dispatch'))
       await h.agent.whenIdle()
       assert.equal(shared.requests.some(request => request.method === 'prompt.submit'), false)
@@ -913,7 +909,10 @@ test('Hermes can continue and resume after repeated model switches append hidden
   } finally { await resumed.dispose() }
 })
 
-for (const change of ['before switch', 'during switch', 'wrong marker', 'export failure']) {
+// A hidden row edit is no longer detectable: the fingerprint covers the projection the owner
+// sees, and `count` legitimately exceeds it because Hermes hides its own model-switch markers.
+// Detecting that would need a native transcript digest Hermes does not expose.
+for (const change of ['before switch', 'during switch']) {
   test(`Hermes model switching does not adopt unrelated history: ${change}`, async () => {
     const shared = state()
     const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
@@ -923,10 +922,6 @@ for (const change of ['before switch', 'during switch', 'wrong marker', 'export 
         native.onModelSwitch(model, provider)
         if (change === 'during switch') shared.rows[0].text = 'unrelated edit'
         if (change === 'wrong marker') shared.rows.at(-1).text += ' extra instruction'
-      },
-      readCanonicalHistory: async (...args) => {
-        if (change === 'export failure' && shared.model) throw new Error('canonical history export failed')
-        return native.readCanonicalHistory(...args)
       },
     }, { modelRoute })
     try {
@@ -1211,5 +1206,25 @@ test('compaction refuses when native history changed outside the view', async ()
     await h.compact()
     h.shared.rows.push({ row_id: 999, role: 'user', text: 'external edit' })
     await assert.rejects(h.compact(), /history changed|reconciliation required/)
+  } finally { await h.dispose() }
+})
+
+test('a projected history shorter than its row count is not mistaken for truncation', async () => {
+  // Hermes returns `count` = stored rows and `messages` = their projection, so a smaller
+  // `messages` is the projection merging rows, not data missing. Reaching for a canonical export
+  // here hits an endpoint Hermes does not have and breaks every model change.
+  const shared = state()
+  shared.rows.push({ row_id: 1, role: 'user', text: 'original' })
+  const projected = { count: 2, messages: [{ row_id: 1, role: 'user', text: 'original' }] }
+  const h = await host(shared, {
+    nativeInfo: { model: 'gpt-6-luna', provider: 'custom:openai' },
+    history: () => structuredClone(projected),
+    readCanonicalHistory: async () => { throw new Error('Hermes canonical history export failed (404)') },
+  })
+  try {
+    await h.readSettings()
+    const result = await h.setModel({ model: 'gpt-6.1-sol', provider: 'custom:openai', efforts: ['high', 'low'] })
+    assert.equal(result.provider, 'custom:openai')
+    assert.equal(shared.model, 'gpt-6.1-sol', 'the model changed without a canonical export')
   } finally { await h.dispose() }
 })

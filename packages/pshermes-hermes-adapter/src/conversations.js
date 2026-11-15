@@ -203,7 +203,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         if (/unknown|recovery/i.test(error?.message ?? '')) {
           return Response.json({ error: `${harness} needs reconciliation before its model can change` }, { status: 409, headers })
         }
-        return Response.json({ error: `Could not confirm the ${harness} model; the view keeps its native model` }, { status: 503, headers })
+        // The reason matters for diagnosis: a swallowed message hides a history mismatch, a
+        // provider refusal and an internal fault behind one sentence.
+        return Response.json({ error: `Could not confirm the ${harness} model; the view keeps its native model`,
+          reason: String(error?.message ?? error) }, { status: 503, headers })
       }
     },
   }), `pshermes-${harness}.model-route`)

@@ -3,9 +3,10 @@ import { hostModule } from './host-modules.js'
 
 /** Native history stays canonical; unfinished text is only a bounded display checkpoint. */
 export function historyFingerprint(history) {
-  if (!Array.isArray(history?.messages) || history.count !== history.messages.length) {
-    throw new Error('Hermes returned incomplete history; recovery required')
-  }
+  if (!Array.isArray(history?.messages)) throw new Error('Hermes returned no history; recovery required')
+  // `count` is the number of stored rows and `messages` their projection, which merges and hides
+  // rows by design, so the two are expected to differ. The fingerprint covers the projection the
+  // owner actually sees; a mismatched length is not evidence that history is missing.
   // shortcut: gateway display projection omits some raw tool outputs; use a native
   // transcript digest when Hermes exposes one for complete canonical comparison.
   return createHash('sha256').update(JSON.stringify(history.messages)).digest('hex')

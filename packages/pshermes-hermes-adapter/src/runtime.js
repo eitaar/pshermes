@@ -108,17 +108,10 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const history = async gateway => {
     const params = { session_id: nativeSessionId }
-    const projected = await gateway.request('session.history', params)
-    if (Array.isArray(projected?.messages) && Number.isSafeInteger(projected.count)
-      && projected.count > projected.messages.length && gateway.readCanonicalHistory) {
-      const canonical = await gateway.readCanonicalHistory(nativeStoredId, projected.count)
-      const after = await gateway.request('session.history', params)
-      if (JSON.stringify(after) !== JSON.stringify(projected)) {
-        throw new Error('Hermes canonical history changed during export; recovery required')
-      }
-      return canonical
-    }
-    return projected
+    // `count` is the number of stored history rows and `messages` is the projection of those rows,
+    // so a smaller `messages` is the projection doing its job (merging, hiding), not truncation.
+    // The fingerprint therefore covers the projection itself, and nothing is fetched to pad it.
+    return gateway.request('session.history', params)
   }
   const prepare = async gateway => {
     nativePreparing ??= (async () => {
@@ -445,12 +438,10 @@ export function createRuntime(ctx, config, deps, emit) {
         const snapshot = async () => {
           const current = await history(gateway)
           const fingerprint = historyFingerprint(current)
-          const canonical = gateway.readCanonicalHistory
-            ? await gateway.readCanonicalHistory(nativeStoredId, current.count) : current
           if (historyFingerprint(await history(gateway)) !== fingerprint) {
             throw new Error('Hermes history changed during model selection; reconciliation required')
           }
-          return { fingerprint, messages: canonical.messages }
+          return { fingerprint, messages: current.messages }
         }
         const before = await snapshot()
         const saved = mappings?.get(sessionId)
