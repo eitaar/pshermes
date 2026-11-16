@@ -135,9 +135,18 @@ test('a denied approval answers deny and nothing else', async () => {
   assert.deepEqual(result, { choice: 'deny' })
 })
 
-test('a cancelled approval answers nothing, because cancelling is not refusing', async () => {
-  const cancelled = code => ({ ask: async () => { throw Object.assign(new Error(code), { code }) } })
-  assert.equal(await askHermesApproval(cancelled('ASK_CANCELLED'), {}, approval('req-4', ['once', 'deny']), signal), undefined)
+test('a natively withdrawn approval answers nothing, because cancellation is not refusal', async () => {
+  const withdrawn = new AbortController()
+  withdrawn.abort()
+  const service = { ask: async () => { throw Object.assign(new Error('ASK_ABORTED'), { code: 'ASK_ABORTED' }) } }
+  assert.equal(await askHermesApproval(service, {}, approval('req-4', ['once', 'deny']), withdrawn.signal), undefined)
+})
+
+test('a locally dismissed approval surfaces so its native wait can be withdrawn', async () => {
+  const service = { ask: async () => { throw Object.assign(new Error('dismissed'), { code: 'ASK_CANCELLED' }) } }
+  // Hermes withdrew nothing here: its queue stays blocked until something answers. Throwing lets the
+  // caller answer with an error frame, which Hermes retires as cancelled-not-denied.
+  await assert.rejects(askHermesApproval(service, {}, approval('req-16', ['once', 'deny']), signal), /dismissed/)
 })
 
 test('an approval offering only once carries no intent, because dsh requires a reject action', async () => {

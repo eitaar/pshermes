@@ -148,7 +148,12 @@ export async function askHermesApproval(service, agent, params, signal) {
     let result
     try { result = await service.ask({ agent, questions: [question], signal }) }
     catch (error) {
-      if (cancelled(error, signal)) return undefined
+      // A native withdrawal (`request.cancel` aborted our signal) already retired the request, so
+      // answering would fabricate a decision. A LOCAL dismissal (the composer's own dismiss control)
+      // withdrew nothing natively: its queue stays blocked until its deadline unless we answer, and
+      // an error frame makes Hermes withdraw it as cancelled-not-denied. So only the aborted signal
+      // means silence here.
+      if (signal?.aborted) return undefined
       throw error
     }
     const answerSet = result?.answers
