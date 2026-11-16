@@ -18,41 +18,56 @@ import { turnUsageDelta } from './diagnostics.js'
  * a clarify and an approval open at once. Cancelling an approval writes no frame, because a
  * withdrawal is not a refusal.
  *
+ * Cancellation is recorded when the request arrives, not when its ask starts: a request waiting
+ * behind another one must be withdrawable, or an expired card opens later and blocks the composer.
+ *
  * @param options.client - gateway client with respond/respondError.
  * @param options.sessionId - returns the current native session id, or undefined before one exists.
- * @param options.askClarify - (params, signal) => {answers}; {answers: null} means cancel-all.
+ * @param options.askClarify - (params, signal) => answers, or {} when the user cancelled.
  * @param options.askApproval - (params, signal) => {choice} or undefined when cancelled.
- * @returns the handler, with `.cancel(id)` withdrawing a card that is currently asking.
+ * @returns the handler, with `.cancel(id)` withdrawing one request and `.close()` withdrawing all.
  */
 export function createServerRequestHandler({ client, sessionId, askClarify, askApproval }) {
   const active = new Map()
   let queue = Promise.resolve()
+  let closed = false
   const handle = request => {
+    if (closed) return queue
     const params = request?.params ?? {}
     if (params.session_id === undefined || params.session_id !== sessionId()) return queue
     if (request.method !== 'clarify' && request.method !== 'approval') {
       client.respondError(request.id, -32601, 'method not found')
       return queue
     }
+    const cancellation = new AbortController()
+    active.set(request.id, cancellation)
     const ask = async () => {
-      const cancellation = new AbortController()
-      active.set(request.id, cancellation)
       try {
+        // A request withdrawn while it waited never opens a card and never answers.
+        if (cancellation.signal.aborted) return
         if (request.method === 'clarify') {
-          client.respond(request.id, await askClarify(params, cancellation.signal))
+          const answer = await askClarify(params, cancellation.signal)
+          // A withdrawn clarify writes nothing: Hermes withdraws the request itself.
+          if (!cancellation.signal.aborted) client.respond(request.id, answer)
         } else {
           const answer = await askApproval(params, cancellation.signal)
           // A cancelled approval has no choice to report; the queue withdraws the request itself.
-          if (answer !== undefined) client.respond(request.id, answer)
+          if (answer !== undefined && !cancellation.signal.aborted) client.respond(request.id, answer)
         }
       } catch (error) {
-        client.respondError(request.id, -32000, String(error?.message ?? error))
+        if (!cancellation.signal.aborted) client.respondError(request.id, -32000, String(error?.message ?? error))
       } finally { active.delete(request.id) }
     }
     queue = queue.then(ask, ask)
     return queue
   }
   handle.cancel = id => { active.get(id)?.abort() }
+  // Connection loss, replacement and disposal all withdraw whatever is still on screen.
+  handle.close = () => {
+    closed = true
+    for (const cancellation of [...active.values()]) cancellation.abort()
+    active.clear()
+  }
   return handle
 }
 
@@ -116,6 +131,9 @@ export function createRuntime(ctx, config, deps, emit) {
 
   const start = async signal => {
     if (disposed) throw new Error('Hermes adapter disposed')
+    // A caller arriving mid-startup must wait for the whole start, including the capability
+    // advertisement, or it could prepare a session before the request handler is installed.
+    if (connecting) return connecting
     if (client && !client.closed && !backend?.exited?.()) return client
     connecting ??= (async () => {
       await authentication()?.preflight({ signal })
@@ -140,9 +158,12 @@ export function createRuntime(ctx, config, deps, emit) {
       settings = undefined
       stopInfo?.()
       stopQuestions?.()
+      askHandler?.close()
       stopInfo = client.onEvent((type, payload, sid) => {
         if (type === 'session.info' && nativeSessionId !== undefined && sid === nativeSessionId) rememberSettings(payload)
         if (type === 'request.cancel') askHandler?.cancel(payload.id)
+        // A lost socket leaves no card answerable, so withdraw what is on screen.
+        if (type === 'error') askHandler?.close()
       })
       askHandler = createServerRequestHandler({ client, sessionId: () => nativeSessionId,
         askClarify: (params, cancellation) => askHermesClarify(
@@ -679,6 +700,8 @@ export function createRuntime(ctx, config, deps, emit) {
       disposed = true
       clearTimeout(monitor)
       rejectActive?.(new Error('hermes adapter disposed'))
+      askHandler?.close()
+      stopQuestions?.()
       stopInfo?.()
       client?.close()
       backend?.stop()

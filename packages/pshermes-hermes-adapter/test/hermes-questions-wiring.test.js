@@ -108,3 +108,56 @@ test('questions are asked one at a time even when two arrive together', async ()
   assert.deepEqual(started, ['q0', 'q0'])
   assert.equal(client.responded.length, 2)
 })
+
+test('a queued request cancelled before it starts never opens a card', async () => {
+  const client = fakeClient()
+  const asked = []
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: async (params, signal) => { asked.push(signal); await gate; return { answers: { q0: 'A' } } },
+    askApproval: async () => undefined })
+  const first = handle(clarify('srq-a'))
+  const second = handle(clarify('srq-b'))
+  // The second is still waiting for the composer; cancelling it now must stop it ever asking.
+  handle.cancel('srq-b')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  release()
+  await Promise.all([first, second])
+  assert.equal(asked.length, 1, 'the cancelled request never reached the composer')
+  assert.deepEqual(client.calls.map(call => call.id), ['srq-a'])
+})
+
+test('a withdrawn queued request writes no reply even after the queue drains', async () => {
+  const client = fakeClient()
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: async () => { await gate; return { answers: { q0: 'A' } } },
+    askApproval: async () => ({ choice: 'once' }) })
+  const first = handle(clarify('srq-c'))
+  const second = handle({ id: 'srq-d', method: 'approval', params: { session_id: 'native', request_id: 'r', choices: ['once', 'deny'] } })
+  handle.cancel('srq-d')
+  release()
+  await Promise.all([first, second])
+  assert.deepEqual(client.calls.map(call => call.id), ['srq-c'])
+})
+
+test('shutdown aborts the card that is asking and stops later replies', async () => {
+  const client = fakeClient()
+  let seen
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: (params, signal) => new Promise(resolve => {
+      seen = signal
+      signal.addEventListener('abort', () => resolve({}))
+    }),
+    askApproval: async () => undefined })
+  const pending = handle(clarify('srq-e'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  handle.close()
+  await pending
+  assert.equal(seen.aborted, true)
+  assert.deepEqual(client.calls, [], 'a card withdrawn by shutdown writes no answer')
+  await handle(clarify('srq-f'))
+  assert.deepEqual(client.calls, [], 'a closed handler answers nothing')
+})

@@ -67,10 +67,11 @@ test('a skipped or unanswered question is null, not an invented label', async ()
 
 test('cancellation cancels the whole clarify instead of choosing an option', async () => {
   const cancelled = code => ({ ask: async () => { throw Object.assign(new Error(code), { code }) } })
-  assert.deepEqual(await askHermesClarify(cancelled('ASK_CANCELLED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal),
-    { answers: null })
-  assert.deepEqual(await askHermesClarify(cancelled('ASK_ABORTED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal),
-    { answers: null })
+  // Hermes reports "cancelled" only when the result carries no `answers` key at all; a null value
+  // would be merged as an empty submitted batch and tell the model the user answered.
+  assert.deepEqual(await askHermesClarify(cancelled('ASK_CANCELLED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal), {})
+  assert.deepEqual(await askHermesClarify(cancelled('ASK_ABORTED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal), {})
+  assert.equal('answers' in await askHermesClarify(cancelled('ASK_CANCELLED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal), false)
 })
 
 test('an answer naming an option Hermes never offered is refused', async () => {
@@ -103,14 +104,27 @@ test('an approval offers exactly the choices Hermes proposed', async () => {
   assert.deepEqual(result, { choice: 'once' })
 })
 
-test('an unrestricted approval also offers session and always, and the card names always', async () => {
+test('an approval offering session keeps every option and drops the intent dsh cannot express', async () => {
   let request
   const result = await askHermesApproval({ async ask(value) {
     request = value
     return { answers: [{ id: 'req-2', selected: ['always'] }] }
   } }, {}, approval('req-2', ['once', 'session', 'always', 'deny']), signal)
-  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny', always: 'always' })
+  // dsh requires an approval intent's action labels to equal the options exactly, and it has no
+  // slot for Hermes' `session`; declaring the intent would be refused as BAD_INTENT.
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'session' }, { label: 'always' }, { label: 'deny' }])
+  assert.equal(request.questions[0].intent, undefined)
   assert.deepEqual(result, { choice: 'always' })
+})
+
+test('an approval dsh can express still carries the intent', async () => {
+  let request
+  await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-8', selected: ['always'] }] }
+  } }, {}, approval('req-8', ['once', 'always', 'deny']), signal)
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'always' }, { label: 'deny' }])
+  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny', always: 'always' })
 })
 
 test('a denied approval answers deny and nothing else', async () => {
@@ -135,14 +149,14 @@ test('an approval whose choices omit deny is still built from what was offered',
   assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once' })
 })
 
-test('an approval that offers no deny choice omits reject from the intent', async () => {
+test('an approval offering session and no deny keeps both options without an intent', async () => {
   let request
   await askHermesApproval({ async ask(value) {
     request = value
     return { answers: [{ id: 'req-7', selected: ['session'] }] }
   } }, {}, approval('req-7', ['once', 'session']), signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'session' }])
-  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once' })
+  assert.equal(request.questions[0].intent, undefined)
 })
 
 test('an approval answer outside the offered choices is refused', async () => {
