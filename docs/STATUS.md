@@ -22,7 +22,23 @@ the user never made. The command text is shown exactly as Hermes sent it, alread
 server-side; pshermes performs no redaction of its own and never re-derives `choices`,
 which `allow_session` and `smart_denied` trim upstream.
 
-Verified by test only: the package suite reports **718 tests, 560 pass, 0 fail** (the
+Two native contracts the first pass got wrong, found in final review and corrected with
+failing tests first:
+
+- A cancelled `clarify` answers `{}`, not `{answers: null}`. Hermes keys cancellation on
+  the *absence* of `answers`; a present key is merged and reported as `submitted`, which
+  would tell the model the user answered when they cancelled.
+- The approval intent is attached only when dsh can express the whole choice set. dsh
+  requires an approval intent's action labels to equal the question's options exactly
+  (`BAD_INTENT`), and it has no slot for Hermes' `session` grant, so the common
+  `once/session/always/deny` card carries no intent and renders as the generic option
+  list. Options are never dropped to fit the intent.
+
+Cancellation is also recorded when a request arrives rather than when its ask starts, so a
+request withdrawn while queued never opens a stale card, and connection loss, replacement
+and disposal withdraw whatever is still on screen.
+
+Verified by test only: the package suite reports **722 tests, 564 pass, 0 fail** (the
 pre-change baseline was 709 tests, 551 pass, 0 fail). No browser acceptance, no real
 Hermes round trip and no paid inference were performed for this slice.
 
