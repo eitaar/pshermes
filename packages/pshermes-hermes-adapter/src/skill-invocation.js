@@ -75,11 +75,18 @@ export async function skillInstructions(ctx, agent, content, signal, deps = {}) 
 }
 
 /** Record the actual injected blocks so native Chat can link the owner's skill tokens. */
-export function appendSkillInvocations(session, request) {
-  for (const [index, name] of (request.gestures ?? []).entries()) {
+export function appendSkillInvocations(session, request, nativeExpansions) {
+  // A runtime that expands the gesture itself (Hermes) reports which name each body belongs to,
+  // so a gesture it could not resolve leaves no chip claiming another skill's instructions.
+  const resolved = nativeExpansions ?? (request.gestures ?? []).map((name, index) => ({
+    name, message: request.instructions?.[index] }))
+  for (const { name, message } of resolved) {
+    // Without a body there is nothing to link, and writing undefined text would put non-JSON
+    // data into the durable log.
+    if (typeof message !== 'string') continue
     session.append('user/message', {
       id: randomUUID(), role: 'user', source: { kind: 'skill-invocation', name, form: 'instructions' },
-      content: [{ type: 'text', text: request.instructions[index] }],
+      content: [{ type: 'text', text: message }],
     }, { surfaceOp: 'append' })
   }
 }

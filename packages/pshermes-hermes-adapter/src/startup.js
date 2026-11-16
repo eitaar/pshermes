@@ -46,7 +46,10 @@ async function runPreflight(options, deps) {
   const managedKeys = new Set(Object.values(plan.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => environmentKey(provider.apiKeyEnv)))
   for (const key of Object.keys(launchEnvironment)) if (managedKeys.has(environmentKey(key))) delete launchEnvironment[key]
   return (deps.launch ?? launch)({ entry: options.dshEntry, profile: options.profile, args: options.args ?? [], startupLockNonce: deps.startupLockNonce,
-    env: { ...launchEnvironment, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory },
+    env: { ...launchEnvironment, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory,
+      // The plugin resolves the managed-auth helper from this, so the path written into Hermes'
+      // config is the launcher's and stays identical when the Host loads its installed copy.
+      ...(plan.hermesAuthentication?.helper === undefined ? {} : { PSHERMES_AUTH_HELPER: plan.hermesAuthentication.helper }) },
   })
 }
 function launch({ entry, profile, args, env, startupLockNonce }) {

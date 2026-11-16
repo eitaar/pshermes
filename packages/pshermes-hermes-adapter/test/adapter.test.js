@@ -103,8 +103,8 @@ test('forwards the turn to Hermes and records its reply', async () => {
   assert.equal(attempt.handled, true)
   assert.deepEqual(requests.map(r => r.method), ['session.create', 'prompt.submit'])
   assert.equal(requests[1].params.session_id, 'native-1')
-  assert.match(requests[1].params.text, /Markdown の !\[説明\]\(絶対パス\)/)
-  assert.equal(requests[1].params.text.endsWith('こんにちは'), true)
+  // No pshermes preamble: the owner's words are the whole prompt.
+  assert.equal(requests[1].params.text, 'こんにちは')
   const assistant = events.filter(e => e.type === 'assistant/message').at(-1)
   assert.equal(assistant.data.message.content[0].text, 'hermes says hi')
   assert.equal(assistant.data.message.source.provider, 'hermes')

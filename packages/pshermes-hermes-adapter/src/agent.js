@@ -3,7 +3,7 @@ import { createInbox } from './inbox.js'
 import { createRuntime } from './runtime.js'
 import { mountSkillCatalog } from './skill-catalog.js'
 import { mountRuntimeCommands } from './runtime-commands.js'
-import { skillInstructions } from './skill-invocation.js'
+import { invokedSkillNames, skillInstructions } from './skill-invocation.js'
 import { readMentions, referenceContext } from './session-reference.js'
 import { askPiQuestion } from './pi-questions.js'
 
@@ -49,7 +49,12 @@ export async function mountAgent(ctx, config, deps) {
       .then(async () => {
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
-        const asked = await skillInstructions(ctx, agent, message.content, signal, skillDeps)
+        // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself
+        // through command.dispatch in the runtime. Hermes still needs the gesture name, so only
+        // the rendered instructions are skipped here.
+        const asked = deps.nativeSkillResolution
+          ? { instructions: [], names: invokedSkillNames(message.content) }
+          : await skillInstructions(ctx, agent, message.content, signal, skillDeps)
         // A cited conversation must reach the external model as its snapshot; the native
         // pre-step hook that normally does this never runs here.
         // The durable human message keeps the owner's original text and its citation URIs;

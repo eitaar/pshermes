@@ -32,7 +32,12 @@ async function fixture(t, identity = { pid: process.pid, role: 'serve', protocol
     await new Promise(resolve => server.close(resolve))
     await rm(root, { recursive: true, force: true })
   })
-  return { record, recordFile, requests }
+  return { record, recordFile, requests,
+    // Simulate an owner that exited while its PID record stayed behind.
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    } }
 }
 
 test('authenticated native discovery attaches without acquiring shutdown ownership', async t => {
@@ -61,4 +66,14 @@ test('a non-loopback rendezvous cannot receive the native credential', async t =
   await writeFile(h.recordFile, JSON.stringify({ ...h.record, host: 'example.com' }))
   await assert.rejects(discoverBackend(), /Unsupported Hermes rendezvous/)
   assert.deepEqual(h.requests, [])
+})
+
+test('a rendezvous whose PID was reused by another process is not a live backend', async t => {
+  const h = await fixture(t)
+  // The recorded owner exited and its PID now belongs to an unrelated process: the record still
+  // names a live PID, but nothing listens on the port. Treating that as an attached backend makes
+  // every later request fail with a bare "fetch failed".
+  await h.close()
+  assert.equal(await discoverBackend(), undefined,
+    'a record whose endpoint refuses the connection describes no backend')
 })
