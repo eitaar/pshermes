@@ -250,7 +250,7 @@ git commit -m "feat(pshermes-hermes-adapter): advertise Hermes server-request ca
 
 **Interfaces:**
 - Consumes: a dsh question service with `ask({agent, questions, signal}) → {answers: [{id, selected: string[], custom?: string}]}` — the same shape `PS/src/pi-questions.js:83` already uses.
-- Produces: `askHermesClarify(service, agent, params, signal) → {answers: Record<string, string|null> | null}`. `null` answers means cancel-all.
+- Produces: `askHermesClarify(service, agent, params, signal) → {answers: Record<string, string|null>} | {}`. `{}` (no `answers` key) means cancel-all; `{answers: null}` would be read by Hermes as an empty submitted batch.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -464,7 +464,7 @@ Expected: FAIL — `askHermesApproval` is not exported.
 
 One dsh question with `id: params.request_id`, `question` from `params.description` when non-empty else `params.command`, `detail: params.command`, and one option per entry of `params.choices` in the order Hermes sent them, each labelled with the literal choice word.
 
-Build `intent` from the choices actually offered, so the card can never describe a decision the queue did not propose: `{kind: 'approval'}` plus `approve: 'once'` when offered, plus `reject: 'deny'` when offered, plus `always: 'always'` when offered. Each key is omitted when its choice was not in `params.choices`.
+Build `intent` **only when dsh can express the whole choice set**: `{kind:'approval', approve:'once', reject:'deny', always:'always'}` for exactly `once/always/deny`; `{kind:'approval', approve:'once', reject:'deny'}` for exactly `once/deny`; `{kind:'approval', approve:'once'}` for exactly `once`; otherwise omit `intent` entirely. dsh requires the intent's action labels to equal the options exactly and refuses any mismatch with `BAD_INTENT` (`D/dsh-user-questions/src/index.ts:303-336`), and it has no slot for Hermes' `session` grant. Never drop an option to make the intent fit.
 
 Return `{choice: selected[0]}` when it is one of `params.choices`. Return `undefined` on cancellation, exactly as Task 3 detects it. Reject an answer outside the offered choices.
 

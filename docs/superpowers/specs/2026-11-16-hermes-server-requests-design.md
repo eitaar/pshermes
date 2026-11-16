@@ -77,7 +77,10 @@ gateway socket itself, immediately after the upgrade, before any session is acti
   multi_select}]}` (`H/tui_gateway/contracts/server_requests.py:31-56`).
   `answers` appears only on a reconnect replay.
 - Result: `{answers: {qid: string|null}}`, or a result without `answers` meaning
-  cancel-all (`:45-52`).
+  cancel-all (`:45-52`). The distinction is the *presence of the key*, not its value:
+  `H/tui_gateway/server_requests.py:291-300` merges whatever `answers` holds and reports
+  `outcome: "submitted"`, and reports `cancelled` only when the key is absent. A local
+  cancel therefore answers `{}`, never `{answers: null}`.
 - 1–5 questions per request.
 - Answer encoding, per `H/tools/clarify_tool.py:36-47` and
   `H/tools/clarify_gateway.py:160-206`:
@@ -158,9 +161,14 @@ owned agent and the abort signal — the same shape `askPiQuestion` has.
   or the command, `detail: params.command`, one option per native `choices` entry,
   labelled with the native choice word (`once`/`session`/`always`/`deny`) and described
   in the UI's own words.
-- Attach `intent: {kind: 'approval', approve, reject, always?}` so a capable UI renders
-  a permission card instead of a generic list, per
-  `D/dsh-user-questions/src/types.ts:34-52`.
+- Attach `intent: {kind: 'approval', approve, reject, always?}` only when dsh can express
+  the whole choice set. dsh requires the intent's action labels to equal the question's
+  options exactly — no extra option, no missing one
+  (`D/dsh-user-questions/src/index.ts:303-336`, `BAD_INTENT`). Hermes' `session` grant has
+  no dsh slot, so the common `once/session/always/deny` set cannot carry the intent; it is
+  dropped and the card renders as the generic option list, which still returns the exact
+  chosen word. Dropping an option to fit the intent is never acceptable: that would hide a
+  permission Hermes offered.
 - Answer `{choice}` from the selected label. A cancelled ask answers **nothing**; the
   caller withholds the response frame so the queue's own withdrawal stands. pshermes
   must not translate a cancel into `deny`: those are different events and the payload
