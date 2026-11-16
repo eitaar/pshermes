@@ -13,6 +13,8 @@ import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
 const ownershipName = '.pshermes-model-ownership.json'
+// The root Pi and dsh already read; Hermes needs it declared explicitly to resolve those skills.
+const SHARED_SKILL_ROOT = '~/.agents/skills'
 
 function yamlDocument(source, location, native = false) {
   try {
@@ -291,6 +293,14 @@ export async function prepareModelConfiguration(directory) {
   }
   normalizeProviders(pi, 'native.pi')
   normalizeProviders(dsh, 'native.dsh')
+  // Hermes reads only HERMES_HOME/skills, so a skill that lives in the shared root Pi and dsh
+  // already read is invisible to Hermes' own `/name` resolution. Declaring the root keeps skill
+  // expansion native: Hermes finds the skill and pshermes sends no block of its own.
+  if (hermes.skills !== undefined && !object(hermes.skills)) defect('native.hermes', 'skills must be a mapping')
+  const externalDirs = hermes.skills?.external_dirs
+  if (externalDirs !== undefined && !Array.isArray(externalDirs)) defect('native.hermes', 'skills.external_dirs must be a list')
+  hermes.skills = { ...hermes.skills,
+    external_dirs: [SHARED_SKILL_ROOT, ...(externalDirs ?? []).filter(dir => dir !== SHARED_SKILL_ROOT)] }
   if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
   // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
   const nativeHermesEntries = entries.hermes

@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url'
  */
 export function prepareHermesAuthentication(directory) {
   if (typeof directory !== 'string' || directory.includes('"')) throw new Error('Unsupported configuration directory')
-  const helper = fileURLToPath(new URL('./hermes-auth-helper.mjs', import.meta.url))
+  // The helper path is written into Hermes' native config and must be the same string no matter
+  // which copy of this plugin resolves it: startup runs from a checkout, the Host loads the
+  // installed package, and a differing path would make every Host start report the projected
+  // config as stale. The launcher therefore passes its resolved path down.
+  const helper = process.env.PSHERMES_AUTH_HELPER
+    ?? fileURLToPath(new URL('./hermes-auth-helper.mjs', import.meta.url))
   if (helper.includes('"') || process.execPath.includes('"')) throw new Error('Unsupported executable path')
   const command = `"${process.execPath}" "${helper}" "${directory}"`
   return {

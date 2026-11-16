@@ -4,14 +4,10 @@ import { createProjection } from './projection.js'
 import { historyFingerprint } from './mapping.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
-import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
+import { appendSkillInvocations } from './skill-invocation.js'
 import { appendReferences, omittedNotice } from './session-reference.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
-
-// dsh draws a Markdown image with a local path; Hermes otherwise prints a bare path.
-const DISPLAY_NOTE = 'このチャットは Markdown の ![説明](絶対パス) を画像として表示する。'
-  + 'ローカル画像を示すときは素のパスを書かず、その記法で書くこと。'
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -106,6 +102,28 @@ export function createRuntime(ctx, config, deps, emit) {
     if (actual?.value !== effort) throw new Error('Hermes did not preserve the selected reasoning effort; no prompt was sent')
     if (settings) settings.reasoningEffort = actual.value
   }
+  /**
+   * Let Hermes expand a leading `/name` gesture into its own skill message.
+   *
+   * Hermes owns that rendering (command.dispatch builds the block, the resource paths and the
+   * remaining instruction as one message), so pshermes must not reproduce it. A name Hermes does
+   * not know returns nothing, and the owner's own words are sent unchanged.
+   */
+  const dispatchSkillText = async (gateway, text, gestures) => {
+    const name = gestures[0]
+    if (typeof name !== 'string' || !name) return undefined
+    // Skill names are `[a-z0-9]+(-[a-z0-9]+)*` (see SKILL_GESTURE), so they carry no regex
+    // metacharacter and the instruction is simply what followed the gesture.
+    const remaining = text.replace(new RegExp(`(^|\\s)/${name}(?=\\s|$)`), ' ')
+    try {
+      const reply = await gateway.request('command.dispatch', { session_id: nativeSessionId, name,
+        arg: remaining.trim() })
+      return reply?.type === 'skill' && typeof reply.message === 'string' && reply.message ? reply.message : undefined
+    } catch {
+      // A dispatch that fails must not cost the owner their message.
+      return undefined
+    }
+  }
   const history = async gateway => {
     const params = { session_id: nativeSessionId }
     // `count` is the number of stored history rows and `messages` is the projection of those rows,
@@ -182,13 +200,12 @@ export function createRuntime(ctx, config, deps, emit) {
     const durableText = request.original === undefined ? text
       : (request.original ?? []).filter(part => part?.type === 'text' && typeof part.text === 'string')
         .map(part => part.text).join('\n') || text
-    // Skill instructions stay separate from the owner's unchanged human message.
-    const kept = request.gestures?.length ? withoutSkillGestures(text, request.gestures) : text
-    // Instructions lead, so no leading `/name` survives for the runtime to re-parse.
-    // dsh renders Markdown images from local paths; Hermes has no other way to know that.
-    // A cited conversation follows the human message, exactly where dsh puts its snapshot.
-    const prompt = [DISPLAY_NOTE, ...(request.instructions ?? []), kept, ...(request.references ?? []),
-      omittedNotice(request.notices)].filter(Boolean).join('\n\n')
+    // Hermes resolves a leading `/name` itself, so the gesture stays in the text pshermes sends:
+    // stripping it here would leave the name unresolvable and swallow the owner's command.
+    const kept = text
+    // No preamble of pshermes's own: the owner's words reach Hermes as they were written, and a
+    // leading `/name` is expanded by Hermes itself rather than by a pshermes-rendered block.
+    let prompt
     if (!text.trim()) throw refuse('prompt content must include non-whitespace text')
     running = true
     // The baseline survives between turns: it is the session total as of the last turn's end.
@@ -200,6 +217,12 @@ export function createRuntime(ctx, config, deps, emit) {
       if (client && !client.closed && !backend?.exited?.()) await authentication()?.preflight({ signal: request.signal })
       const gateway = await start(request.signal)
       await prepare(gateway)
+      // Built here because expansion is Hermes's own call and needs the live session.
+      const expanded = await dispatchSkillText(gateway, text, request.gestures ?? [])
+      const spoken = expanded ?? kept
+      // A cited conversation follows the human message, exactly where dsh puts its snapshot.
+      prompt = [...(request.instructions ?? []), spoken, ...(request.references ?? []),
+        omittedNotice(request.notices)].filter(Boolean).join('\n\n')
       verifyModel(settings)
       if (config.modelRoute?.reasoningEffort !== undefined) await applyReasoning(gateway, config.modelRoute.reasoningEffort)
       if (cancelCause) return
@@ -226,7 +249,8 @@ export function createRuntime(ctx, config, deps, emit) {
           content: [{ type: 'text', text: durableText },
             ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))],
         }, { surfaceOp: 'append' })
-        appendSkillInvocations(session, request)
+        // Hermes' own expansion is what sits behind the skill chip on this harness.
+        appendSkillInvocations(session, request, expanded)
         appendReferences(session, request)
       }
       const publish = frame => emit({ ...frame, revision: ++revision })

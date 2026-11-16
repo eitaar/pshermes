@@ -641,3 +641,21 @@ test('pure validation does not mutate a caller registry', async t => {
   validateRegistry(f.registry, { RIVER_API_KEY: 'key' })
   assert.deepEqual(f.registry, original)
 })
+
+test('Hermes is given the shared skill root dsh and Pi already read', async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  const config = parse(output(plan, 'config.yaml'))
+  // Hermes only reads HERMES_HOME/skills, so a skill that lives in the shared root is invisible
+  // to its own /name resolution unless the root is declared as an external directory.
+  assert.deepEqual(config.skills?.external_dirs, ['~/.agents/skills'])
+})
+
+test('a Hermes external skill directory the owner already declared is kept', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.hermes, 'config.yaml'), [
+    '# keep tools', 'tools: {keep: true}', 'skills:', '  external_dirs:', '    - ~/my-skills', ''].join('\n'))
+  const plan = await prepareModelConfiguration(f.directory)
+  const config = parse(output(plan, 'config.yaml'))
+  assert.deepEqual(config.skills.external_dirs, ['~/.agents/skills', '~/my-skills'])
+})

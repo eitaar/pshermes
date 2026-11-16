@@ -79,6 +79,12 @@ async function host(shared = state(), overrides = {}, config = {}) {
         if (overrides.catalogFailure) throw new Error('gateway down')
         return { pairs: [['/status', 'Show status'], ['/caveman', 'skill entry']], skills: { '/caveman': {} } }
       }
+      if (method === 'command.dispatch') {
+        // Hermes resolves the skill and answers the one message its own renderer built.
+        if (overrides.dispatchFailure) throw new Error('dispatch unavailable')
+        if (!overrides.dispatchSkill) return { type: 'unknown' }
+        return { type: 'skill', message: overrides.dispatchSkill, name: params.name }
+      }
       if (method === 'slash.exec') return { output: `ran ${params.command}` }
       if (method === 'prompt.submit') {
         shared.rows.push({ row_id: shared.rows.length + 1, role: 'user', text: params.text })
@@ -116,6 +122,8 @@ async function host(shared = state(), overrides = {}, config = {}) {
     },
   }
   const handle = await mountAgent(ctx, { sessionId, ...config }, {
+    // The plugin sets this for a Hermes view; the harness must match production.
+    nativeSkillResolution: true,
     scope: { createScope: () => ({ ctx, rawDispose() {} }) },
     events: { agentEvents: (_ctx, agent) => ({ emit: (name, payload) => notifications.push({ name, agent, ...payload }) }) },
     startBackend: async () => ({ port: 1, owned: false, stop() {} }),
@@ -555,49 +563,38 @@ test('Stop before asynchronous startup never dispatches a user turn', async () =
   await h.dispose()
 })
 
-test('a /name gesture reaches Hermes as skill instructions while the display message keeps the typed text', async () => {
+test('a /name gesture is left for Hermes to resolve and the display keeps the typed text', async () => {
   const shared = state()
-  shared.skills = {
-    get: async name => name === 'alpha'
-      ? { name: 'alpha', invocation: { modelInvocable: true, userInvocable: true }, content: 'Alpha instructions.' }
-      : undefined,
-  }
-  const h = await host(shared, {
-    skillCatalog: false,
-    skill: {
-      isUserInvocable: value => value.invocation.userInvocable,
-      renderSkillContent: value => `<skill_content name="${value.name}">\n${value.content}\n</skill_content>`,
-    },
-  })
-  h.agent.followup(message('/alpha and /missing do the thing'))
+  // Hermes owns skill expansion; pshermes must not render a block of its own.
+  const h = await host(shared, { dispatchSkill: 'SKILL-EXPANDED and do the thing' })
+  h.agent.followup(message('/alpha and do the thing'))
   await tick()
+  const dispatch = h.shared.requests.find(r => r.method === 'command.dispatch')
+  assert.equal(dispatch.params.name, 'alpha')
+  assert.equal(dispatch.params.arg, 'and do the thing')
   const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
-  // Instructions lead and the resolved gesture is dropped, so the runtime never
-  // sees a leading `/name` it would answer as its own command.
-  assert.equal(submitted.params.text.endsWith(
-    '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>\n\nand /missing do the thing'), true)
+  // The prompt is what Hermes built, not a block pshermes rendered.
+  assert.equal(submitted.params.text, 'SKILL-EXPANDED and do the thing')
+  assert.doesNotMatch(submitted.params.text, /<skill_content/)
   h.complete()
   await h.agent.whenIdle()
   const displayed = h.shared.events.filter(e => e.type === 'user/message')
-  assert.equal(displayed.length, 2, 'the native skill link requires a separate skill-invocation context')
-  assert.equal(displayed[0].data.content[0].text, '/alpha and /missing do the thing')
-  assert.deepEqual(displayed[1].data.source, { kind: 'skill-invocation', name: 'alpha', form: 'instructions' })
-  assert.equal(displayed[1].data.role, 'user')
-  assert.equal(displayed[1].data.content[0].text, '<skill_content name="alpha">\nAlpha instructions.\n</skill_content>')
-  assert.equal(displayed[1].surfaceOp, 'append')
-  assert.ok(displayed[1].seq < h.shared.events.find(e => e.type === 'step/start').seq,
-    'context must precede the first assistant step so Chat associates it with the user bubble')
+  assert.equal(displayed[0].data.content[0].text, '/alpha and do the thing',
+    'the durable message keeps the owner’s typed text')
   await h.dispose()
 })
 
-test('a skill lookup failure stops the send instead of dropping the instruction', async () => {
+test('a skill dispatch failure still sends the owner’s words instead of dropping them', async () => {
   const shared = state()
-  shared.skills = { get: async () => { throw new Error('skill registry unavailable') } }
-  const h = await host(shared, { skillCatalog: false, skill: { isUserInvocable: () => true, renderSkillContent: () => '' } })
+  // Hermes refusing the dispatch must not cost the owner their message.
+  const h = await host(shared, { dispatchFailure: true })
   h.agent.followup(message('/alpha do the thing'))
+  await tick()
+  const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
+  assert.equal(submitted.params.text, '/alpha do the thing',
+    'the typed gesture is what Hermes receives when it cannot expand it')
+  h.complete()
   await h.agent.whenIdle()
-  assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
-  assert.match(String(h.notifications.find(n => n.name === 'agent/error')?.error), /skill registry unavailable/)
   await h.dispose()
 })
 
@@ -1226,5 +1223,44 @@ test('a projected history shorter than its row count is not mistaken for truncat
     const result = await h.setModel({ model: 'gpt-6.1-sol', provider: 'custom:openai', efforts: ['high', 'low'] })
     assert.equal(result.provider, 'custom:openai')
     assert.equal(shared.model, 'gpt-6.1-sol', 'the model changed without a canonical export')
+  } finally { await h.dispose() }
+})
+
+test('a Hermes skill gesture is resolved by Hermes itself, not by a pshermes block', async () => {
+  const h = await host(undefined, { dispatchSkill: 'HERMES-EXPANDED rewrite this' })
+  try {
+    h.agent.followup(message('/cognitive-rhythm-writing rewrite this'))
+    await tick()
+    // Hermes owns the expansion: pshermes asks it, then sends what Hermes built.
+    const dispatch = h.shared.requests.find(entry => entry.method === 'command.dispatch')
+    assert.ok(dispatch, 'Hermes was asked to dispatch the skill')
+    assert.equal(dispatch.params.name, 'cognitive-rhythm-writing')
+    assert.equal(dispatch.params.arg, 'rewrite this')
+    const submitted = h.shared.requests.find(entry => entry.method === 'prompt.submit')
+    assert.equal(submitted.params.text, 'HERMES-EXPANDED rewrite this')
+    assert.doesNotMatch(submitted.params.text, /<skill_content/, 'pshermes rendered nothing')
+  } finally { await h.dispose() }
+})
+
+test('a name Hermes does not know still reaches it as the owner typed it', async () => {
+  const h = await host()   // no dispatchSkill: Hermes answers nothing for this name
+  try {
+    h.agent.followup(message('/not-a-skill do the thing'))
+    await tick()
+    const submitted = h.shared.requests.find(entry => entry.method === 'prompt.submit')
+    assert.equal(submitted.params.text, '/not-a-skill do the thing',
+      'an unresolved gesture is the owner’s own text and must not be swallowed')
+  } finally { await h.dispose() }
+})
+
+test('the owner’s words reach Hermes without a pshermes preamble', async () => {
+  const h = await host()
+  try {
+    h.agent.followup(message('バナナ'))
+    await tick()
+    const submitted = h.shared.requests.find(entry => entry.method === 'prompt.submit')
+    // A preamble before the owner's text reads as an instruction and pulls the model out of the
+    // conversation; the prompt must be the owner's words and nothing else.
+    assert.equal(submitted.params.text, 'バナナ')
   } finally { await h.dispose() }
 })
