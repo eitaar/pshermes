@@ -75,12 +75,13 @@ export async function skillInstructions(ctx, agent, content, signal, deps = {}) 
 }
 
 /** Record the actual injected blocks so native Chat can link the owner's skill tokens. */
-export function appendSkillInvocations(session, request, nativeExpansion) {
+export function appendSkillInvocations(session, request, nativeExpansions) {
   for (const [index, name] of (request.gestures ?? []).entries()) {
     // A runtime that expands the gesture itself (Hermes) has no pshermes-rendered instruction;
     // its own expansion is what the owner would see behind the chip. Without either, there is
     // nothing to link and writing undefined text would put non-JSON data in the durable log.
-    const text = request.instructions[index] ?? nativeExpansion
+    // Each gesture keeps its own expansion: one message per skill, not the whole joined prompt.
+    const text = request.instructions[index] ?? nativeExpansions?.[index]
     if (typeof text !== 'string') continue
     session.append('user/message', {
       id: randomUUID(), role: 'user', source: { kind: 'skill-invocation', name, form: 'instructions' },

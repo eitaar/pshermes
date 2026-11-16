@@ -116,20 +116,24 @@ export function createRuntime(ctx, config, deps, emit) {
     if (names.length === 0) return undefined
     // Skill names are `[a-z0-9]+(-[a-z0-9]+)*` (see SKILL_GESTURE), so they carry no regex
     // metacharacter and the instruction is simply what followed the gestures.
-    const remaining = names.reduce((carry, name) => carry.replace(new RegExp(`(^|\\s)/${name}(?=\\s|$)`), ' '), text)
+    const remaining = names.reduce((carry, name) => carry.replace(new RegExp(`(^|\\s)/${name}(?=\\s|$)`), ' '), text).trim()
     const expanded = []
-    for (const name of names) {
+    for (const [index, name] of names.entries()) {
       try {
+        // Only the first expansion carries the instruction: every dispatch would otherwise embed
+        // its own copy, leaving the model two "the user has provided…" blocks to reconcile.
         const reply = await gateway.request('command.dispatch', { session_id: nativeSessionId, name,
-          arg: remaining.trim() })
+          arg: index === 0 ? remaining : '' })
         if (reply?.type !== 'skill' || typeof reply.message !== 'string' || !reply.message) continue
-        // Hermes already appended the remaining instruction to the first expansion.
-        expanded.push(expanded.length === 0 ? reply.message : reply.message.replace(remaining.trim(), '').trimEnd())
+        expanded.push(reply.message)
       } catch {
         // A dispatch that fails must not cost the owner their message or the other skills.
       }
     }
-    return expanded.length === 0 ? undefined : expanded.join('\n\n')
+    // An instruction none of the expansions carried still has to reach Hermes.
+    if (expanded.length === 0) return undefined
+    return { text: expanded.length === 1 ? expanded[0] : [...expanded, remaining].filter(Boolean).join('\n\n'),
+      expansions: expanded }
   }
   const history = async gateway => {
     const params = { session_id: nativeSessionId }
@@ -225,8 +229,8 @@ export function createRuntime(ctx, config, deps, emit) {
       const gateway = await start(request.signal)
       await prepare(gateway)
       // Built here because expansion is Hermes's own call and needs the live session.
-      const expanded = await dispatchSkillText(gateway, text, request.gestures ?? [])
-      const spoken = expanded ?? kept
+      const dispatched = await dispatchSkillText(gateway, text, request.gestures ?? [])
+      const spoken = dispatched?.text ?? kept
       // A cited conversation follows the human message, exactly where dsh puts its snapshot.
       prompt = [...(request.instructions ?? []), spoken, ...(request.references ?? []),
         omittedNotice(request.notices)].filter(Boolean).join('\n\n')
@@ -257,7 +261,7 @@ export function createRuntime(ctx, config, deps, emit) {
             ...(request.content ?? []).filter(part => part.attachment && (part.type === 'image' || part.type === 'file'))],
         }, { surfaceOp: 'append' })
         // Hermes' own expansion is what sits behind the skill chip on this harness.
-        appendSkillInvocations(session, request, expanded)
+        appendSkillInvocations(session, request, dispatched?.expansions)
         appendReferences(session, request)
       }
       const publish = frame => emit({ ...frame, revision: ++revision })
