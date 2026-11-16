@@ -16,6 +16,9 @@ const runtime = {
 
 async function load(harness = {}, fetch) {
   const registrations = new Map()
+  const register = (options, component) => {
+    registrations.set(`${options.name}:${options.id ?? options.key ?? ''}`, { ...options, component })
+  }
   let entry
   const opened = []
   const started = []
@@ -54,7 +57,7 @@ async function load(harness = {}, fetch) {
     effect: setup => effects.push(setup()),
     modelDirectories,
     workspaces: { list: { getSnapshot: () => ({ items: harness.workspaces ?? [] }) } },
-    slots: { inject: (_name, factory) => factory(), register: (options, component) => { registrations.set(options.name, { ...options, component }) } },
+    slots: { inject: (_name, factory) => factory(), register },
     sessions: { async refresh() { refreshes++; await harness.refresh?.() },
       async create(options) {
         created.push(options)
@@ -74,34 +77,47 @@ async function load(harness = {}, fetch) {
     useSessions: selector => selector({ byId: harness.sessions ?? {} }),
     useInput: selector => selector(harness.input ?? { phase: 'plain' }),
   }
-  const name = registrations.get('sidebar.brand.name')
-  return { registrations, opened, started, notices, nativeOptions, created, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
+  const name = registrations.get('sidebar.brand.name:pshermes-hermes-harness')
+  return { registrations, register, opened, started, notices, nativeOptions, created, modelDirectories, originalDirectoryFor, uiWorkspace, originalRestoreBlank, originalStartSession,
     dispose: () => { for (const effect of effects.reverse()) effect() }, refreshes: () => refreshes,
     start: name.inject().onStart,
     renderName: () => name.component({ ...hooks, ...name.inject() }),
-    renderMark: () => registrations.get('sidebar.brand.mark').component({ size: 16 }),
+    renderMark: () => registrations.get('sidebar.brand.mark:pshermes-hermes-brand').component({ size: 16 }),
     renderSettings: (sessionId = 'a') => {
-      const settings = registrations.get('conversation.input.left')
+      const settings = registrations.get('conversation.input.left:pshermes-settings')
       return settings.component({ ...hooks, ...settings.inject?.(), sessionId })
     },
-    renderPreset: (sessionId = 'a') => registrations.get('conversation.session.header.actions').component({ ...hooks, sessionId }),
+    renderPreset: (sessionId = 'a') => registrations.get('conversation.session.header.actions:pshermes-owner').component({ ...hooks, sessionId }),
   }
 }
 
 test('brand mark and name replace the shell fallbacks through the public brand seats', async () => {
   const h = await load()
-  assert.deepEqual([...h.registrations.keys()], ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header.actions', 'conversation.input.left', 'sidebar.footer.action'])
+  assert.deepEqual([...h.registrations.keys()], [
+    'sidebar.brand.mark:pshermes-hermes-brand', 'sidebar.brand.name:pshermes-hermes-harness',
+    'conversation.session.header.actions:pshermes-owner', 'conversation.input.left:pshermes-settings',
+    'sidebar.footer.action:pshermes-hermes-harness-rail',
+  ])
   assert.equal(h.renderMark().props.src, '/api/pshermes/hermes/brand.svg')
   assert.deepEqual(h.renderMark().props.width, 16)
 })
 
+test('one slot name keeps every registration, keyed by its id', async () => {
+  const h = await load()
+  h.register({ name: 'sidebar.footer.action', id: 'pshermes-dashboard' }, () => null)
+  const footer = [...h.registrations.entries()].filter(([key]) => key.startsWith('sidebar.footer.action'))
+  assert.deepEqual(footer.map(([key]) => key), ['sidebar.footer.action:pshermes-hermes-harness-rail', 'sidebar.footer.action:pshermes-dashboard'])
+  assert.equal(footer[1][1].id, 'pshermes-dashboard')
+  assert.notEqual(footer[0][1].component, footer[1][1].component)
+})
+
 test('the collapsed rail offers the same switcher, because the brand row unmounts', async () => {
   const h = await load()
-  const rail = h.registrations.get('sidebar.footer.action').component
+  const rail = h.registrations.get('sidebar.footer.action:pshermes-hermes-harness-rail').component
   assert.equal(rail({ wide: true }), null)
   const collapsed = rail({ wide: false })
   assert.deepEqual(collapsed.props.rail, true)
-  assert.deepEqual(collapsed.type, h.registrations.get('sidebar.brand.name').component)
+  assert.deepEqual(collapsed.type, h.registrations.get('sidebar.brand.name:pshermes-hermes-harness').component)
 })
 
 test('the label shows the open conversation owner, never a claim about rebinding', async () => {
