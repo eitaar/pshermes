@@ -18,6 +18,10 @@ function host({ saved = true, info = {}, authentication } = {}) {
     connectGateway: async () => ({
       get closed() { return closed }, close() { closed = true },
       onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      async advertiseServerRequests() { return [] },
+      onServerRequest() { return () => {} },
+      respond() {},
+      respondError() {},
       async request(method, params) {
         requests.push({ method, params })
         if (method === 'session.resume') return { session_id: 'native', stored_session_id: 'stored', info }

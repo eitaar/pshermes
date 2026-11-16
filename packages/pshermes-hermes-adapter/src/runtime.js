@@ -6,8 +6,58 @@ import { closeUnfinishedTurn } from './session-close.js'
 import { hermesCommands } from './runtime-commands.js'
 import { appendSkillInvocations } from './skill-invocation.js'
 import { appendReferences, omittedNotice } from './session-reference.js'
+import { askHermesClarify, askHermesApproval } from './hermes-questions.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
+
+/**
+ * Answer one Hermes server->client request through the dsh question composer.
+ *
+ * A request addressed to another session belongs to that session's view and must never be answered
+ * here. Composer asks are serialised: the stock UI shows one question at a time, and Hermes can hold
+ * a clarify and an approval open at once. Cancelling an approval writes no frame, because a
+ * withdrawal is not a refusal.
+ *
+ * @param options.client - gateway client with respond/respondError.
+ * @param options.sessionId - returns the current native session id, or undefined before one exists.
+ * @param options.askClarify - (params, signal) => {answers}; {answers: null} means cancel-all.
+ * @param options.askApproval - (params, signal) => {choice} or undefined when cancelled.
+ * @returns the handler, with `.cancel(id)` withdrawing a card that is currently asking.
+ */
+export function createServerRequestHandler({ client, sessionId, askClarify, askApproval }) {
+  const active = new Map()
+  let queue = Promise.resolve()
+  const handle = request => {
+    const params = request?.params ?? {}
+    if (params.session_id === undefined || params.session_id !== sessionId()) return queue
+    if (request.method !== 'clarify' && request.method !== 'approval') {
+      client.respondError(request.id, -32601, 'method not found')
+      return queue
+    }
+    const ask = async () => {
+      const cancellation = new AbortController()
+      active.set(request.id, cancellation)
+      try {
+        if (request.method === 'clarify') {
+          client.respond(request.id, await askClarify(params, cancellation.signal))
+        } else {
+          const answer = await askApproval(params, cancellation.signal)
+          // A cancelled approval has no choice to report; the queue withdraws the request itself.
+          if (answer !== undefined) client.respond(request.id, answer)
+        }
+      } catch (error) {
+        client.respondError(request.id, -32000, String(error?.message ?? error))
+      } finally { active.delete(request.id) }
+    }
+    queue = queue.then(ask, ask)
+    return queue
+  }
+  handle.cancel = id => { active.get(id)?.abort() }
+  return handle
+}
+
+/** A missing question service must refuse loudly: a fabricated answer would report a decision nobody made. */
+const unavailableQuestions = () => ({ ask() { throw new Error('dsh question service is unavailable') } })
 
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
@@ -45,6 +95,8 @@ export function createRuntime(ctx, config, deps, emit) {
   let outage = false
   let settings
   let stopInfo
+  let stopQuestions
+  let askHandler
   const rememberSettings = info => {
     if (!info || typeof info !== 'object') return
     const word = value => typeof value === 'string' && value.length <= 256 ? value : null
@@ -77,14 +129,27 @@ export function createRuntime(ctx, config, deps, emit) {
       if (disposed) { backend.stop(); throw new Error('Hermes adapter disposed') }
       client = await deps.connectGateway({ host: backend.host, port: backend.port, token: backend.token ?? token })
       if (disposed) { client.close(); backend.stop(); throw new Error('Hermes adapter disposed') }
+      // Hermes silently sends no questions at all to a client that never advertised, so this must
+      // land before a session can ask. An older gateway that refuses simply never asks one.
+      await client.advertiseServerRequests().catch(error => {
+        log?.warn?.('Hermes did not accept the server-request capability: %s', error?.message ?? error)
+      })
       nativeSessionId = undefined
       nativeStoredId = undefined
       nativePreparing = undefined
       settings = undefined
       stopInfo?.()
+      stopQuestions?.()
       stopInfo = client.onEvent((type, payload, sid) => {
         if (type === 'session.info' && nativeSessionId !== undefined && sid === nativeSessionId) rememberSettings(payload)
+        if (type === 'request.cancel') askHandler?.cancel(payload.id)
       })
+      askHandler = createServerRequestHandler({ client, sessionId: () => nativeSessionId,
+        askClarify: (params, cancellation) => askHermesClarify(
+          deps.askQuestions?.() ?? unavailableQuestions(), deps.askAgent?.(), params, cancellation),
+        askApproval: (params, cancellation) => askHermesApproval(
+          deps.askQuestions?.() ?? unavailableQuestions(), deps.askAgent?.(), params, cancellation) })
+      stopQuestions = client.onServerRequest(askHandler)
       return client
     })().finally(() => { connecting = undefined })
     return connecting

@@ -134,6 +134,10 @@ export async function mountProbe(ctx, session, deps) {
       if (disposed) { gateway.close(); throw new Error('Agent probe disposed during connection') }
       return {
         onEvent: listener => gateway.onEvent(listener),
+        onServerRequest: handler => gateway.onServerRequest(handler),
+        respond: (id, result) => gateway.respond(id, result),
+        respondError: (id, code, message) => gateway.respondError(id, code, message),
+        advertiseServerRequests: () => gateway.advertiseServerRequests(),
         close: () => gateway.close(),
         async request(method, params) {
           if (method === 'prompt.submit' && cancelled) throw new Error('Hermes submission cancelled')
