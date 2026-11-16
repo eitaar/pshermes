@@ -99,7 +99,8 @@ test('an approval offers exactly the choices Hermes proposed', async () => {
   } }, { id: 'view' }, approval('req-1', ['once', 'deny'], { description: 'Delete a directory' }), signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'deny' }])
   assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny' })
-  assert.equal(request.questions[0].detail, 'rm -rf /tmp/x')
+  // A fenced block keeps the composer's Markdown renderer from eating the command's own characters.
+  assert.equal(request.questions[0].detail, '```\nrm -rf /tmp/x\n```')
   assert.equal(request.questions[0].question, 'Delete a directory')
   assert.deepEqual(result, { choice: 'once' })
 })
@@ -139,14 +140,27 @@ test('a cancelled approval answers nothing, because cancelling is not refusing',
   assert.equal(await askHermesApproval(cancelled('ASK_CANCELLED'), {}, approval('req-4', ['once', 'deny']), signal), undefined)
 })
 
-test('an approval whose choices omit deny is still built from what was offered', async () => {
+test('an approval offering only once carries no intent, because dsh requires a reject action', async () => {
   let request
-  await askHermesApproval({ async ask(value) {
+  const result = await askHermesApproval({ async ask(value) {
     request = value
     return { answers: [{ id: 'req-5', selected: ['once'] }] }
   } }, {}, approval('req-5', ['once']), signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }])
-  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once' })
+  // dsh builds [approve, reject] for an approval intent and requires exactly those options;
+  // a single-option set therefore fails BAD_INTENT unless the intent is dropped.
+  assert.equal(request.questions[0].intent, undefined)
+  assert.deepEqual(result, { choice: 'once' })
+})
+
+test('an approval with no command detail still renders, rather than carrying an invalid intent', async () => {
+  let request
+  await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-9', selected: ['deny'] }] }
+  } }, {}, { session_id: 'native', request_id: 'req-9', description: 'Delete a directory', choices: ['once', 'deny'] }, signal)
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'deny' }])
+  assert.equal(request.questions[0].intent, undefined, 'an intent without detail would be refused')
 })
 
 test('an approval offering session and no deny keeps both options without an intent', async () => {
@@ -162,4 +176,38 @@ test('an approval offering session and no deny keeps both options without an int
 test('an approval answer outside the offered choices is refused', async () => {
   const service = { ask: async () => ({ answers: [{ id: 'req-6', selected: ['always'] }] }) }
   await assert.rejects(askHermesApproval(service, {}, approval('req-6', ['once', 'deny']), signal), /offered|Invalid/)
+})
+
+test('a typed approval answer re-asks instead of failing the request', async () => {
+  const answers = [{ id: 'req-10', selected: [], custom: 'looks risky' }, { id: 'req-10', selected: ['deny'] }]
+  let calls = 0
+  const result = await askHermesApproval({ async ask() { return { answers: [answers[calls++]] } } }, {},
+    approval('req-10', ['once', 'deny']), signal)
+  // The stock composer always offers a free-text row, so weak input is expected rather than exceptional;
+  // reporting a service failure would make Hermes withdraw the approval entirely.
+  assert.equal(calls, 2)
+  assert.deepEqual(result, { choice: 'deny' })
+})
+
+test('a skipped approval becomes a cancellation, not a failed request', async () => {
+  const result = await askHermesApproval({ async ask() { return { answers: [{ id: 'req-11', selected: [], custom: '' }] } } }, {},
+    approval('req-11', ['once', 'deny']), signal)
+  assert.equal(result, undefined)
+})
+
+test('an approval with no choices is refused before presenting an unanswerable card', async () => {
+  let asked = false
+  await assert.rejects(askHermesApproval({ async ask() { asked = true; return { answers: [] } } }, {},
+    { session_id: 'native', request_id: 'req-12', description: 'x', choices: [] }, signal), /no choices|unsupported/i)
+  assert.equal(asked, false)
+})
+
+test('a command that looks like Markdown is shown literally', async () => {
+  let request
+  await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-13', selected: ['deny'] }] }
+  } }, {}, approval('req-13', ['once', 'deny'], { command: 'echo `date` and *glob*' }), signal)
+  // The composer renders detail as Markdown, so a bare command loses its backticks and strays.
+  assert.match(request.questions[0].detail, /`echo `date` and \*glob\*`|```[\s\S]*echo `date` and \*glob\*[\s\S]*```/)
 })

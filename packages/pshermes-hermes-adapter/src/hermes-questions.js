@@ -78,22 +78,36 @@ export async function askHermesClarify(service, agent, params, signal) {
 /**
  * The approval intent dsh accepts for this choice set, or undefined when it accepts none.
  *
- * dsh requires an approval question's options to match its action labels exactly — `approve`,
- * `reject`, plus an optional `always` — and to have no other option
- * (`D/dsh-user-questions/src/index.ts:303-336`). Hermes' `session` grant has no dsh slot, so a
- * choice set containing it cannot be declared: the intent is dropped and the card renders as the
- * generic option list, which still returns the exact chosen word.
+ * dsh builds `[approve, reject]` (plus an optional `always`) and then requires the question's
+ * options to be exactly those labels, with no others (`D/dsh-user-questions/src/index.ts:303-336`,
+ * `BAD_INTENT`). Three consequences:
+ * - a set with no `deny` has no reject action and cannot carry an intent;
+ * - Hermes' `session` grant has no dsh slot, so any set containing it cannot carry one;
+ * - an intent also requires `detail`, so a request with no command detail cannot carry one.
+ *
+ * Dropping the intent only changes presentation, never the options offered: the card still returns
+ * the exact chosen word.
  */
-function approvalIntent(choices) {
+function approvalIntent(choices, detail) {
+  if (typeof detail !== 'string' || detail === '') return undefined
   if (choices.length === 3 && choices.includes('once') && choices.includes('always') && choices.includes('deny')) {
     return { kind: 'approval', approve: 'once', reject: 'deny', always: 'always' }
   }
   if (choices.length === 2 && choices.includes('once') && choices.includes('deny')) {
     return { kind: 'approval', approve: 'once', reject: 'deny' }
   }
-  if (choices.length === 1 && choices[0] === 'once') return { kind: 'approval', approve: 'once' }
   return undefined
 }
+
+/**
+ * A command shown literally. The composer renders `detail` as Markdown, so a bare shell command
+ * loses its backticks and asterisks and the approver reads something other than what will run.
+ * Hermes has already redacted it; this only stops Markdown from eating the characters.
+ */
+const literal = text => ['```', String(text).replaceAll('\r\n', '\n'), '```'].join('\n')
+
+/** How many times one approval may be re-asked before the composer is treated as unusable. */
+const MAX_APPROVAL_PROMPTS = 3
 
 /**
  * One Hermes `approval` request through the composer.
@@ -101,32 +115,44 @@ function approvalIntent(choices) {
  * The card offers exactly the choices the queue proposed, in the order Hermes sent them:
  * `allow_session` and `smart_denied` trim that list upstream, so offering a choice Hermes withheld
  * would grant a permission nobody asked for.
+ *
  * @returns {{choice: string}|undefined} undefined means cancelled — write no response frame, because
  * a cancel is a withdrawal (`request.cancel`) and a `deny` would report a refusal nobody made.
  */
 export async function askHermesApproval(service, agent, params, signal) {
   const choices = Array.isArray(params.choices) ? params.choices : []
-  const intent = approvalIntent(choices)
+  // An approval needs a decision to make; presenting a card with nothing to pick cannot be answered.
+  if (!choices.length) throw new Error('Hermes approval offered no choices; nothing to present')
+  const detail = typeof params.command === 'string' && params.command !== '' ? literal(params.command) : undefined
+  const intent = approvalIntent(choices, detail)
   const question = {
     id: params.request_id,
     question: params.description || params.command || 'A command awaits your decision',
-    detail: params.command,
+    ...(detail === undefined ? {} : { detail }),
     options: choices.map(label => ({ label })),
     ...(intent === undefined ? {} : { intent }),
   }
-  let result
-  try { result = await service.ask({ agent, questions: [question], signal }) }
-  catch (error) {
-    if (cancelled(error, signal)) return undefined
-    throw error
+  // The composer always offers a free-text row and a skip, so weak input is expected rather than
+  // exceptional: re-ask while the request is still live instead of failing it, which would make
+  // Hermes withdraw the approval. The bound matters: an answer this loop can never accept would
+  // otherwise spin forever.
+  for (let attempt = 0; attempt < MAX_APPROVAL_PROMPTS; attempt += 1) {
+    let result
+    try { result = await service.ask({ agent, questions: [question], signal }) }
+    catch (error) {
+      if (cancelled(error, signal)) return undefined
+      throw error
+    }
+    const answerSet = result?.answers
+    if (!Array.isArray(answerSet) || answerSet.length !== 1 || answerSet[0]?.id !== params.request_id) {
+      throw new Error('Invalid dsh question answer: wrong question id')
+    }
+    const answer = answerSet[0]
+    if (answer.custom) continue
+    if (!answer.selected?.length) return undefined
+    const choice = answer.selected[0]
+    if (!choices.includes(choice) || answer.selected.length !== 1) continue
+    return { choice }
   }
-  const answerSet = result?.answers
-  if (!Array.isArray(answerSet) || answerSet.length !== 1 || answerSet[0]?.id !== params.request_id) {
-    throw new Error('Invalid dsh question answer: wrong question id')
-  }
-  const choice = answerSet[0].selected?.[0]
-  if (answerSet[0].custom || answerSet[0].selected?.length !== 1 || !choices.includes(choice)) {
-    throw new Error('Invalid approval answer: choose one of the offered options')
-  }
-  return { choice }
+  throw new Error('Invalid approval answer: choose one of the offered options')
 }

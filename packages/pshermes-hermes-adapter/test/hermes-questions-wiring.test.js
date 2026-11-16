@@ -42,12 +42,12 @@ test('a request arriving before a session exists is not answered', async () => {
   assert.deepEqual(client.calls, [])
 })
 
-test('an unsupported server request is refused with -32601', async () => {
+test('an unsupported server request is declined with 4404 so another window may answer', async () => {
   const client = fakeClient()
   const handle = createServerRequestHandler({ client, sessionId: () => 'native',
     askClarify: async () => ({ answers: {} }), askApproval: async () => undefined })
   await handle({ id: 'srq-3', method: 'preview.read', params: { session_id: 'native' } })
-  assert.deepEqual(client.calls, [{ kind: 'respondError', id: 'srq-3', code: -32601, message: 'method not found' }])
+  assert.deepEqual(client.calls, [{ kind: 'respondError', id: 'srq-3', code: 4404, message: 'not shown here' }])
 })
 
 test('a cancelled approval writes no response frame', async () => {
@@ -160,4 +160,14 @@ test('shutdown aborts the card that is asking and stops later replies', async ()
   assert.deepEqual(client.calls, [], 'a card withdrawn by shutdown writes no answer')
   await handle(clarify('srq-f'))
   assert.deepEqual(client.calls, [], 'a closed handler answers nothing')
+})
+
+test('an unsupported request declines non-terminally so another window can still answer it', async () => {
+  const client = fakeClient()
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: async () => ({ answers: {} }), askApproval: async () => undefined })
+  // Hermes broadcasts window-owned requests to every attached client; -32601 would settle the
+  // shared request immediately and discard the Desktop window's answer. 4404 only declines.
+  await handle({ id: 'srq-w', method: 'preview.read', params: { session_id: 'native' } })
+  assert.deepEqual(client.calls, [{ kind: 'respondError', id: 'srq-w', code: 4404, message: 'not shown here' }])
 })

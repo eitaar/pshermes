@@ -36,7 +36,10 @@ export function createServerRequestHandler({ client, sessionId, askClarify, askA
     const params = request?.params ?? {}
     if (params.session_id === undefined || params.session_id !== sessionId()) return queue
     if (request.method !== 'clarify' && request.method !== 'approval') {
-      client.respondError(request.id, -32601, 'method not found')
+      // Hermes broadcasts window-owned requests (preview/terminal/tour) to every attached client and
+      // settles the shared request on an error response. 4404 declines without settling, so the
+      // Desktop window that actually shows the session can still answer; -32601 would veto it.
+      client.respondError(request.id, 4404, 'not shown here')
       return queue
     }
     const cancellation = new AbortController()
@@ -152,6 +155,8 @@ export function createRuntime(ctx, config, deps, emit) {
       await client.advertiseServerRequests().catch(error => {
         log?.warn?.('Hermes did not accept the server-request capability: %s', error?.message ?? error)
       })
+      // Disposal or socket loss during the advertisement await leaves nothing to attach to.
+      if (disposed || client.closed) { client.close(); backend.stop(); throw new Error('Hermes adapter disposed') }
       nativeSessionId = undefined
       nativeStoredId = undefined
       nativePreparing = undefined
@@ -162,8 +167,10 @@ export function createRuntime(ctx, config, deps, emit) {
       stopInfo = client.onEvent((type, payload, sid) => {
         if (type === 'session.info' && nativeSessionId !== undefined && sid === nativeSessionId) rememberSettings(payload)
         if (type === 'request.cancel') askHandler?.cancel(payload.id)
-        // A lost socket leaves no card answerable, so withdraw what is on screen.
-        if (type === 'error') askHandler?.close()
+        // Only a transport failure makes cards unanswerable. Hermes also emits session-level
+        // application errors (a failed compression, say) on a healthy socket, and closing the
+        // handler there would silently ignore every later question for the rest of the connection.
+        if (type === 'error' && client?.closed) askHandler?.close()
       })
       askHandler = createServerRequestHandler({ client, sessionId: () => nativeSessionId,
         askClarify: (params, cancellation) => askHermesClarify(
