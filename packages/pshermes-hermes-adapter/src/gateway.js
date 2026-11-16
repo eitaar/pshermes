@@ -131,19 +131,46 @@ class GatewayClient {
       else resolve(message.result)
       return
     }
-    const params = message.params ?? {}
-    if (message.method === 'event' && typeof params.type === 'string') {
-      for (const listener of [...this.#listeners]) listener(params.type, params.payload ?? {}, params.session_id)
+    // The other half of JSON-RPC: the backend asks this client a question and waits for the
+    // frame carrying the same id. A frame with no method is a malformed response, not a request.
+    if (typeof message.method === 'string') {
+      const params = message.params ?? {}
+      if (message.method !== 'event') {
+        for (const handler of [...this.#serverRequestHandlers]) {
+          handler({ id: message.id, method: message.method, params })
+        }
+        return
+      }
+      if (typeof params.type === 'string') {
+        for (const listener of [...this.#listeners]) listener(params.type, params.payload ?? {}, params.session_id)
+      }
     }
   }
 
   #listeners = new Set()
+  #serverRequestHandlers = new Set()
 
   /** Subscribe to gateway events; return a disposer for this listener. */
   onEvent(listener) {
     this.#listeners.add(listener)
     return () => { this.#listeners.delete(listener) }
   }
+
+  /** Subscribe to server-initiated requests; return a disposer for this handler. */
+  onServerRequest(handler) {
+    this.#serverRequestHandlers.add(handler)
+    return () => { this.#serverRequestHandlers.delete(handler) }
+  }
+
+  /** Answer an open server request. */
+  respond(id, result) { this.#writeReply({ jsonrpc: '2.0', id, result }) }
+
+  /** Refuse an open server request; -32601 is "no handler", which Hermes withdraws rather than denies. */
+  respondError(id, code, message) {
+    this.#writeReply({ jsonrpc: '2.0', id, error: { code, ...(message === undefined ? {} : { message }) } })
+  }
+
+  #writeReply(payload) { this.#write(0x1, Buffer.from(JSON.stringify(payload), 'utf8')) }
 
   /** Send one JSON-RPC request and await its result. */
   request(method, params) {

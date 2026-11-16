@@ -132,3 +132,89 @@ test('explicit close rejects outstanding RPC requests instead of leaving them pe
   client.close()
   await rejected
 })
+
+// The client masks every frame it writes: byte 1 carries the mask bit, then four mask bytes.
+function unmask(raw) {
+  const opcode = raw[0] & 0x0f
+  let length = raw[1] & 0x7f
+  let offset = 2
+  if (length === 126) { length = raw.readUInt16BE(2); offset = 4 }
+  else if (length === 127) { length = Number(raw.readBigUInt64BE(2)); offset = 10 }
+  const mask = raw.subarray(offset, offset + 4)
+  const body = Buffer.from(raw.subarray(offset + 4, offset + 4 + length))
+  for (let index = 0; index < body.length; index += 1) body[index] ^= mask[index % 4]
+  return { opcode, body }
+}
+
+function readFrame(socket) {
+  return new Promise(resolve => {
+    const onData = chunk => { socket.off('data', onData); resolve(unmask(Buffer.from(chunk))) }
+    socket.on('data', onData)
+  })
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 50))
+
+test('a server-initiated request reaches the handler, and its response frame is written back', async t => {
+  const { client, socket } = await gateway(t)
+  const seen = []
+  t.after(client.onServerRequest(request => seen.push(request)))
+  socket.write(frame({ jsonrpc: '2.0', id: 'srq-abc123', method: 'clarify',
+    params: { session_id: 'native', questions: [{ qid: 'q0', question: 'Which?', choices: ['A', 'B'] }] } }))
+  await settle()
+  assert.deepEqual(seen, [{ id: 'srq-abc123', method: 'clarify',
+    params: { session_id: 'native', questions: [{ qid: 'q0', question: 'Which?', choices: ['A', 'B'] }] } }])
+  const reply = readFrame(socket)
+  client.respond('srq-abc123', { answers: { q0: 'A' } })
+  const written = await reply
+  assert.equal(written.opcode, 0x1)
+  assert.deepEqual(JSON.parse(written.body.toString('utf8')),
+    { jsonrpc: '2.0', id: 'srq-abc123', result: { answers: { q0: 'A' } } })
+})
+
+test('gateway request routing keeps own responses, events and server requests apart', async t => {
+  const { client, socket } = await gateway(t)
+  const events = []
+  const requests = []
+  t.after(client.onEvent((type, payload) => events.push([type, payload])))
+  t.after(client.onServerRequest(request => requests.push(request.method)))
+  socket.write(frame({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', payload: { model: 'm' }, session_id: 'native' } }))
+  const pending = client.request('session.history', { session_id: 'native' })
+  const sent = await readFrame(socket)
+  const askId = JSON.parse(sent.body.toString('utf8')).id
+  socket.write(frame({ jsonrpc: '2.0', id: askId, result: { count: 0, messages: [] } }))
+  await pending
+  await settle()
+  assert.deepEqual(events, [['session.info', { model: 'm' }]])
+  assert.deepEqual(requests, [])
+})
+
+test('an unknown server method is answered with -32601 rather than a result', async t => {
+  const { client, socket } = await gateway(t)
+  t.after(client.onServerRequest(request => client.respondError(request.id, -32601, 'method not found')))
+  const reply = readFrame(socket)
+  socket.write(frame({ jsonrpc: '2.0', id: 'srq-zzz999', method: 'preview.read', params: { session_id: 'native' } }))
+  assert.deepEqual(JSON.parse((await reply).body.toString('utf8')),
+    { jsonrpc: '2.0', id: 'srq-zzz999', error: { code: -32601, message: 'method not found' } })
+})
+
+test('a server request carrying no method is ignored instead of answered', async t => {
+  const { client, socket } = await gateway(t)
+  const seen = []
+  t.after(client.onServerRequest(request => seen.push(request)))
+  socket.write(frame({ jsonrpc: '2.0', id: 'srq-nomethod' }))
+  await settle()
+  assert.deepEqual(seen, [])
+})
+
+test('a late answer to a request already settled does not crash or reach a handler', async t => {
+  const { client, socket } = await gateway(t)
+  const seen = []
+  t.after(client.onServerRequest(request => seen.push(request)))
+  socket.write(frame({ jsonrpc: '2.0', id: 'srq-late', result: { choice: 'once' } }))
+  await settle()
+  assert.deepEqual(seen, [])
+  socket.write(frame({ jsonrpc: '2.0', id: 'srq-next', method: 'clarify', params: { session_id: 'native', questions: [] } }))
+  await settle()
+  assert.deepEqual(seen.map(request => request.method), ['clarify'])
+})
