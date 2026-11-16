@@ -82,6 +82,12 @@ async function host(shared = state(), overrides = {}, config = {}) {
       if (method === 'command.dispatch') {
         // Hermes resolves the skill and answers the one message its own renderer built.
         if (overrides.dispatchFailure) throw new Error('dispatch unavailable')
+        // A per-name map models Hermes resolving some gestures and not others.
+        if (overrides.dispatchSkills) {
+          const message = overrides.dispatchSkills[params.name]
+          if (message === undefined) return { type: 'unknown' }
+          return { type: 'skill', message: message.replace('{arg}', params.arg ?? ''), name: params.name }
+        }
         if (!overrides.dispatchSkill) return { type: 'unknown' }
         return { type: 'skill', message: overrides.dispatchSkill, name: params.name }
       }
@@ -1276,5 +1282,33 @@ test('every requested skill is dispatched, not only the first', async () => {
     assert.deepEqual(dispatched, ['alpha', 'beta'])
     const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
     assert.match(submitted.params.text, /do the thing/, 'the owner’s instruction still reaches Hermes')
+  } finally { await h.dispose() }
+})
+
+test('an unresolved first skill does not cost the instruction or the other skill', async () => {
+  // `missing` is unknown, `beta` resolves: the instruction belongs to whoever carried it.
+  const h = await host(undefined, { dispatchSkills: { beta: 'BETA BODY\n\n{arg}' } })
+  try {
+    h.agent.followup(message('/missing /beta Translate this sentence'))
+    await tick()
+    const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
+    assert.match(submitted.params.text, /Translate this sentence/,
+      'the owner’s instruction still reaches Hermes')
+    assert.match(submitted.params.text, /BETA BODY/, 'the resolvable skill still expands')
+  } finally { await h.dispose() }
+})
+
+test('each skill chip names the skill whose body it shows', async () => {
+  const h = await host(undefined, { dispatchSkills: { beta: 'BETA BODY\n\n{arg}' } })
+  try {
+    h.agent.followup(message('/missing /beta Translate this sentence'))
+    await tick()
+    h.complete()
+    await h.agent.whenIdle()
+    const chips = h.shared.events.filter(e => e.type === 'user/message'
+      && e.data.source?.kind === 'skill-invocation')
+    // The unknown name contributes nothing, so no chip may claim its body.
+    assert.deepEqual(chips.map(c => c.data.source.name), ['beta'])
+    assert.match(chips[0].data.content[0].text, /BETA BODY/)
   } finally { await h.dispose() }
 })

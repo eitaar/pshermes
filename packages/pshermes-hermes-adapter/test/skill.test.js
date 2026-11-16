@@ -153,7 +153,8 @@ test('a natively expanded gesture records no skill message with undefined text',
 test('each gesture records its own expansion, not the joined prompt', () => {
   const appended = []
   appendSkillInvocations({ append: (type, data) => appended.push(data) },
-    { gestures: ['alpha', 'beta'], instructions: [] }, ['ALPHA BODY', 'BETA BODY'])
+    { gestures: ['alpha', 'beta'], instructions: [] },
+    [{ name: 'alpha', message: 'ALPHA BODY' }, { name: 'beta', message: 'BETA BODY' }])
   assert.deepEqual(appended.map(m => [m.source.name, m.content[0].text]),
     [['alpha', 'ALPHA BODY'], ['beta', 'BETA BODY']])
 })

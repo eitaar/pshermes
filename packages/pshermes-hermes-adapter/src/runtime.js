@@ -117,23 +117,27 @@ export function createRuntime(ctx, config, deps, emit) {
     // Skill names are `[a-z0-9]+(-[a-z0-9]+)*` (see SKILL_GESTURE), so they carry no regex
     // metacharacter and the instruction is simply what followed the gestures.
     const remaining = names.reduce((carry, name) => carry.replace(new RegExp(`(^|\\s)/${name}(?=\\s|$)`), ' '), text).trim()
-    const expanded = []
-    for (const [index, name] of names.entries()) {
+    const expansions = []
+    let instructionCarried = false
+    for (const name of names) {
       try {
-        // Only the first expansion carries the instruction: every dispatch would otherwise embed
-        // its own copy, leaving the model two "the user has provided…" blocks to reconcile.
-        const reply = await gateway.request('command.dispatch', { session_id: nativeSessionId, name,
-          arg: index === 0 ? remaining : '' })
+        // The instruction rides on the first dispatch that succeeds, so an unknown leading name
+        // cannot cost it, and no second "the user has provided…" block is embedded.
+        const arg = instructionCarried ? '' : remaining
+        const reply = await gateway.request('command.dispatch', { session_id: nativeSessionId, name, arg })
         if (reply?.type !== 'skill' || typeof reply.message !== 'string' || !reply.message) continue
-        expanded.push(reply.message)
+        // Paired with its name: a skipped gesture must not shift the chips of the ones after it.
+        expansions.push({ name, message: reply.message })
+        if (arg) instructionCarried = true
       } catch {
         // A dispatch that fails must not cost the owner their message or the other skills.
       }
     }
-    // An instruction none of the expansions carried still has to reach Hermes.
-    if (expanded.length === 0) return undefined
-    return { text: expanded.length === 1 ? expanded[0] : [...expanded, remaining].filter(Boolean).join('\n\n'),
-      expansions: expanded }
+    // An instruction no expansion carried still has to reach Hermes.
+    if (expansions.length === 0) return undefined
+    const bodies = expansions.map(entry => entry.message)
+    if (!instructionCarried && remaining) bodies.push(remaining)
+    return { text: bodies.join('\n\n'), expansions }
   }
   const history = async gateway => {
     const params = { session_id: nativeSessionId }
