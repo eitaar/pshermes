@@ -69,3 +69,41 @@ export async function askHermesClarify(service, agent, params, signal) {
   }
   return { answers }
 }
+
+/**
+ * One Hermes `approval` request through the composer.
+ *
+ * The card offers exactly the choices the queue proposed: `allow_session` and `smart_denied` trim
+ * that list upstream, so offering a choice Hermes withheld would grant a permission nobody asked for.
+ * @returns {{choice: string}|undefined} undefined means cancelled — write no response frame, because
+ * a cancel is a withdrawal (`request.cancel`) and a `deny` would report a refusal nobody made.
+ */
+export async function askHermesApproval(service, agent, params, signal) {
+  const choices = Array.isArray(params.choices) ? params.choices : []
+  const intent = { kind: 'approval' }
+  if (choices.includes('once')) intent.approve = 'once'
+  if (choices.includes('deny')) intent.reject = 'deny'
+  if (choices.includes('always')) intent.always = 'always'
+  const question = {
+    id: params.request_id,
+    question: params.description || params.command || 'A command awaits your decision',
+    detail: params.command,
+    options: choices.map(label => ({ label })),
+    intent,
+  }
+  let result
+  try { result = await service.ask({ agent, questions: [question], signal }) }
+  catch (error) {
+    if (cancelled(error, signal)) return undefined
+    throw error
+  }
+  const answerSet = result?.answers
+  if (!Array.isArray(answerSet) || answerSet.length !== 1 || answerSet[0]?.id !== params.request_id) {
+    throw new Error('Invalid dsh question answer: wrong question id')
+  }
+  const choice = answerSet[0].selected?.[0]
+  if (answerSet[0].custom || answerSet[0].selected?.length !== 1 || !choices.includes(choice)) {
+    throw new Error('Invalid approval answer: choose one of the offered options')
+  }
+  return { choice }
+}

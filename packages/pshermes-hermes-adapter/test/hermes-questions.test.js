@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { askHermesClarify } from '../src/hermes-questions.js'
+import { askHermesClarify, askHermesApproval } from '../src/hermes-questions.js'
 
 const signal = new AbortController().signal
 const params = questions => ({ session_id: 'native', questions })
@@ -86,4 +86,66 @@ test('a service failure that is not a cancellation surfaces as an error', async 
 test('an answer for the wrong question id is refused rather than misapplied', async () => {
   const service = { ask: async () => ({ answers: [{ id: 'other', selected: ['A'] }] }) }
   await assert.rejects(askHermesClarify(service, {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal), /Invalid|wrong/)
+})
+
+const approval = (request_id, choices, extra = {}) => ({ session_id: 'native', request_id, command: 'rm -rf /tmp/x', description: '', choices, ...extra })
+
+test('an approval offers exactly the choices Hermes proposed', async () => {
+  let request
+  const result = await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-1', selected: ['once'] }] }
+  } }, { id: 'view' }, approval('req-1', ['once', 'deny'], { description: 'Delete a directory' }), signal)
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'deny' }])
+  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny' })
+  assert.equal(request.questions[0].detail, 'rm -rf /tmp/x')
+  assert.equal(request.questions[0].question, 'Delete a directory')
+  assert.deepEqual(result, { choice: 'once' })
+})
+
+test('an unrestricted approval also offers session and always, and the card names always', async () => {
+  let request
+  const result = await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-2', selected: ['always'] }] }
+  } }, {}, approval('req-2', ['once', 'session', 'always', 'deny']), signal)
+  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny', always: 'always' })
+  assert.deepEqual(result, { choice: 'always' })
+})
+
+test('a denied approval answers deny and nothing else', async () => {
+  const result = await askHermesApproval({ async ask() {
+    return { answers: [{ id: 'req-3', selected: ['deny'] }] }
+  } }, {}, approval('req-3', ['once', 'deny']), signal)
+  assert.deepEqual(result, { choice: 'deny' })
+})
+
+test('a cancelled approval answers nothing, because cancelling is not refusing', async () => {
+  const cancelled = code => ({ ask: async () => { throw Object.assign(new Error(code), { code }) } })
+  assert.equal(await askHermesApproval(cancelled('ASK_CANCELLED'), {}, approval('req-4', ['once', 'deny']), signal), undefined)
+})
+
+test('an approval whose choices omit deny is still built from what was offered', async () => {
+  let request
+  await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-5', selected: ['once'] }] }
+  } }, {}, approval('req-5', ['once']), signal)
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }])
+  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once' })
+})
+
+test('an approval that offers no deny choice omits reject from the intent', async () => {
+  let request
+  await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-7', selected: ['session'] }] }
+  } }, {}, approval('req-7', ['once', 'session']), signal)
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'session' }])
+  assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once' })
+})
+
+test('an approval answer outside the offered choices is refused', async () => {
+  const service = { ask: async () => ({ answers: [{ id: 'req-6', selected: ['always'] }] }) }
+  await assert.rejects(askHermesApproval(service, {}, approval('req-6', ['once', 'deny']), signal), /offered|Invalid/)
 })
