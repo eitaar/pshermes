@@ -26,6 +26,8 @@ function yamlDocument(source, location, native = false) {
     return document
   } catch { defect(location, 'invalid YAML syntax, duplicate key or alias') }
 }
+/** Registry draft parsing for the dashboard's comment-preserving edits. */
+export function parseRegistryDocument(source) { return yamlDocument(source, 'registry') }
 function json(source, location) {
   try {
     // Match Pi's native JSONC support: line comments and trailing commas only.
@@ -221,6 +223,9 @@ function ownedPaths(value) {
     || path.some(key => typeof key !== 'string' || ['__proto__', 'prototype', 'constructor'].includes(key)))) defect('ownership', 'invalid managed-field manifest')
   return value
 }
+
+/** Registry drafts validate exactly as startup does; the name states the pre-write intent. */
+export function validateRegistryDraft(registry, secrets) { return validateRegistry(registry, secrets) }
 
 /** Read and prepare every output before any write or service registration. */
 export async function prepareModelConfiguration(directory) {
