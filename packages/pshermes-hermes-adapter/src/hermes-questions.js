@@ -1,0 +1,71 @@
+/**
+ * Answer Hermes server→client requests through dsh's scoped question composer.
+ *
+ * Hermes asks with structured payloads (`clarify`, `approval`), not the flattened text dialogs
+ * Pi's extensions emit, so this module shares only the composer call with `pi-questions.js`.
+ * The encodings below are Hermes' own: a multi-select answer is a JSON array string, a skipped
+ * question is null, and a cancelled approval is not a refusal.
+ */
+
+/** A dsh answer for one question, or undefined when the composer gave none. */
+const answerFor = (answers, id) => answers.find(answer => answer.id === id)
+
+/** Cancellation is the composer giving up, which Hermes distinguishes from an answer. */
+const cancelled = (error, signal) => signal?.aborted || error?.code === 'ASK_CANCELLED' || error?.code === 'ASK_ABORTED'
+
+/** Every answer must name a question this request asked, exactly once. */
+function verify(answerSet, ids) {
+  if (!Array.isArray(answerSet)) throw new Error('Invalid dsh question answer')
+  const seen = new Set(answerSet.map(answer => answer?.id))
+  if (answerSet.length !== ids.length || seen.size !== ids.length) {
+    throw new Error('Invalid dsh question answer: wrong question set')
+  }
+  for (const answer of answerSet) {
+    if (!ids.includes(answer.id)) throw new Error('Invalid dsh question answer: wrong question id')
+  }
+}
+
+/** Refuse a selection Hermes never offered; a fabricated label would answer a different question. */
+function verifySelection(selected, choices, id) {
+  if (!Array.isArray(selected)) throw new Error('Invalid dsh question answer')
+  for (const label of selected) {
+    if (!choices.includes(label)) throw new Error(`Invalid answer for ${id}: choose one of the offered options`)
+  }
+}
+
+/**
+ * One Hermes `clarify` request through the composer.
+ * @returns {{answers: Record<string, string|null>|null}} null answers means cancel-all.
+ */
+export async function askHermesClarify(service, agent, params, signal) {
+  const questions = params.questions ?? []
+  const items = questions.map(({ qid, question, choices, multi_select: multi }) => ({
+    id: qid,
+    question,
+    ...(Array.isArray(choices) && choices.length
+      ? { options: choices.map(label => ({ label })), ...(multi ? { multiSelect: true } : {}) }
+      : {}),
+  }))
+  let result
+  try { result = await service.ask({ agent, questions: items, signal }) }
+  catch (error) {
+    if (cancelled(error, signal)) return { answers: null }
+    throw error
+  }
+  const answerSet = result?.answers
+  verify(answerSet, questions.map(question => question.qid))
+  const answers = {}
+  for (const question of questions) {
+    const answer = answerFor(answerSet, question.qid)
+    const choices = Array.isArray(question.choices) && question.choices.length ? question.choices : null
+    const selected = answer?.selected ?? []
+    const custom = typeof answer?.custom === 'string' && answer.custom.trim() ? answer.custom : undefined
+    if (choices) verifySelection(selected, choices, question.qid)
+    if (!choices) { answers[question.qid] = custom || selected[0] || null; continue }
+    if (question.multi_select) {
+      const picked = [...selected, ...(custom ? [custom] : [])]
+      answers[question.qid] = picked.length ? JSON.stringify(picked) : null
+    } else answers[question.qid] = custom || selected[0] || null
+  }
+  return { answers }
+}
