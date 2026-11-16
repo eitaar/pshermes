@@ -129,9 +129,12 @@ cancelled (`H/tui_gateway/server_requests.py:1-20,157-158`). The reason distingu
 - `advertiseServerRequests()` sends `client.capabilities {server_requests: true}` and
   resolves with the echoed method list.
 
-One handler at a time is enough: a session has one owner. An unknown method is answered
-with JSON-RPC `-32601` ("method not found"), which is exactly what Hermes' own
-`on_result(None)` path documents as "no handler" — it withdraws rather than denies.
+One handler at a time is enough: a session has one owner. An unsupported method is never
+answered with `-32601`: Hermes turns a unanimous decline into `{value: "<error json>"}`, and
+its `secret`/`sudo` callbacks save any non-empty string as the credential. Window-owned
+methods are declined with `4404` so another Desktop window can still answer; every other
+unsupported method is left unanswered to wait out its native deadline, which cannot
+fabricate an answer.
 
 ### 2. `hermes-questions.js`: two contracts, two mappers
 

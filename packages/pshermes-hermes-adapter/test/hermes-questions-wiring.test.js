@@ -168,11 +168,11 @@ test('a window-owned request declines with 4404 so the Desktop window can still 
     askClarify: async () => ({ answers: {} }), askApproval: async () => undefined })
   // Hermes broadcasts window-owned requests to every attached client; -32601 would settle the
   // shared request immediately and discard the Desktop window's answer. 4404 only declines.
-  for (const method of ['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour']) {
+  for (const method of ['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour', 'theme.apply']) {
     await handle({ id: `srq-${method}`, method, params: { session_id: 'native' } })
   }
   assert.deepEqual(client.calls.map(call => [call.id, call.code]),
-    ['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour'].map(method => [`srq-${method}`, 4404]))
+    ['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour', 'theme.apply'].map(method => [`srq-${method}`, 4404]))
 })
 
 test('a credential prompt is never declined, because the decline result would be stored as the secret', async () => {
@@ -181,8 +181,37 @@ test('a credential prompt is never declined, because the decline result would be
     askClarify: async () => ({ answers: {} }), askApproval: async () => undefined })
   // Hermes turns a unanimous decline into {value: "<error JSON>"}, a NONEMPTY string that its
   // secret callback saves to .env. Leaving the request unanswered is the safe outcome.
-  for (const method of ['secret', 'sudo', 'vault', 'desktop.read', 'mcp.setup']) {
+  for (const method of ['secret', 'sudo', 'vault.unlock_prompt', 'vault.save_login', 'vault.code', 'theme.pick']) {
     await handle({ id: `srq-${method}`, method, params: { session_id: 'native' } })
   }
   assert.deepEqual(client.calls, [], 'no response may be written for a prompt whose result becomes a secret')
+})
+
+test('a locally dismissed approval is withdrawn natively instead of left waiting', async () => {
+  const client = fakeClient()
+  const dismissal = Object.assign(new Error('user dismissed'), { code: 'ASK_CANCELLED' })
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: async () => ({}),
+    askApproval: async () => { throw dismissal } })
+  await handle({ id: 'srq-x', method: 'approval', params: { session_id: 'native', request_id: 'r', choices: ['once', 'deny'] } })
+  // Local dismissal withdraws nothing natively on its own; Hermes then waits out its own deadline.
+  // An error result reaches withdraw_gateway_approval, which Hermes documents as "cancelled, not denied".
+  assert.deepEqual(client.calls, [{ kind: 'respondError', id: 'srq-x', code: -32000, message: 'user dismissed' }])
+})
+
+test('a native withdrawal still writes nothing, so a cancel is never reported as a refusal', async () => {
+  const client = fakeClient()
+  let controller
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: async () => ({}),
+    askApproval: (params, signal) => new Promise((_resolve, reject) => {
+      controller = signal
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'ASK_CANCELLED' })))
+    }) })
+  const pending = handle({ id: 'srq-y', method: 'approval', params: { session_id: 'native', request_id: 'r', choices: ['once', 'deny'] } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  handle.cancel('srq-y')
+  await pending
+  assert.equal(controller.aborted, true)
+  assert.deepEqual(client.calls, [], 'Hermes withdrew this request; answering would fabricate a decision')
 })

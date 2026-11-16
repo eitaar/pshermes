@@ -15,7 +15,7 @@ import { turnUsageDelta } from './diagnostics.js'
  * a decline only counts once every answering client declines, and the result is a refusal the tool
  * already knows how to report. Credential prompts are deliberately absent.
  */
-const WINDOW_OWNED = new Set(['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour'])
+const WINDOW_OWNED = new Set(['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour', 'theme.apply'])
 
 /**
  * Answer one Hermes server->client request through the dsh question composer.
@@ -52,8 +52,9 @@ export function createServerRequestHandler({ client, sessionId, askClarify, askA
       }
       // Everything else is left unanswered on purpose. A unanimous 4404 makes Hermes answer with
       // {value: "<error json>"} — a NONEMPTY string its secret/sudo callbacks treat as the user's
-      // input and save to .env, and `_ask()` cannot tell it from a real answer. Silently waiting out
-      // the native deadline is the only outcome that cannot corrupt a credential or fabricate one.
+      // input and save to .env, and `_ask()` cannot tell it from a real answer. Silence is chosen
+      // over the other credential-safe shapes ({value: ""} included) because those settle the shared
+      // request at once and would cancel a real prompt another attached Desktop is showing.
       log?.warn?.('pshermes cannot answer Hermes request %s; leaving it to its native deadline', request.method)
       return queue
     }

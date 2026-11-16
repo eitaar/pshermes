@@ -43,7 +43,9 @@ a window-owned method (`preview`/`terminal`/`window`/`tour`) is declined with He
 `4404` so the Desktop window can still answer, while a credential prompt is left unanswered.
 Hermes turns a unanimous decline into `{value: "<error json>"}`, and its secret and sudo
 callbacks save any non-empty string as the credential, so answering at all would have
-replaced a stored secret with an error message.
+replaced a stored secret with an error message. Silence was chosen over the other
+credential-safe shapes (including an empty `value`) because any response settles the shared
+request at once and would cancel a prompt another Desktop window is showing.
 
 Verified by test only: the package suite reports **731 tests, 573 pass, 0 fail** at commit
 `HEAD` (the pre-change baseline was 709 tests, 551 pass, 0 fail). No browser acceptance, no real
