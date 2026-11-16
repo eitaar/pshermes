@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { admissionHoldMessage, clearPending, readPending, setPending } from '../src/pending-holds.js'
+
+async function fixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-pending-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+test('a missing pending file reads as no holds on any runtime', async t => {
+  const pending = await readPending(await fixture(t))
+  assert.deepEqual(pending, { version: 1, holds: { pi: 'none', hermes: 'none', dsh: 'none' } })
+})
+
+test('setPending raises a hold and writes it with owner-only permissions', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'credential')
+  assert.equal((await readPending(directory)).holds.hermes, 'credential')
+  if (process.platform !== 'win32') assert.equal((await stat(join(directory, '.pshermes-pending.json'))).mode & 0o777, 0o600)
+})
+
+test('a raise never lowers an existing hold', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'model')
+  await setPending(directory, 'hermes', 'credential')
+  assert.equal((await readPending(directory)).holds.hermes, 'model', 'a credential hold does not lower a model hold')
+  await setPending(directory, 'hermes', 'none')
+  assert.equal((await readPending(directory)).holds.hermes, 'model', 'asking for none does not clear a hold')
+})
+
+test('clearPending drops only the named runtime hold', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'model')
+  await setPending(directory, 'pi', 'credential')
+  await clearPending(directory, 'hermes')
+  assert.deepEqual((await readPending(directory)).holds, { pi: 'credential', hermes: 'none', dsh: 'none' })
+})
+
+test('corrupt pending JSON is a defect, not a silent all-clear', async t => {
+  const directory = await fixture(t)
+  await writeFile(join(directory, '.pshermes-pending.json'), '{"version":1,"holds":{')
+  await assert.rejects(readPending(directory), /Model configuration: pending: invalid JSON/)
+  await writeFile(join(directory, '.pshermes-pending.json'), '{"version":1,"holds":{"hermes":"stale"}}')
+  await assert.rejects(readPending(directory), /Model configuration: pending: invalid pending state/)
+})
+
+test('the composer copy names only the runtime with a pending hold', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'model')
+  const { holds } = await readPending(directory)
+  assert.deepEqual(admissionHoldMessage(holds, 'hermes'), { kind: 'model', message: 'モデル構成の適用待ちです' })
+  assert.equal(admissionHoldMessage(holds, 'pi'), undefined, 'an unaffected runtime is not held')
+  assert.equal(admissionHoldMessage(holds, 'unknown-runtime'), undefined)
+  assert.deepEqual(admissionHoldMessage({ hermes: 'credential' }, 'hermes'),
+    { kind: 'credential', message: 'キー変更の適用待ちです。ダッシュボードで適用してください' })
+})
+
+test('the pending file is JSON the dashboard can read back', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'dsh', 'credential')
+  assert.deepEqual(JSON.parse(await readFile(join(directory, '.pshermes-pending.json'), 'utf8')),
+    { version: 1, holds: { pi: 'none', hermes: 'none', dsh: 'credential' } })
+})
