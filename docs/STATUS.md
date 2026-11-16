@@ -1,5 +1,44 @@
 # Current implementation status
 
+## Hermes questions and approvals reach the WebUI (2026-11-16)
+
+Hermes may ask the *client* a question and block until it is answered. pshermes' gateway
+client handles only the requests it sent plus `event` notifications, and it never
+advertised the capability, so Hermes classified the connection as one that cannot answer
+and returned without sending a frame. A Hermes command that needed approval showed
+nothing in the WebUI, and the `clarify` tool looked as if nobody had answered.
+
+That bridge now exists. `GatewayClient` carries the other half of JSON-RPC
+(`onServerRequest`, `respond`, `respondError`) and advertises
+`client.capabilities {server_requests: true}` before any session is resumed.
+`src/hermes-questions.js` maps the two native request shapes onto dsh's existing
+question composer and back: `clarify` answers per `qid`, with a multi-select as the JSON
+array string Hermes decodes and a skipped question as `null`; `approval` answers the
+exact chosen word from the choices the queue proposed.
+
+What is deliberately not translated: a cancelled approval writes no response frame.
+Cancelling is a withdrawal, not a refusal, and a written `deny` would report a decision
+the user never made. The command text is shown exactly as Hermes sent it, already redacted
+server-side; pshermes performs no redaction of its own and never re-derives `choices`,
+which `allow_session` and `smart_denied` trim upstream.
+
+Verified by test only: the package suite reports **718 tests, 560 pass, 0 fail** (the
+pre-change baseline was 709 tests, 551 pass, 0 fail). No browser acceptance, no real
+Hermes round trip and no paid inference were performed for this slice.
+
+Known limit, stated plainly: an approval or question that is open across a reconnect is
+not re-delivered. Hermes replays unanswered requests through `open_requests` on
+`session.resume`/`session.events.since`, and pshermes ignores them, so such a card stays
+invisible until it times out. This is strictly better than never seeing it, and it is not
+complete.
+
+Out of scope and unchanged: permission profiles, approval floors and sandbox enforcement;
+`approval.received` acknowledgement and resolve-all; the one-string prompts (`sudo`,
+`secret`, vault, MCP consent); `setup_beat`; and the window-owned `preview`/`terminal`/
+`window`/`tour` bridges. Design and plan:
+[design](superpowers/specs/2026-11-16-hermes-server-requests-design.md),
+[plan](superpowers/plans/2026-11-16-hermes-server-requests.md).
+
 ## An ordinary install, verified (2026-11-12)
 
 The packed tarballs install into an npm-installed dsh 0.2.2-rc.1 with no launcher and no
