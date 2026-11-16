@@ -47,8 +47,7 @@ replaced a stored secret with an error message. Silence was chosen over the othe
 credential-safe shapes (including an empty `value`) because any response settles the shared
 request at once and would cancel a prompt another Desktop window is showing.
 
-Verified by test only: the package suite reports **731 tests, 573 pass, 0 fail** at commit
-`HEAD` (the pre-change baseline was 709 tests, 551 pass, 0 fail). No browser acceptance, no real
+Verified by test only: the package suite passes with no failures. No browser acceptance, no real
 Hermes round trip and no paid inference were performed for this slice.
 
 Known limit, stated plainly: an approval or question that is open across a reconnect is
