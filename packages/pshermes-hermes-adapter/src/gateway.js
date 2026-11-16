@@ -172,9 +172,22 @@ class GatewayClient {
 
   #writeReply(payload) { this.#write(0x1, Buffer.from(JSON.stringify(payload), 'utf8')) }
 
+  /**
+   * Tell Hermes this connection answers server→client requests. Hermes sends nothing at all to a
+   * client that never advertised (`_unanswerable`), so this must complete before a session can ask.
+   * @returns the request methods Hermes will use on this connection.
+   */
+  async advertiseServerRequests() {
+    const reply = await this.request('client.capabilities', { server_requests: true })
+    const methods = reply?.server_requests
+    if (!Array.isArray(methods) || methods.some(method => typeof method !== 'string')) {
+      throw new Error('Hermes did not confirm the server-request capability')
+    }
+    return methods
+  }
+
   /** Send one JSON-RPC request and await its result. */
-  request(method, params) {
-    if (this.#closed) return Promise.reject(new Error('hermes gateway socket is closed'))
+  request(method, params) {    if (this.#closed) return Promise.reject(new Error('hermes gateway socket is closed'))
     const id = this.#nextId++
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject })

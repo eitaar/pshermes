@@ -218,3 +218,29 @@ test('a late answer to a request already settled does not crash or reach a handl
   await settle()
   assert.deepEqual(seen.map(request => request.method), ['clarify'])
 })
+
+test('advertising server requests reports the methods Hermes will ask', async t => {
+  const { client, socket } = await gateway(t)
+  const advertising = client.advertiseServerRequests()
+  const sent = JSON.parse((await readFrame(socket)).body.toString('utf8'))
+  assert.equal(sent.method, 'client.capabilities')
+  assert.deepEqual(sent.params, { server_requests: true })
+  socket.write(frame({ jsonrpc: '2.0', id: sent.id, result: { server_requests: ['approval', 'clarify'] } }))
+  assert.deepEqual(await advertising, ['approval', 'clarify'])
+})
+
+test('a refused advertisement rejects instead of claiming the capability', async t => {
+  const { client, socket } = await gateway(t)
+  const advertising = client.advertiseServerRequests()
+  const sent = JSON.parse((await readFrame(socket)).body.toString('utf8'))
+  socket.write(frame({ jsonrpc: '2.0', id: sent.id, error: { code: -32601, message: 'unknown method' } }))
+  await assert.rejects(advertising, /unknown method/)
+})
+
+test('an advertisement missing the method list is refused rather than assumed', async t => {
+  const { client, socket } = await gateway(t)
+  const advertising = client.advertiseServerRequests()
+  const sent = JSON.parse((await readFrame(socket)).body.toString('utf8'))
+  socket.write(frame({ jsonrpc: '2.0', id: sent.id, result: {} }))
+  await assert.rejects(advertising, /did not confirm/)
+})
