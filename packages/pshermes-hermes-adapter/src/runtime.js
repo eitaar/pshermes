@@ -103,26 +103,33 @@ export function createRuntime(ctx, config, deps, emit) {
     if (settings) settings.reasoningEffort = actual.value
   }
   /**
-   * Let Hermes expand a leading `/name` gesture into its own skill message.
+   * Let Hermes expand each `/name` gesture into its own skill message.
    *
    * Hermes owns that rendering (command.dispatch builds the block, the resource paths and the
-   * remaining instruction as one message), so pshermes must not reproduce it. A name Hermes does
-   * not know returns nothing, and the owner's own words are sent unchanged.
+   * remaining instruction as one message), so pshermes must not reproduce it. Each gesture is
+   * dispatched on its own because Hermes only reads a leading `/name` from the argument: passing
+   * a second gesture as that argument expands it only when the first name happened to resolve.
+   * A name Hermes does not know contributes nothing, and the owner's words are sent unchanged.
    */
   const dispatchSkillText = async (gateway, text, gestures) => {
-    const name = gestures[0]
-    if (typeof name !== 'string' || !name) return undefined
+    const names = gestures.filter(name => typeof name === 'string' && name)
+    if (names.length === 0) return undefined
     // Skill names are `[a-z0-9]+(-[a-z0-9]+)*` (see SKILL_GESTURE), so they carry no regex
-    // metacharacter and the instruction is simply what followed the gesture.
-    const remaining = text.replace(new RegExp(`(^|\\s)/${name}(?=\\s|$)`), ' ')
-    try {
-      const reply = await gateway.request('command.dispatch', { session_id: nativeSessionId, name,
-        arg: remaining.trim() })
-      return reply?.type === 'skill' && typeof reply.message === 'string' && reply.message ? reply.message : undefined
-    } catch {
-      // A dispatch that fails must not cost the owner their message.
-      return undefined
+    // metacharacter and the instruction is simply what followed the gestures.
+    const remaining = names.reduce((carry, name) => carry.replace(new RegExp(`(^|\\s)/${name}(?=\\s|$)`), ' '), text)
+    const expanded = []
+    for (const name of names) {
+      try {
+        const reply = await gateway.request('command.dispatch', { session_id: nativeSessionId, name,
+          arg: remaining.trim() })
+        if (reply?.type !== 'skill' || typeof reply.message !== 'string' || !reply.message) continue
+        // Hermes already appended the remaining instruction to the first expansion.
+        expanded.push(expanded.length === 0 ? reply.message : reply.message.replace(remaining.trim(), '').trimEnd())
+      } catch {
+        // A dispatch that fails must not cost the owner their message or the other skills.
+      }
     }
+    return expanded.length === 0 ? undefined : expanded.join('\n\n')
   }
   const history = async gateway => {
     const params = { session_id: nativeSessionId }

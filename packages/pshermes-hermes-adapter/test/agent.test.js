@@ -1264,3 +1264,17 @@ test('the owner’s words reach Hermes without a pshermes preamble', async () =>
     assert.equal(submitted.params.text, 'バナナ')
   } finally { await h.dispose() }
 })
+
+test('every requested skill is dispatched, not only the first', async () => {
+  const h = await host(undefined, {})
+  try {
+    h.agent.followup(message('/alpha /beta do the thing'))
+    await tick()
+    // Hermes expands /beta only when it leads the argument, so a name it cannot resolve must not
+    // cost the remaining gestures: each requested skill gets its own dispatch.
+    const dispatched = h.shared.requests.filter(r => r.method === 'command.dispatch').map(r => r.params.name)
+    assert.deepEqual(dispatched, ['alpha', 'beta'])
+    const submitted = h.shared.requests.find(r => r.method === 'prompt.submit')
+    assert.match(submitted.params.text, /do the thing/, 'the owner’s instruction still reaches Hermes')
+  } finally { await h.dispose() }
+})
