@@ -325,9 +325,9 @@ test('a skipped or unanswered question is null, not an invented label', async ()
 test('cancellation cancels the whole clarify instead of choosing an option', async () => {
   const cancelled = code => ({ ask: async () => { throw Object.assign(new Error(code), { code }) } })
   assert.deepEqual(await askHermesClarify(cancelled('ASK_CANCELLED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal),
-    { answers: null })
+    {})
   assert.deepEqual(await askHermesClarify(cancelled('ASK_ABORTED'), {}, params([{ qid: 'q0', question: 'Pick', choices: ['A'] }]), signal),
-    { answers: null })
+    {})
 })
 
 test('an answer naming an option Hermes never offered is refused', async () => {
@@ -362,7 +362,7 @@ Encode per question:
 - multi-select → `JSON.stringify([...selected, ...(custom?.trim() ? [custom] : [])])`, or `null` when that array is empty;
 - single-select → `custom?.trim()` when non-empty, else `selected[0]` when it is one of the offered labels, else `null`.
 
-Reject any `selected` entry that is not one of the offered labels for that question. Treat `ASK_CANCELLED`/`ASK_ABORTED`, or `signal.aborted`, as `{answers: null}`. Let every other error propagate.
+Reject any `selected` entry that is not one of the offered labels for that question. Treat `ASK_CANCELLED`/`ASK_ABORTED`, or `signal.aborted`, as `{}` (no `answers` key — Hermes reads a present key as a submitted batch). Let every other error propagate.
 
 - [ ] **Step 4: Run test to verify it passes**
 

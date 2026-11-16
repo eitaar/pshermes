@@ -152,8 +152,7 @@ owned agent and the abort signal — the same shape `askPiQuestion` has.
 - Reject an answer naming an option the native request did not offer (same guard
   `pi-questions.js` already applies).
 - A cancelled ask (dsh `ASK_CANCELLED`/`ASK_ABORTED`, or an aborted signal) answers
-  `{answers: null}` — cancel-all, which is a legitimate Hermes outcome, not an invented
-  choice.
+  `{}` — cancel-all, which is a legitimate Hermes outcome, not an invented choice.
 
 **`askHermesApproval(service, agent, params, signal)`**
 
@@ -203,7 +202,7 @@ Native-free, following `test/gateway.test.js`'s socket harness:
   resolves with the echo and rejects a refusal.
 - `hermes-questions.test.js` (new): clarify with choices / without choices /
   multi-select / batch of two; skip yields `null`; a selection not offered is refused;
-  cancel yields `{answers: null}`; approval maps only the native choices offered,
+  cancel yields `{}`; approval maps only the native choices offered,
   returns the exact choice word, and a cancel produces no response.
 - `runtime.js` wiring: a fake gateway asserting advertisement precedes `session.resume`,
   foreign-session requests are ignored, and `request.cancel` aborts the in-flight ask.
