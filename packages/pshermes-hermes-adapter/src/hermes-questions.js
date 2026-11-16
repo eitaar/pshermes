@@ -33,19 +33,22 @@ function verifySelection(selected, choices, id) {
   }
 }
 
+/** One Hermes clarify question as a dsh composer item; no options means "type an answer". */
+function clarifyItem({ qid, question, choices, multi_select: multi }) {
+  const item = { id: qid, question }
+  if (!Array.isArray(choices) || !choices.length) return item
+  item.options = choices.map(label => ({ label }))
+  if (multi) item.multiSelect = true
+  return item
+}
+
 /**
  * One Hermes `clarify` request through the composer.
  * @returns {{answers: Record<string, string|null>|null}} null answers means cancel-all.
  */
 export async function askHermesClarify(service, agent, params, signal) {
   const questions = params.questions ?? []
-  const items = questions.map(({ qid, question, choices, multi_select: multi }) => ({
-    id: qid,
-    question,
-    ...(Array.isArray(choices) && choices.length
-      ? { options: choices.map(label => ({ label })), ...(multi ? { multiSelect: true } : {}) }
-      : {}),
-  }))
+  const items = questions.map(clarifyItem)
   let result
   try { result = await service.ask({ agent, questions: items, signal }) }
   catch (error) {
