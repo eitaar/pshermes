@@ -11,6 +11,13 @@ import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
 
 /**
+ * Request methods Hermes lets a non-owning client decline with 4404 without settling anything:
+ * a decline only counts once every answering client declines, and the result is a refusal the tool
+ * already knows how to report. Credential prompts are deliberately absent.
+ */
+const WINDOW_OWNED = new Set(['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour'])
+
+/**
  * Answer one Hermes server->client request through the dsh question composer.
  *
  * A request addressed to another session belongs to that session's view and must never be answered
@@ -27,7 +34,7 @@ import { turnUsageDelta } from './diagnostics.js'
  * @param options.askApproval - (params, signal) => {choice} or undefined when cancelled.
  * @returns the handler, with `.cancel(id)` withdrawing one request and `.close()` withdrawing all.
  */
-export function createServerRequestHandler({ client, sessionId, askClarify, askApproval }) {
+export function createServerRequestHandler({ client, sessionId, askClarify, askApproval, log }) {
   const active = new Map()
   let queue = Promise.resolve()
   let closed = false
@@ -39,7 +46,15 @@ export function createServerRequestHandler({ client, sessionId, askClarify, askA
       // Hermes broadcasts window-owned requests (preview/terminal/tour) to every attached client and
       // settles the shared request on an error response. 4404 declines without settling, so the
       // Desktop window that actually shows the session can still answer; -32601 would veto it.
-      client.respondError(request.id, 4404, 'not shown here')
+      if (WINDOW_OWNED.has(request.method)) {
+        client.respondError(request.id, 4404, 'not shown here')
+        return queue
+      }
+      // Everything else is left unanswered on purpose. A unanimous 4404 makes Hermes answer with
+      // {value: "<error json>"} — a NONEMPTY string its secret/sudo callbacks treat as the user's
+      // input and save to .env, and `_ask()` cannot tell it from a real answer. Silently waiting out
+      // the native deadline is the only outcome that cannot corrupt a credential or fabricate one.
+      log?.warn?.('pshermes cannot answer Hermes request %s; leaving it to its native deadline', request.method)
       return queue
     }
     const cancellation = new AbortController()
@@ -172,7 +187,7 @@ export function createRuntime(ctx, config, deps, emit) {
         // handler there would silently ignore every later question for the rest of the connection.
         if (type === 'error' && client?.closed) askHandler?.close()
       })
-      askHandler = createServerRequestHandler({ client, sessionId: () => nativeSessionId,
+      askHandler = createServerRequestHandler({ client, sessionId: () => nativeSessionId, log,
         askClarify: (params, cancellation) => askHermesClarify(
           deps.askQuestions?.() ?? unavailableQuestions(), deps.askAgent?.(), params, cancellation),
         askApproval: (params, cancellation) => askHermesApproval(

@@ -38,8 +38,15 @@ Cancellation is also recorded when a request arrives rather than when its ask st
 request withdrawn while queued never opens a stale card, and connection loss, replacement
 and disposal withdraw whatever is still on screen.
 
-Verified by test only: the package suite reports **722 tests, 564 pass, 0 fail** (the
-pre-change baseline was 709 tests, 551 pass, 0 fail). No browser acceptance, no real
+Declining an unsupported request is method-specific, because the blanket answer was unsafe:
+a window-owned method (`preview`/`terminal`/`window`/`tour`) is declined with Hermes' own
+`4404` so the Desktop window can still answer, while a credential prompt is left unanswered.
+Hermes turns a unanimous decline into `{value: "<error json>"}`, and its secret and sudo
+callbacks save any non-empty string as the credential, so answering at all would have
+replaced a stored secret with an error message.
+
+Verified by test only: the package suite reports **731 tests, 573 pass, 0 fail** at commit
+`HEAD` (the pre-change baseline was 709 tests, 551 pass, 0 fail). No browser acceptance, no real
 Hermes round trip and no paid inference were performed for this slice.
 
 Known limit, stated plainly: an approval or question that is open across a reconnect is

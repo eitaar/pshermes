@@ -189,9 +189,21 @@ test('a typed approval answer re-asks instead of failing the request', async () 
   assert.deepEqual(result, { choice: 'deny' })
 })
 
-test('a skipped approval becomes a cancellation, not a failed request', async () => {
-  const result = await askHermesApproval({ async ask() { return { answers: [{ id: 'req-11', selected: [], custom: '' }] } } }, {},
+test('a skipped approval re-asks instead of abandoning a still-pending native wait', async () => {
+  const answers = [{ id: 'req-11', selected: [], custom: '' }, { id: 'req-11', selected: ['deny'] }]
+  let calls = 0
+  const result = await askHermesApproval({ async ask() { return { answers: [answers[calls++]] } } }, {},
     approval('req-11', ['once', 'deny']), signal)
+  // Skipping the card withdraws nothing natively: Hermes' approval queue stays blocked until
+  // something answers it. Silently returning would leave the request waiting out its deadline.
+  assert.equal(calls, 2)
+  assert.deepEqual(result, { choice: 'deny' })
+})
+
+test('skipping an approval every time yields no answer rather than a fabricated one', async () => {
+  const result = await askHermesApproval({ async ask() { return { answers: [{ id: 'req-14', selected: [], custom: '' }] } } }, {},
+    approval('req-14', ['once', 'deny']), signal)
+  // Exhausting the retries must not invent a choice; the caller writes no frame.
   assert.equal(result, undefined)
 })
 
@@ -200,6 +212,22 @@ test('an approval with no choices is refused before presenting an unanswerable c
   await assert.rejects(askHermesApproval({ async ask() { asked = true; return { answers: [] } } }, {},
     { session_id: 'native', request_id: 'req-12', description: 'x', choices: [] }, signal), /no choices|unsupported/i)
   assert.equal(asked, false)
+})
+
+test('a command containing its own fence is still delimited correctly', async () => {
+  let request
+  const command = ['cat > README.md <<EOF', '```sh', 'npm test', '```', 'EOF'].join('\n')
+  await askHermesApproval({ async ask(value) {
+    request = value
+    return { answers: [{ id: 'req-15', selected: ['deny'] }] }
+  } }, {}, approval('req-15', ['once', 'deny'], { command }), signal)
+  const detail = request.questions[0].detail
+  // A fixed triple-backtick wrapper is closed early by the command's own fence and the rest becomes
+  // Markdown. The delimiters must be longer than any run inside the command.
+  assert.match(detail, /^`{4,}\n/, 'the opening fence must outrun every backtick run in the command')
+  assert.match(detail, /\n`{4,}$/)
+  assert.ok(detail.includes('```sh'), 'the command text itself must be preserved verbatim')
+  assert.ok(detail.includes('npm test'))
 })
 
 test('a command that looks like Markdown is shown literally', async () => {

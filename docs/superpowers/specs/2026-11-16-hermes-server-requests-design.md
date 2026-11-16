@@ -184,7 +184,8 @@ owned agent and the abort signal — the same shape `askPiQuestion` has.
     different view's request must not be answered here);
   - `clarify` → `askHermesClarify`, then `respond`;
   - `approval` → `askHermesApproval`, then `respond`, unless cancelled;
-  - anything else → `respondError(id, -32601)`.
+  - a window-owned method → `respondError(id, 4404)`;
+  - anything else → no response at all (see the credential note above).
 - Parent the dsh question to the owned Agent so it appears in the right conversation.
 - Serialise handler invocations: dsh's composer shows one question at a time, and
   Hermes can have a `clarify` and an `approval` open together. Queue them.
@@ -198,7 +199,7 @@ Native-free, following `test/gateway.test.js`'s socket harness:
 
 - `gateway.test.js`: a server-initiated frame reaches the handler; a response frame for
   our own id still resolves; an event still dispatches; `respond` writes a frame the
-  fake socket reads; an unknown method gets `-32601`; `advertiseServerRequests`
+  fake socket reads; a window-owned method gets `4404` and a credential prompt gets no reply; `advertiseServerRequests`
   resolves with the echo and rejects a refusal.
 - `hermes-questions.test.js` (new): clarify with choices / without choices /
   multi-select / batch of two; skip yields `null`; a selection not offered is refused;

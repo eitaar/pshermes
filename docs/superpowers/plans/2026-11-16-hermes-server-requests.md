@@ -17,7 +17,9 @@
 - Do not modify Hermes, Pi or dsh core. Both sides of this protocol are public contracts.
 - The command text is displayed exactly as Hermes sent it. Hermes redacts server-side (`H/tui_gateway/server.py:774-777`); pshermes performs no redaction and no re-derivation of `choices`.
 - A cancelled approval is **not** a `deny`. Withhold the response frame and let Hermes' queue withdraw the request.
-- An unknown server-request method is answered with JSON-RPC `-32601`, never with a fabricated result.
+- A window-owned server-request method is declined with JSON-RPC `4404`. Any other unsupported method
+  is left unanswered, because Hermes' secret/sudo callbacks store a unanimous-decline error string as
+  the credential.
 - Every new test is native-free: no real Hermes, no inference, no browser.
 - `approval.received`, `all`/resolve-all, permission profiles, `setup_beat`, sudo/secret/vault prompts and window-owned bridges are out of scope.
 - Reconnect replay of open requests is out of scope for this plan and is recorded as a known limit in the spec.
@@ -151,7 +153,7 @@ onServerRequest(handler) {
 /** Answer an open server request. */
 respond(id, result) { this.#writeReply({ jsonrpc: '2.0', id, result }) }
 
-/** Refuse an open server request; -32601 is "no handler", which Hermes withdraws rather than denies. */
+/** Refuse an open server request without settling it; 4404 is Hermes' own "not shown here" decline. */
 respondError(id, code, message) {
   this.#writeReply({ jsonrpc: '2.0', id, error: { code, ...(message === undefined ? {} : { message }) } })
 }
@@ -503,7 +505,7 @@ Use a fake client recording `respond`/`respondError` calls, and fake `askClarify
 - `'the capability is advertised before any session is resumed'` — with a fake client whose `request` records call order and whose `advertiseServerRequests` resolves to `['approval','clarify']`, assert the advertisement happens before the first `session.resume`.
 - `'a clarify for this session reaches the composer and its answer is written back'` — `sessionId()` returns `'native'`, the request names `'native'`, `askClarify` resolves `{answers: {q0: 'A'}}`; assert `respond` was called with `(id, {answers: {q0: 'A'}})`.
 - `'a request addressed to another session is not answered'` — request names `'another'`; assert neither `respond` nor `respondError` was called and `askClarify` was not invoked.
-- `'an unsupported server request is refused with -32601'` — method `'preview.read'`; assert `respondError(id, -32601, 'method not found')`.
+- `'a window-owned server request is declined with 4404'` — method `'preview.read'`; assert `respondError(id, 4404, 'not shown here')`. Credential prompts write nothing at all.
 - `'a cancelled approval writes no response frame'` — `askApproval` resolves `undefined`; assert `respond` was not called.
 - `'request.cancel withdraws the card that is currently asking'` — start a clarify whose `askClarify` never resolves but records its signal; deliver `request.cancel` for that id; assert the recorded signal aborted.
 - `'questions are asked one at a time even when two arrive together'` — fire two clarifies without awaiting; assert `askClarify` was invoked once until the first settles, then twice.

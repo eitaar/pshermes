@@ -102,9 +102,17 @@ function approvalIntent(choices, detail) {
 /**
  * A command shown literally. The composer renders `detail` as Markdown, so a bare shell command
  * loses its backticks and asterisks and the approver reads something other than what will run.
- * Hermes has already redacted it; this only stops Markdown from eating the characters.
+ * The fence must outrun every backtick run inside the command, or a command that writes a fenced
+ * document closes the block early and the rest of it renders as Markdown. Hermes has already
+ * redacted the text; this only stops Markdown from eating the characters.
  */
-const literal = text => ['```', String(text).replaceAll('\r\n', '\n'), '```'].join('\n')
+function literal(text) {
+  const body = String(text).replaceAll('\r\n', '\n')
+  const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map(run => run[0].length))
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  // A body ending in a newline would put the closing fence on its own blank line.
+  return [fence, body.replace(/\n+$/, ''), fence].join('\n')
+}
 
 /** How many times one approval may be re-asked before the composer is treated as unusable. */
 const MAX_APPROVAL_PROMPTS = 3
@@ -148,11 +156,18 @@ export async function askHermesApproval(service, agent, params, signal) {
       throw new Error('Invalid dsh question answer: wrong question id')
     }
     const answer = answerSet[0]
-    if (answer.custom) continue
-    if (!answer.selected?.length) return undefined
-    const choice = answer.selected[0]
-    if (!choices.includes(choice) || answer.selected.length !== 1) continue
-    return { choice }
+    const selected = answer.selected ?? []
+    // Free text and a skip are input the card really offers but an approval cannot accept. Re-ask
+    // rather than fail the request: a failure tells Hermes this client cannot answer at all, and
+    // returning silently would leave its queue blocked until the native deadline.
+    if (answer.custom || selected.length === 0) continue
+    // A selection naming no offered label cannot come from the composer, so it is a broken caller
+    // rather than recoverable user input: fail validation instead of asking again.
+    if (selected.length !== 1 || !choices.includes(selected[0])) {
+      throw new Error('Invalid approval answer: choose one of the offered options')
+    }
+    return { choice: selected[0] }
   }
-  throw new Error('Invalid approval answer: choose one of the offered options')
+  // Retries exhausted with nothing acceptable: answer nothing rather than invent a decision.
+  return undefined
 }

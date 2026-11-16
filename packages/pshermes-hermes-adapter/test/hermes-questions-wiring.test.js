@@ -162,12 +162,27 @@ test('shutdown aborts the card that is asking and stops later replies', async ()
   assert.deepEqual(client.calls, [], 'a closed handler answers nothing')
 })
 
-test('an unsupported request declines non-terminally so another window can still answer it', async () => {
+test('a window-owned request declines with 4404 so the Desktop window can still answer it', async () => {
   const client = fakeClient()
   const handle = createServerRequestHandler({ client, sessionId: () => 'native',
     askClarify: async () => ({ answers: {} }), askApproval: async () => undefined })
   // Hermes broadcasts window-owned requests to every attached client; -32601 would settle the
   // shared request immediately and discard the Desktop window's answer. 4404 only declines.
-  await handle({ id: 'srq-w', method: 'preview.read', params: { session_id: 'native' } })
-  assert.deepEqual(client.calls, [{ kind: 'respondError', id: 'srq-w', code: 4404, message: 'not shown here' }])
+  for (const method of ['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour']) {
+    await handle({ id: `srq-${method}`, method, params: { session_id: 'native' } })
+  }
+  assert.deepEqual(client.calls.map(call => [call.id, call.code]),
+    ['preview.read', 'preview.act', 'terminal.read', 'window.read', 'tour'].map(method => [`srq-${method}`, 4404]))
+})
+
+test('a credential prompt is never declined, because the decline result would be stored as the secret', async () => {
+  const client = fakeClient()
+  const handle = createServerRequestHandler({ client, sessionId: () => 'native',
+    askClarify: async () => ({ answers: {} }), askApproval: async () => undefined })
+  // Hermes turns a unanimous decline into {value: "<error JSON>"}, a NONEMPTY string that its
+  // secret callback saves to .env. Leaving the request unanswered is the safe outcome.
+  for (const method of ['secret', 'sudo', 'vault', 'desktop.read', 'mcp.setup']) {
+    await handle({ id: `srq-${method}`, method, params: { session_id: 'native' } })
+  }
+  assert.deepEqual(client.calls, [], 'no response may be written for a prompt whose result becomes a secret')
 })
