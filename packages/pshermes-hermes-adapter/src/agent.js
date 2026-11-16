@@ -27,6 +27,7 @@ export async function mountAgent(ctx, config, deps) {
   let refreshCommands
   let commandCatalog
   let askUI
+  let askService
   const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
   const validate = message => {
     if (!message?.content?.length || message.content.some(part => !['text', 'image', 'file'].includes(part.type))
@@ -136,7 +137,9 @@ export async function mountAgent(ctx, config, deps) {
     askUI: (request, signal) => {
       if (!askUI) throw new Error('dsh question service is unavailable')
       return askUI(request, signal)
-    }, onError: error => dispatch.emit('agent/error', { error }) },
+    },
+    askQuestions: () => askService,
+    askAgent: () => agent, onError: error => dispatch.emit('agent/error', { error }) },
     frame => dispatch.emit('agent/assistant-stream', { frame }))
   scope.ctx.on('session/event', (owner, event) => {
     if (owner === session && event.type === 'user/message' && event.data.source.rpcId === pending?.source.rpcId) pending = undefined
@@ -147,6 +150,14 @@ export async function mountAgent(ctx, config, deps) {
       const questions = agent.ctx.plugin({
         name: 'pshermes-pi-questions', inject: ['userQuestions'],
         apply(scoped) { askUI = (request, signal) => askPiQuestion(scoped.userQuestions, agent, request, signal) },
+      })
+      yield () => questions.dispose()
+    } else {
+      // Hermes asks through its own gateway contract, so the runtime needs the service itself
+      // rather than Pi's flattened-dialog adapter. Same seam, same owned Agent.
+      const questions = agent.ctx.plugin({
+        name: 'pshermes-hermes-questions', inject: ['userQuestions'],
+        apply(scoped) { askService = scoped.userQuestions },
       })
       yield () => questions.dispose()
     }

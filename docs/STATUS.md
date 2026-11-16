@@ -1,5 +1,68 @@
 # Current implementation status
 
+## Hermes questions and approvals reach the WebUI (2026-11-16)
+
+Hermes may ask the *client* a question and block until it is answered. pshermes' gateway
+client handles only the requests it sent plus `event` notifications, and it never
+advertised the capability, so Hermes classified the connection as one that cannot answer
+and returned without sending a frame. A Hermes command that needed approval showed
+nothing in the WebUI, and the `clarify` tool looked as if nobody had answered.
+
+That bridge now exists. `GatewayClient` carries the other half of JSON-RPC
+(`onServerRequest`, `respond`, `respondError`) and advertises
+`client.capabilities {server_requests: true}` before any session is resumed.
+`src/hermes-questions.js` maps the two native request shapes onto dsh's existing
+question composer and back: `clarify` answers per `qid`, with a multi-select as the JSON
+array string Hermes decodes and a skipped question as `null`; `approval` answers the
+exact chosen word from the choices the queue proposed.
+
+What is deliberately not translated: a cancelled approval writes no response frame.
+Cancelling is a withdrawal, not a refusal, and a written `deny` would report a decision
+the user never made. The command text is shown exactly as Hermes sent it, already redacted
+server-side; pshermes performs no redaction of its own and never re-derives `choices`,
+which `allow_session` and `smart_denied` trim upstream.
+
+Two native contracts the first pass got wrong, found in final review and corrected with
+failing tests first:
+
+- A cancelled `clarify` answers `{}`, not `{answers: null}`. Hermes keys cancellation on
+  the *absence* of `answers`; a present key is merged and reported as `submitted`, which
+  would tell the model the user answered when they cancelled.
+- The approval intent is attached only when dsh can express the whole choice set. dsh
+  requires an approval intent's action labels to equal the question's options exactly
+  (`BAD_INTENT`), and it has no slot for Hermes' `session` grant, so the common
+  `once/session/always/deny` card carries no intent and renders as the generic option
+  list. Options are never dropped to fit the intent.
+
+Cancellation is also recorded when a request arrives rather than when its ask starts, so a
+request withdrawn while queued never opens a stale card, and connection loss, replacement
+and disposal withdraw whatever is still on screen.
+
+Declining an unsupported request is method-specific, because the blanket answer was unsafe:
+a window-owned method (`preview`/`terminal`/`window`/`tour`) is declined with Hermes' own
+`4404` so the Desktop window can still answer, while a credential prompt is left unanswered.
+Hermes turns a unanimous decline into `{value: "<error json>"}`, and its secret and sudo
+callbacks save any non-empty string as the credential, so answering at all would have
+replaced a stored secret with an error message. Silence was chosen over the other
+credential-safe shapes (including an empty `value`) because any response settles the shared
+request at once and would cancel a prompt another Desktop window is showing.
+
+Verified by test only: the package suite passes with no failures. No browser acceptance, no real
+Hermes round trip and no paid inference were performed for this slice.
+
+Known limit, stated plainly: an approval or question that is open across a reconnect is
+not re-delivered. Hermes replays unanswered requests through `open_requests` on
+`session.resume`/`session.events.since`, and pshermes ignores them, so such a card stays
+invisible until it times out. This is strictly better than never seeing it, and it is not
+complete.
+
+Out of scope and unchanged: permission profiles, approval floors and sandbox enforcement;
+`approval.received` acknowledgement and resolve-all; the one-string prompts (`sudo`,
+`secret`, vault, MCP consent); `setup_beat`; and the window-owned `preview`/`terminal`/
+`window`/`tour` bridges. Design and plan:
+[design](superpowers/specs/2026-11-16-hermes-server-requests-design.md),
+[plan](superpowers/plans/2026-11-16-hermes-server-requests.md).
+
 ## An ordinary install, verified (2026-11-12)
 
 The packed tarballs install into an npm-installed dsh 0.2.2-rc.1 with no launcher and no

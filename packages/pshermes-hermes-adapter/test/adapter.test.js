@@ -52,6 +52,10 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
       onEvent = listener
       return () => { if (onEvent === listener) onEvent = undefined }
     },
+    async advertiseServerRequests() { return [] },
+    onServerRequest() { return () => {} },
+    respond() {},
+    respondError() {},
     close() {},
     async request(method, params) {
       requests.push({ method, params })

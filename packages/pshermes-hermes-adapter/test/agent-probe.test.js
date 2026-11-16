@@ -49,6 +49,10 @@ async function host({ seed = [] } = {}) {
   }
   const gateway = {
     onEvent(handler) { listener = handler; return () => { listener = undefined } },
+    async advertiseServerRequests() { return [] },
+    onServerRequest() { return () => {} },
+    respond() {},
+    respondError() {},
     close() {},
     async request(method, params) {
       requests.push({ method, params })

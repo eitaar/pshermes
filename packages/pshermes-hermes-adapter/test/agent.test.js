@@ -30,6 +30,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
   const gateway = {
     get closed() { return closed },
     onEvent(callback) { listeners.add(callback); return () => { listeners.delete(callback) } },
+    async advertiseServerRequests() { return [] },
+    onServerRequest() { return () => {} },
+    respond() {},
+    respondError() {},
     close() { closed = true },
     async request(method, params) {
       shared.requests.push({ method, params })
