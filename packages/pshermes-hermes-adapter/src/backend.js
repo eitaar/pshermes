@@ -36,9 +36,18 @@ export async function discoverBackend(environment = process.env) {
   }
   const host = record.host === '::1' ? '::1' : '127.0.0.1'
   const address = host === '::1' ? `[${host}]` : host
-  const response = await fetch(`http://${address}:${record.port}/api/host/identity`, {
-    headers: { 'X-Hermes-Token': token, Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(5000),
-  })
+  let response
+  try {
+    response = await fetch(`http://${address}:${record.port}/api/host/identity`, {
+      headers: { 'X-Hermes-Token': token, Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    })
+  } catch (error) {
+    // A record whose endpoint refuses the connection describes an owner that is gone and whose
+    // PID has since been reused: there is no backend to attach to. Every other failure is a real
+    // fault and must surface instead of being read as "no backend".
+    if (error?.cause?.code === 'ECONNREFUSED') return
+    throw error
+  }
   const identity = response.ok ? await response.json() : undefined
   if (identity?.pid !== record.pid || identity?.role !== 'serve') throw new Error('Hermes owner identity was not verified')
   return { host, port: record.port, token, owned: false, stop() {} }
