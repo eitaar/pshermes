@@ -314,3 +314,34 @@ test('dsh TOFU refuses missing cwd and failed persistence before mint', async t 
   await assert.rejects(turn(), /fixture write failed/)
   assert.deepEqual([...f.views], [])
 })
+
+test('dsh controller and stream refuse an existing pin before credential work', async t => {
+  const identity = { clientId: 'private-client', subject: 'private-subject-A' }
+  const seat = { cwd: '/private-workspace', modelRoute: { provider: 'openai', model: 'fixture-model' }, accountIdentity: identity }
+  const f = requestFixture(t, () => assert.fail('no transport'), undefined, async () => null, new Map([['session', seat]]))
+  let preflights = 0, dispatched = 0, reads = 0
+  f.authority.binding = async () => { reads++; return { ...identity, subject: 'private-subject-B', registrationId: 'private-registration' } }
+  f.authority.preflight = async () => { preflights++ }
+  f.authority.admit = () => assert.fail('no mint')
+  f.services.agents.get = () => ({ status: 'idle' })
+  f.services.sessionController = { create() {}, selectModel() {}, prompt: async () => { dispatched++ } }
+  f.services.sessionQuery = { observeSession: async () => ({ header: {},
+    projections: { values: { modelSelection: { next: seat.modelRoute } } }, [Symbol.dispose]() {} }) }
+  const dispose = guardDshAdmission({ get: key => f.services[key] }, f.authority, f.mappings)
+  const refusal = error => {
+    assert.equal(error.code, 'auth/account-changed')
+    assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+    const output = JSON.stringify({ ...error, message: error.message, stack: error.stack, logs: f.diagnostics })
+    for (const secret of [identity.clientId, identity.subject, 'private-subject-B', 'private-registration', seat.cwd]) assert.equal(output.includes(secret), false)
+    return true
+  }
+  try {
+    await assert.rejects(f.services.sessionController.prompt({ sessionId: 'session' }), refusal)
+    assert.equal(preflights, 0)
+    assert.equal(dispatched, 0)
+    f.services.agents.get = () => ({ status: 'running' })
+    await assert.rejects(drain(f.stream(async function* () { assert.fail('no native dispatch') })), refusal)
+    assert.equal(reads, 2)
+    assert.deepEqual(f.views.get('session'), seat)
+  } finally { dispose() }
+})

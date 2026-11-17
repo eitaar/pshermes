@@ -1125,7 +1125,8 @@ test('a model change off the managed route stops requiring the managed credentia
   const preflights = []
   // The Host decides which routes need the shared ChatGPT credential; the runtime must ask per route.
   const h = await host(state(), { nativeInfo: modelRoute,
-    authentication: { async preflight() { preflights.push('preflight') } },
+    authentication: { binding: async () => ({ clientId: 'fixture-client', subject: 'fixture-subject' }),
+      async preflight() { preflights.push('preflight') } },
     managedAuthentication: route => route?.provider === 'openai' }, { modelRoute })
   try {
     await h.readSettings()

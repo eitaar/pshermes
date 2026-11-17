@@ -59,7 +59,7 @@ export async function apply(ctx, config = {}) {
         const dshMappings = await openMappings(ctx, 'dsh')
         ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
         installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings })
-        ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
+        ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
       }
     }
     const piConfig = config.pi

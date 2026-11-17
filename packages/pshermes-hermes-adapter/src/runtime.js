@@ -114,6 +114,7 @@ export function createRuntime(ctx, config, deps, emit) {
   let nativeSessionId
   let nativeStoredId
   let nativePreparing
+  let admittedAccountIdentity
   let lastTurn
   let revision = 0
   let running = false
@@ -166,9 +167,10 @@ export function createRuntime(ctx, config, deps, emit) {
     // A caller arriving mid-startup must wait for the whole start, including the capability
     // advertisement, or it could prepare a session before the request handler is installed.
     if (connecting) return connecting
-    if (client && !client.closed && !backend?.exited?.()) return client
     connecting ??= (async () => {
-      await authentication()?.preflight({ signal })
+      admittedAccountIdentity = await admit(signal)
+      // Warm commands and compaction need the same gate as a cold connection.
+      if (client && !client.closed && !backend?.exited?.()) return client
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -268,7 +270,7 @@ export function createRuntime(ctx, config, deps, emit) {
     // The fingerprint therefore covers the projection itself, and nothing is fetched to pad it.
     return gateway.request('session.history', params)
   }
-  const prepare = async (gateway, accountIdentity) => {
+  const prepare = async (gateway, accountIdentity = admittedAccountIdentity) => {
     nativePreparing ??= (async () => {
       const { events } = await ctx.sessionQuery.readSession(sessionId)
       const saved = mappings?.get(sessionId)

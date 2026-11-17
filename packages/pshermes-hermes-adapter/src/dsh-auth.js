@@ -7,7 +7,7 @@ export const dshAccessReference = 'PSHERMES_CHATGPT_ACCESS'
 const endpoint = 'https://api.openai.com/v1/responses'
 
 /** Read native projections before activation; never resume a session to inspect its model. */
-export function guardDshAdmission(ctx, authority) {
+export function guardDshAdmission(ctx, authority, mappings) {
   const controller = ctx.get('sessionController')
   const pending = new Map()
   const descriptors = {}
@@ -46,6 +46,8 @@ export function guardDshAdmission(ctx, authority) {
         if (closed) throw authError('owner-closing')
         if ((await selection(request, kind, signal)).provider === 'openai') {
           if (ctx.get('agents')?.get(id)?.status === 'running') throw authError('admission-busy')
+          const identity = mappings?.views().find(([sessionId]) => sessionId === id)?.[1]?.accountIdentity
+          if (identity) verifyAccountIdentity(await authority.binding(), identity)
           await authority.preflight({ signal })
         }
         signal?.throwIfAborted()

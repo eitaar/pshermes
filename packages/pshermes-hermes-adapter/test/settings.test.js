@@ -3,19 +3,22 @@ import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
 
-function host({ saved = true, info = {}, authentication } = {}) {
+function host({ saved = true, info = {}, authentication, accountIdentity } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
+  const lifecycle = [], events = []
+  let mapping = saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false,
+    ...(accountIdentity ? { accountIdentity } : {}) } : undefined
   let closed = false
   const runtime = createRuntime({
-    sessions: { get: () => ({ header: { cwd: '/work' } }) },
+    sessions: { get: () => ({ header: { cwd: '/work' }, append: (...args) => events.push(args) }) },
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
   }, { sessionId: 'view' }, {
     authentication,
-    startBackend: async () => ({ port: 1, stop() {} }),
-    connectGateway: async () => ({
+    startBackend: async () => { lifecycle.push('startBackend'); return { port: 1, stop() {} } },
+    connectGateway: async () => { lifecycle.push('connectGateway'); return {
       get closed() { return closed }, close() { closed = true },
       onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn) },
       async advertiseServerRequests() { return [] },
@@ -24,14 +27,16 @@ function host({ saved = true, info = {}, authentication } = {}) {
       respondError() {},
       async request(method, params) {
         requests.push({ method, params })
-        if (method === 'session.resume') return { session_id: 'native', stored_session_id: 'stored', info }
+        if (method === 'session.resume' || method === 'session.create') return { session_id: 'native', stored_session_id: 'stored', info }
         if (method === 'session.history') return history
+        if (method === 'session.compress') return { compressed: true }
+        if (method === 'slash.exec') return { output: 'command ran' }
         throw new Error(`Settings must not invoke ${method}`)
       },
-    }),
-    mappings: { get: () => saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false } : undefined },
+    } },
+    mappings: { get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value) } },
   }, () => {})
-  return { runtime, requests,
+  return { runtime, requests, lifecycle, events, mapping: () => mapping,
     event: (payload, ...ids) => { for (const listener of listeners) listener('session.info', payload, ids.length ? ids[0] : 'native') },
     disconnect: () => { closed = true },
   }
@@ -46,6 +51,8 @@ test('Hermes refuses central authentication before native start or input mutatio
     try {
       await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] }), /auth\/login-required/)
       assert.deepEqual(h.requests, [])
+      assert.deepEqual(h.lifecycle, [])
+      assert.deepEqual(h.events, [])
     } finally { h.runtime.dispose() }
   }
 })
@@ -88,5 +95,43 @@ test('native info updates are session-scoped, unknown permission is not reported
     assert.equal(next.yolo, true)
     h.disconnect()
     assert.deepEqual(await h.runtime.readSettings(), { status: 'unavailable' })
+  } finally { h.runtime.dispose() }
+})
+
+for (const warm of [false, true]) for (const operation of ['start', 'submit', 'compact', 'runCommand']) {
+  test(`Hermes ${operation} refuses an account mismatch before credential work or dispatch (${warm ? 'warm' : 'cold'})`, async () => {
+    const identity = { clientId: 'private-client', subject: 'private-subject-A' }
+    let current = { ...identity, registrationId: 'private-registration', generation: 'first' }
+    let reads = 0, preflights = 0
+    const h = host({ accountIdentity: identity, authentication: {
+      binding: async () => { reads++; return current }, preflight: async () => { preflights++ },
+    } })
+    try {
+      if (warm) await h.runtime.readSettings()
+      current = { ...current, subject: 'private-subject-B', generation: 'second' }
+      const before = structuredClone({ preflights, lifecycle: h.lifecycle, requests: h.requests, events: h.events, mapping: h.mapping() })
+      const readsBefore = reads
+      await assert.rejects(operation === 'submit'
+        ? h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] })
+        : operation === 'runCommand' ? h.runtime.runCommand('compress', '') : h.runtime[operation](), error => {
+        assert.equal(error.code, 'auth/account-changed')
+        assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+        const output = JSON.stringify({ ...error, message: error.message, stack: error.stack })
+        for (const secret of [identity.clientId, identity.subject, current.subject, current.registrationId, '/work']) assert.equal(output.includes(secret), false)
+        return true
+      })
+      assert.equal(reads, readsBefore + 1)
+      assert.deepEqual({ preflights, lifecycle: h.lifecycle, requests: h.requests, events: h.events, mapping: h.mapping() }, before)
+      assert.equal(h.requests.some(({ method }) => ['prompt.submit', 'session.compress', 'slash.exec'].includes(method)), false)
+    } finally { h.runtime.dispose() }
+  })
+}
+
+test('Hermes command-created conversations retain the identity admitted at startup', async () => {
+  const identity = { clientId: 'fixture-client', subject: 'fixture-subject' }
+  const h = host({ saved: false, authentication: { binding: async () => identity, preflight: async () => {} } })
+  try {
+    assert.equal(await h.runtime.runCommand('status', ''), 'command ran')
+    assert.deepEqual(h.mapping().accountIdentity, identity)
   } finally { h.runtime.dispose() }
 })
