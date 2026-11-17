@@ -61,6 +61,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const closeDialogs = () => { for (const id of dialogs.keys()) removeDialog(id) }
   let client
   let opening
+  let childGeneration
+  const staleChild = () => childGeneration !== deps.piSpawnGeneration?.()
   let status = 'not-started'
   let running = false
   // Steering is legal only while an admitted native prompt is actually live.
@@ -129,9 +131,22 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   const start = (recovering = false) => {
     if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
-    if (opening) return opening
+    if (opening && (status === 'starting' || !staleChild())) return opening
+    const previous = opening
+    if (previous && (steerable || mappings.get(id)?.pending || recoveryRequired)) {
+      return Promise.reject(refuse('Pi configuration changed; recovery is required before restarting'))
+    }
     status = 'starting'
     opening = (async () => {
+      if (previous) {
+        await previous.catch(() => {})
+        // A closed RPC pipe is not proof that the old credential can no longer be used.
+        try { await client?.closeAndWait() }
+        catch { throw refuse('Pi child exit could not be verified; no prompt sent') }
+        client = undefined
+        observedContext = undefined
+        status = 'starting'
+      }
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
@@ -144,10 +159,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
         await mappings.put(id, saved)
       }
       const spawnGeneration = deps.piSpawnGeneration?.()
+      childGeneration = spawnGeneration
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
         modelRoute: route(), ...config.pi, centralAuthentication: centralAuthentication(),
-        ...(registryDirectory ? { environment: { ...config.pi?.environment,
-          PSHERMES_MODEL_CONFIG_DIR: registryDirectory } } : {}),
+        environment: { ...config.pi?.environment,
+          ...(registryDirectory ? { PSHERMES_MODEL_CONFIG_DIR: registryDirectory } : {}),
+          ...(accountIdentity ? { PSHERMES_PI_EXPECTED_IDENTITY: JSON.stringify({
+            clientId: accountIdentity.clientId, subject: accountIdentity.subject }) } : {}) },
         onUI: request => {
           if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
             let text
@@ -177,7 +195,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
               catch (failure) { deps.onError?.(failure) }
             })
         },
-        onExit: error => { status = 'unavailable'; closeDialogs(); rejectActive?.(error) },
+        // A retiring child's exit must not invalidate the replacement's in-progress startup.
+        onExit: error => { if (status !== 'starting') status = 'unavailable'; closeDialogs(); rejectActive?.(error) },
         // The observed system prompt is display evidence, never a gate on the turn.
         onContext: report => { observedContext = report },
       })
@@ -245,7 +264,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const saved = mappings.get(id)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
       if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
-      if (!opening && !disposed) void start().catch(() => {})
+      if (!disposed && !running && (!opening || (status !== 'starting' && staleChild()))) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
         observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication() ? { startFailure } : {}),
@@ -637,6 +656,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
               if (request.signal?.aborted || stopRequested) {
                 await mappings.update(id, current => ({ ...current, pending: false })); resolve(); return
               }
+              if (staleChild()) {
+                await mappings.update(id, current => ({ ...current, pending: false }))
+                throw refuse('Pi configuration changed before admission; retry on the current configuration')
+              }
               awaitingPrompt = true
               dispatched = true
               const reply = await client.request('prompt', { message: prompt,
@@ -688,6 +711,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     /** A correction injected into the live turn instead of waiting for the next one. */
     async steer(request) {
       if (!steerable || disposed) throw new Error('Pi has no admitted turn to steer')
+      if (staleChild()) throw refuse('Pi configuration changed; no steering input sent')
       const content = request.content ?? []
       if (!content.length || content.some(part => part.type !== 'text')) throw new Error('Pi can only steer with text')
       const text = content.map(part => part.text).join('')

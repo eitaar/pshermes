@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { authError } from './central-auth-store.js'
 
 // Pshermes-owned Pi children load this observer beside the owner's extensions;
 // it only records standard write/edit results and never runs or gates a tool.
@@ -115,6 +116,7 @@ function waitForAuthentication(child, route, stderrTail = () => '') {
     const message = value => {
       if (value?.type === 'pshermes/consumer-ready') return
       if (value?.type === 'pshermes/siwc-failed' && value.pid === child.pid) {
+        if (value.reason === 'account-changed') return finish(authError('account-changed'))
         return exited(/^[a-z-]{1,40}$/.test(value.reason ?? '') ? value.reason : 'refused')
       }
       if (value?.type !== 'pshermes/siwc-ready' || value.pid !== child.pid || value.provider !== route.provider

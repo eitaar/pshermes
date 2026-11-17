@@ -12,6 +12,8 @@ import { connectPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
 import { installConversations } from '../src/conversations.js'
+import { createApplyEngine } from '../src/apply-engine.js'
+import { readPending, setPending } from '../src/pending-holds.js'
 
 for (const uncertain of [false, true]) {
   test(`Pi retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
@@ -69,14 +71,17 @@ for (const legacy of [false, true]) test(`Pi pins the admitted account across tu
     const ctx = { sessions: { get: () => ({ header: { cwd: '/work' } }) }, sessionQuery: { readSession: async () => ({ events: [] }) } }
     const config = { sessionId: 'pi-test', modelRegistryDir: '/private-registry', efforts: ['off'],
       modelRoute: { provider: 'openai', model: 'fixture' }, pi: { centralAuthentication: true } }
-    const deps = { mappings, startPi: async () => ({
+    const deps = { mappings, startPi: async args => {
+      assert.deepEqual(JSON.parse(args.environment.PSHERMES_PI_EXPECTED_IDENTITY), identity,
+        'only the conversation identity reaches the child, never registration or credentials')
+      return {
       close() {}, onEvent: () => () => {},
       request: async type => {
         if (type === 'get_state') return { sessionId: saved.storedId, model: { provider: 'openai', id: 'fixture' }, thinkingLevel: 'off' }
         if (type === 'get_entries') return { entries: [], leafId: null }
         if (type === 'prompt') { prompts++; return { disposition: 'handled' } }
       },
-    }) }
+    } } }
     const request = { content: [{ type: 'text', text: 'hello' }] }
     let runtime = createPiRuntime(ctx, config, deps, () => {})
     await runtime.start()
@@ -145,6 +150,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const client = {
     get closed() { return closed },
     close() { if (!closed) { closed = true; callbacks.onExit(new Error('child lost')) } },
+    async closeAndWait() { this.close(); await options.closeAndWait?.() },
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     respond: async response => requests.push(['ui', response]),
     async request(type, args) {
@@ -1647,9 +1653,132 @@ test('Pi reports successful spawn verification with the generation captured befo
     captureStart: () => { generation = 2 }, piSpawnVerified: async value => { verified.push(value) } })
   try {
     await h.runtime.start()
+    assert.deepEqual(verified, [1], 'activation uses the generation captured at spawn, not a later edit')
     await h.runtime.start()
-    assert.deepEqual(verified, [1], 'reusing the same child is not another activation')
+    assert.deepEqual(verified, [1, 2], 'a stale child must re-verify on the current generation')
+    await h.runtime.start()
+    assert.deepEqual(verified, [1, 2], 'reusing the same current child is not another activation')
     assert.ok(h.requests.some(([type]) => type === 'get_entries'))
+  } finally { h.runtime.dispose() }
+})
+
+for (const recovery of ['turn-after-fresh-child', 'settings']) test(`Pi restarts a stale child after credential apply via ${recovery}`, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-pi-generation-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const pi = { environment: { KEY: 'old-credential' } }
+  const engine = createApplyEngine({ directory, snapshot: { swap(fresh) { pi.environment = fresh.environments.pi } }, deps: {
+    isIdle: async () => true,
+    prepare: async () => ({ environments: { hermes: {}, pi: { KEY: 'new-credential' } } }),
+    publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
+  } })
+  const spawned = [], used = [], verified = []
+  let activeKey, closed = 0
+  const options = { pi, piSpawnGeneration: () => engine.piGeneration,
+    piSpawnVerified: async generation => { verified.push(generation); await engine.piSpawnVerified(generation) },
+    captureStart: args => { activeKey = args.environment.KEY; spawned.push(activeKey) },
+    closeAndWait: async () => { closed++ },
+    command: () => { used.push(activeKey); return { disposition: 'handled' } },
+  }
+  const a = host(undefined, options)
+  const b = host(undefined, { pi, piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified })
+  try {
+    await a.submit()
+    await setPending(directory, 'pi', 'credential')
+    assert.equal((await engine.requestApply()).ok, true)
+    assert.equal((await readPending(directory)).holds.pi, 'credential')
+    if (recovery === 'turn-after-fresh-child') {
+      await b.runtime.start()
+      assert.equal((await readPending(directory)).holds.pi, 'none')
+    } else {
+      assert.equal((await a.runtime.readSettings()).status, 'starting')
+      await a.runtime.start()
+      assert.equal((await readPending(directory)).holds.pi, 'none', 'settings can release the hold without a turn')
+      assert.equal(used.length, 1, 'settings never dispatches work')
+    }
+    await a.submit()
+    assert.deepEqual(used, ['old-credential', 'new-credential'])
+    assert.deepEqual(spawned, ['old-credential', 'new-credential'])
+    assert.equal(closed, 1, 'old child exit verified before replacement')
+    assert.equal(verified.at(-1), engine.piGeneration)
+    await a.submit()
+    assert.equal(a.starts(), 2, 'unchanged-generation warm turn does not restart')
+  } finally { a.runtime.dispose(); b.runtime.dispose() }
+})
+
+test('Pi stale restart waits for the old process exit before spawning or admitting', async () => {
+  let generation = 1
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const h = host(undefined, { piSpawnGeneration: () => generation,
+    closeAndWait: async () => { entered.resolve(); await release.promise }, command: () => ({ disposition: 'handled' }) })
+  let turn
+  try {
+    await h.runtime.start()
+    generation++
+    turn = h.submit()
+    await tick()
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+    await entered.promise
+    assert.equal(h.starts(), 1)
+    assert.equal((await h.runtime.readSettings()).status, 'starting')
+    const sameOpening = h.runtime.start()
+    release.resolve()
+    await Promise.all([turn, sameOpening])
+    assert.equal(h.starts(), 2)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+  } finally { release.resolve(); await turn?.catch(() => {}); h.runtime.dispose() }
+})
+
+test('Pi refuses a generation change during admission without leaving a pending turn', async () => {
+  let generation = 1
+  const h = host(undefined, { piSpawnGeneration: () => generation,
+    captureStart: () => { generation = 2 }, command: () => ({ disposition: 'handled' }) })
+  try {
+    await assert.rejects(h.submit(), error => {
+      assert.equal(error.notDispatched, true)
+      assert.match(error.message, /configuration changed before admission/)
+      return true
+    })
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+    assert.equal(h.mappings.get(h.id).pending, false)
+    await h.submit()
+    assert.equal(h.starts(), 2)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi keeps an unchanged-generation warm child for ordinary turns', async () => {
+  const verified = []
+  const h = host(undefined, { piSpawnGeneration: () => 1,
+    piSpawnVerified: async generation => verified.push(generation), command: () => ({ disposition: 'handled' }) })
+  try {
+    await h.submit()
+    await h.submit()
+    assert.equal(h.starts(), 1)
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 2)
+    assert.deepEqual(verified, [1])
+  } finally { h.runtime.dispose() }
+})
+
+for (const failure of ['exit', 'history']) test(`Pi stale restart refuses on unverifiable ${failure}`, async () => {
+  let generation = 1
+  const verified = []
+  const h = host(undefined, { piSpawnGeneration: () => generation,
+    piSpawnVerified: async value => verified.push(value),
+    closeAndWait: async () => { if (failure === 'exit') throw new Error('private unsafe child diagnostics') },
+    command: () => ({ disposition: 'handled' }) })
+  try {
+    await h.runtime.start()
+    generation++
+    if (failure === 'history') h.shared.native.push({ id: '1', parentId: null, type: 'message', content: 'external mutation' })
+    await assert.rejects(h.submit(), error => {
+      assert.equal(error.notDispatched, true)
+      assert.match(error.message, failure === 'exit' ? /Pi child exit could not be verified; no prompt sent/ : /history changed/)
+      assert.equal(error.message.includes('private'), false)
+      return true
+    })
+    assert.deepEqual(verified, [1], 'failed restart cannot release a hold')
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+    assert.equal(h.starts(), failure === 'exit' ? 1 : 2)
   } finally { h.runtime.dispose() }
 })
 
