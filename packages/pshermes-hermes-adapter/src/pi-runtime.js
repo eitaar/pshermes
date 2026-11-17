@@ -9,6 +9,7 @@ import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation
 import { appendReferences, omittedNotice } from './session-reference.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 import { prepareContent } from './attachments.js'
+import { assertPendingAdmission } from './runtime.js'
 
 export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -303,6 +304,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
      * reconciliation instead of being rebaselined blind.
      */
     async compact() {
+      await assertPendingAdmission(deps, 'pi')
       const saved = mappings.get(id)
       if (saved?.pending || recoveryRequired) throw new Error('Pi has an unknown-outcome turn; recovery required before compaction')
       if (running || disposed) throw new Error('Pi is busy or disposed')
@@ -351,6 +353,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     },
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
     async setModel(selection) {
+      await assertPendingAdmission(deps, 'pi')
       // A route the previous attempt could not open must not be refused by that attempt's flag.
       const routeNow = route()
       const retrying = admissionFailed && !mappings.get(id)?.pending && selection?.provider !== undefined
@@ -441,6 +444,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async setReasoning(effort) {
+      await assertPendingAdmission(deps, 'pi')
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       effort ??= allowed()[0]
       if (!allowed().includes(effort)) throw new Error('Unsupported Pi thinking level')
@@ -468,6 +472,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     },
     async submit(request) {
       if (request.signal?.aborted) return
+      await assertPendingAdmission(deps, 'pi')
       if (running || disposed) throw refuse('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw refuse('Previous Pi history or outcome is unknown; recovery required, no resend')
       running = true

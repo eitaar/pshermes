@@ -94,6 +94,17 @@ export function createServerRequestHandler({ client, sessionId, askClarify, askA
 /** A missing question service must refuse loudly: a fabricated answer would report a decision nobody made. */
 const unavailableQuestions = () => ({ ask() { throw new Error('dsh question service is unavailable') } })
 
+/** Pending holds refuse work before native hand-off, but never inspection or recovery. */
+export async function assertPendingAdmission(deps, harness) {
+  try {
+    const hold = await deps.holdGate?.(harness)
+    if (hold) throw new Error(hold.message)
+  } catch (error) {
+    error.notDispatched = true
+    throw error
+  }
+}
+
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
   const sessionId = config.sessionId
@@ -336,6 +347,7 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const submit = async request => {
     if (request.signal?.aborted) return
+    await assertPendingAdmission(deps, 'hermes')
     if (running) throw refuse('Hermes turn is already running')
     const prepared = await prepareInput({ sessionId, content: request.content ?? [], signal: request.signal })
     const text = prepared.text
@@ -538,6 +550,7 @@ export function createRuntime(ctx, config, deps, emit) {
      * verified read afterwards. A refusal keeps the view needing reconciliation.
      */
     async compact() {
+      await assertPendingAdmission(deps, 'hermes')
       const saved = mappings?.get(sessionId)
       if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -593,6 +606,7 @@ export function createRuntime(ctx, config, deps, emit) {
     },
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
     async setModel(selection) {
+      await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       const model = selection?.model
       const provider = selection?.provider
@@ -677,6 +691,7 @@ export function createRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async setReasoning(effort) {
+      await assertPendingAdmission(deps, 'hermes')
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       running = true
@@ -707,6 +722,7 @@ export function createRuntime(ctx, config, deps, emit) {
     },
     /** Run one Hermes slash command on this conversation and return its text output. */
     async runCommand(name, rawInput, signal) {
+      await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is busy or disposed')
       running = true
       try {

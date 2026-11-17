@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
+import { admissionHoldMessage } from '../src/pending-holds.js'
 
 function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping,
-  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued } = {}) {
+  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued, holdGate, efforts } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
@@ -19,8 +20,8 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
     sessions: { get: () => ({ header: { cwd: '/work' }, append: (...args) => events.push(args) }), flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
-  }, { sessionId: 'view', modelRoute }, {
-    authentication, managedAuthentication,
+  }, { sessionId: 'view', modelRoute, efforts }, {
+    authentication, managedAuthentication, holdGate,
     startBackend: async () => { lifecycle.push('startBackend'); return { port: 1, stop() {} } },
     connectGateway: async () => { lifecycle.push('connectGateway'); return {
       get closed() { return closed }, close() { closed = true },
@@ -38,6 +39,7 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
         if (method === 'session.active_list') return { sessions: [{ id: 'native', model: nativeModel }] }
         if (method === 'session.compress') return { compressed: true }
         if (method === 'slash.exec') return { output: 'command ran' }
+        if (method === 'commands.catalog') return { pairs: [['/status', 'Status']] }
         throw new Error(`Settings must not invoke ${method}`)
       },
     } },
@@ -265,4 +267,72 @@ for (const queuedPin of [false, true]) test(`Hermes model switch preserves a pin
     await switching?.catch(() => {})
     h.runtime.dispose()
   }
+})
+
+// Direct runtime admissions must not depend on the Agent's composer gate.
+for (const warm of [false, true]) for (const operation of ['compact', 'runCommand', 'setModel', 'setReasoning']) {
+  test(`hermes pending hold refuses ${operation} before native requests (${warm ? 'warm' : 'cold'})`, async t => {
+    const calls = []
+    const holdGate = async name => { calls.push(name); return admissionHoldMessage({ hermes: 'credential' }, name) }
+    const h = host({ holdGate, efforts: ['off'], modelRoute: { model: 'original', provider: 'p', reasoningEffort: 'off' },
+      info: { model: 'original', provider: 'p', reasoning_effort: 'off' } })
+    t.after(() => h.runtime.dispose())
+    if (warm) { await h.runtime.readSettings() }
+    const before = structuredClone(h.requests)
+    const result = await (operation === 'runCommand' ? h.runtime.runCommand('status', '')
+      : operation === 'setModel' ? h.runtime.setModel({ model: 'other', provider: 'p', efforts: ['off'], reasoningEffort: 'off' })
+      : operation === 'setReasoning' ? h.runtime.setReasoning('off') : h.runtime.compact()).catch(error => error)
+    assert.deepEqual(h.requests, before, 'no inference, configuration write, or startup request while held')
+    assert.equal(result.message, admissionHoldMessage({ hermes: 'credential' }, 'hermes').message)
+    assert.deepEqual(calls, ['hermes'])
+  })
+}
+
+for (const legacy of [false, true]) test(`hermes auxiliary admissions work with ${legacy ? 'undefined holdGate' : 'no hold'}`, async t => {
+  const calls = []
+  const holdGate = legacy ? undefined : async name => { calls.push(name) }
+  const h = host({ holdGate, efforts: ['off'], modelRoute: { model: 'original', provider: 'p', reasoningEffort: 'off' },
+    info: { model: 'original', provider: 'p', reasoning_effort: 'off' } })
+  t.after(() => h.runtime.dispose())
+  assert.equal((await h.runtime.compact()).compacted, true)
+  await h.runtime.runCommand('status', '')
+  assert.equal((await h.runtime.setModel({ model: 'other', provider: 'p', efforts: ['off'], reasoningEffort: 'off' })).model, 'other')
+  assert.deepEqual(await h.runtime.setReasoning('off'), { reasoningEffort: 'off' })
+  const methods = h.requests.map(({ method }) => method)
+  for (const method of Object.values({ compact: 'session.compress', runCommand: 'slash.exec', setModel: 'config.set', setReasoning: 'config.set' })) assert.ok(methods.includes(method), method)
+  assert.deepEqual(calls, legacy ? [] : Array(4).fill('hermes'))
+})
+
+test('hermes pending hold leaves settings, command catalog and discard available', async t => {
+  const calls = []
+  const holdGate = async name => { calls.push(name); return admissionHoldMessage({ hermes: 'credential' }, name) }
+  const h = host({ holdGate, efforts: ['off'], modelRoute: { model: 'original', provider: 'p', reasoningEffort: 'off' },
+    info: { model: 'original', provider: 'p', reasoning_effort: 'off' } })
+  t.after(() => h.runtime.dispose())
+  await h.runtime.readSettings()
+  assert.equal((await h.runtime.readSettings()).status, 'ready')
+  assert.ok((await h.runtime.listCommands()).length > 0)
+  h.mapping().pending = true
+  assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+  assert.deepEqual(await h.runtime.discard(), { discarded: true })
+  assert.equal((await h.runtime.readSettings()).status, 'ready')
+  assert.deepEqual(calls, [], 'inspection and recovery must not consult the pending hold')
+  const methods = h.requests.map(({ method }) => method)
+  assert.equal(methods.some(method => ['session.compress', 'slash.exec', 'prompt.submit'].includes(method)), false)
+})
+
+for (const unreadable of [false, true]) test(`hermes direct submit refuses ${unreadable ? 'unreadable pending state' : 'a credential hold'} as not dispatched`, async t => {
+  const calls = []
+  const hold = admissionHoldMessage({ hermes: 'credential' }, 'hermes')
+  const failure = new Error('Pending state is unavailable')
+  const holdGate = async name => { calls.push(name); if (unreadable) throw failure; return hold }
+  const h = host({ holdGate })
+  t.after(() => h.runtime.dispose())
+  await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'hello' }] }), error => {
+    assert.equal(error.message, unreadable ? failure.message : hold.message)
+    assert.equal(error.notDispatched, true)
+    return true
+  })
+  assert.deepEqual(h.requests, [])
+  assert.deepEqual(calls, ['hermes'])
 })

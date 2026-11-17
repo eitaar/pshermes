@@ -13,7 +13,7 @@ import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
 import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
-import { readPending, setPending } from '../src/pending-holds.js'
+import { admissionHoldMessage, readPending, setPending } from '../src/pending-holds.js'
 
 for (const uncertain of [false, true]) {
   test(`Pi retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
@@ -202,7 +202,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, askUI: options.askUI, onError: options.onError,
+    mappings, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate,
     piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
@@ -1985,4 +1985,69 @@ for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-durin
     await h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'] })
     assert.equal(h.requests.some(([type]) => type === 'set_model'), true)
   } finally { release.resolve(); h.runtime.dispose() }
+})
+
+// Direct runtime admissions must not depend on the Agent's composer gate.
+for (const warm of [false, true]) for (const operation of ['compact', 'runCommand', 'setModel', 'setReasoning']) {
+  test(`pi pending hold refuses ${operation} before native requests (${warm ? 'warm' : 'cold'})`, async t => {
+    const calls = []
+    const holdGate = async name => { calls.push(name); return admissionHoldMessage({ pi: 'credential' }, name) }
+    const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
+    t.after(() => h.runtime.dispose())
+    if (warm) { await h.runtime.start() }
+    const before = structuredClone(h.requests)
+    const result = await (operation === 'runCommand' ? h.runtime.runCommand('status', '')
+      : operation === 'setModel' ? h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'], reasoningEffort: 'off' })
+      : operation === 'setReasoning' ? h.runtime.setReasoning('off') : h.runtime.compact()).catch(error => error)
+    assert.deepEqual(h.requests, before, 'no inference, configuration write, or startup request while held')
+    assert.equal(result.message, admissionHoldMessage({ pi: 'credential' }, 'pi').message)
+    assert.deepEqual(calls, ['pi'])
+  })
+}
+
+for (const legacy of [false, true]) test(`pi auxiliary admissions work with ${legacy ? 'undefined holdGate' : 'no hold'}`, async t => {
+  const calls = []
+  const holdGate = legacy ? undefined : async name => { calls.push(name) }
+  const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
+  t.after(() => h.runtime.dispose())
+  assert.equal((await h.runtime.compact()).compacted, true)
+  await h.runtime.runCommand('status', '')
+  assert.equal((await h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'], reasoningEffort: 'off' })).model, 'other')
+  assert.deepEqual(await h.runtime.setReasoning('off'), { reasoningEffort: 'off' })
+  const methods = h.requests.map(([type]) => type)
+  for (const method of Object.values({ compact: 'compact', runCommand: 'prompt', setModel: 'set_model', setReasoning: 'set_thinking_level' })) assert.ok(methods.includes(method), method)
+  assert.deepEqual(calls, legacy ? [] : Array(4).fill('pi'))
+})
+
+test('pi pending hold leaves settings, command catalog and discard available', async t => {
+  const calls = []
+  const holdGate = async name => { calls.push(name); return admissionHoldMessage({ pi: 'credential' }, name) }
+  const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
+  t.after(() => h.runtime.dispose())
+  await h.runtime.start()
+  assert.equal((await h.runtime.readSettings()).status, 'ready')
+  assert.ok((await h.runtime.listCommands()).length > 0)
+  await h.mappings.update(h.id, current => ({ ...current, pending: true }))
+  assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+  assert.deepEqual(await h.runtime.discard(), { discarded: true })
+  assert.equal((await h.runtime.readSettings()).status, 'ready')
+  assert.deepEqual(calls, [], 'inspection and recovery must not consult the pending hold')
+  const methods = h.requests.map(([type]) => type)
+  assert.equal(methods.some(method => ['compact', 'prompt'].includes(method)), false)
+})
+
+for (const unreadable of [false, true]) test(`pi direct submit refuses ${unreadable ? 'unreadable pending state' : 'a credential hold'} as not dispatched`, async t => {
+  const calls = []
+  const hold = admissionHoldMessage({ pi: 'credential' }, 'pi')
+  const failure = new Error('Pending state is unavailable')
+  const holdGate = async name => { calls.push(name); if (unreadable) throw failure; return hold }
+  const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
+  t.after(() => h.runtime.dispose())
+  await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'hello' }] }), error => {
+    assert.equal(error.message, unreadable ? failure.message : hold.message)
+    assert.equal(error.notDispatched, true)
+    return true
+  })
+  assert.deepEqual(h.requests, [])
+  assert.deepEqual(calls, ['pi'])
 })
