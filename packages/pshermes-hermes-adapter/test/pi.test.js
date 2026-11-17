@@ -1,3 +1,4 @@
+import { applyFixture } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -202,7 +203,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate,
+    mappings, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
     piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
@@ -2050,4 +2051,119 @@ for (const unreadable of [false, true]) test(`pi direct submit refuses ${unreada
   })
   assert.deepEqual(h.requests, [])
   assert.deepEqual(calls, ['pi'])
+})
+
+test('apply lease: a previously admitted turn finishes before any restart', async t => {
+  const f = await applyFixture(t)
+  f.release()
+  const h = host(undefined, { applyEngine: f.engine })
+  t.after(() => h.runtime.dispose())
+  const turn = h.submit()
+  await admitted(h)
+  const result = await f.engine.requestApply()
+  h.end(); await turn
+  assert.equal(result.ok, false)
+  assert.equal(f.restarts(), 0)
+  assert.equal((await f.engine.requestApply()).ok, true)
+})
+
+for (const phase of ['prepare', 'publish', 'restart', 'idle', 'second apply']) {
+  test(`apply lease: ${phase} exit leaves admission usable`, async t => {
+    const f = await applyFixture(t, phase === 'second apply' ? 'prepare' : phase, phase !== 'second apply')
+    const h = host(undefined, { applyEngine: f.engine, command: () => ({ disposition: 'handled' }) })
+    t.after(() => h.runtime.dispose())
+    const first = f.engine.requestApply()
+    await f.entered
+    if (phase === 'second apply') assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'Configuration apply is already running' })
+    const outcome = await h.submit().then(() => undefined, e => e)
+    let released = false
+    const waiting = f.engine.waitForApply().then(() => { released = true })
+    await tick()
+    assert.equal(released, false, 'waiter cannot proceed while the owner is still applying')
+    f.release()
+    const result = await first
+    await waiting
+    if (phase === 'restart') assert.equal(result.perRuntime.hermes, 'failed')
+    else assert.equal(result.ok, phase === 'second apply')
+    assert.equal(outcome?.notDispatched, true)
+    assert.match(outcome.message, /wait for the apply to finish/i)
+    assert.deepEqual(h.requests, [])
+    await h.submit()
+    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
+    await f.engine.waitForApply()
+  })
+}
+
+test('apply lease: legacy admission and warm inspection work while managed turn refusal precedes the hold', async t => {
+  const f = await applyFixture(t)
+  const h = host(undefined, { applyEngine: f.engine, holdGate: () => ({ message: 'apply configuration' }) })
+  const legacy = host(undefined, { command: () => ({ disposition: 'handled' }) })
+  t.after(() => { h.runtime.dispose(); legacy.runtime.dispose() })
+  await h.runtime.start()
+  const apply = f.engine.requestApply(); await f.entered
+  await legacy.submit()
+  assert.equal((await h.runtime.readSettings()).status, 'ready')
+  assert.ok((await h.runtime.listCommands()).length)
+  const before = [...h.requests]
+  const error = await h.submit().catch(e => e)
+  f.release(); await apply
+  assert.match(error.message, /wait for the apply to finish/i)
+  assert.deepEqual(h.requests, before)
+  await assert.rejects(h.submit(), /apply configuration/)
+})
+
+test('apply lease: cold settings return immediately without scheduling a Pi spawn', async t => {
+  const f = await applyFixture(t)
+  const h = host(undefined, { applyEngine: f.engine })
+  t.after(() => h.runtime.dispose())
+  const apply = f.engine.requestApply(); await f.entered
+  const status = await h.runtime.readSettings()
+  f.release(); await apply; await tick()
+  assert.equal(status.status, 'not-started')
+  assert.equal(h.starts(), 0)
+})
+
+test('apply lease: deferred cold catalog verifies the published Pi generation and clears its hold', async t => {
+  const f = await applyFixture(t)
+  await setPending(f.directory, 'pi', 'model')
+  const h = host(undefined, { applyEngine: f.engine, piSpawnGeneration: () => f.engine.piGeneration,
+    piSpawnVerified: generation => f.engine.piSpawnVerified(generation) })
+  t.after(() => h.runtime.dispose())
+  const apply = f.engine.requestApply(); await f.entered
+  const catalog = h.runtime.listCommands()
+  await tick()
+  const startsBeforeRelease = h.starts()
+  f.release()
+  assert.equal((await apply).perRuntime.pi, 'applied-at-next-spawn')
+  assert.ok((await catalog).length)
+  assert.equal((await readPending(f.directory)).holds.pi, 'none')
+  assert.deepEqual(f.activated, ['hermes', 'pi'])
+  assert.equal(startsBeforeRelease, 0)
+  assert.equal(h.starts(), 1)
+})
+
+test('apply lease: Pi discard waits even through failed apply then recovers', async t => {
+  const f = await applyFixture(t, 'publish', true)
+  const h = host(undefined, { applyEngine: f.engine })
+  t.after(() => h.runtime.dispose())
+  await h.runtime.start()
+  await h.mappings.update(h.id, current => ({ ...current, pending: true }))
+  const apply = f.engine.requestApply(); await f.entered
+  const discard = h.runtime.discard(); await tick()
+  const beforeRelease = h.starts()
+  f.release(); assert.equal((await apply).ok, false)
+  assert.deepEqual(await discard, { discarded: true })
+  assert.equal(beforeRelease, 1); assert.equal(h.starts(), 2)
+})
+
+for (const failure of [false, true]) test(`apply lease: startup blocks apply and releases on ${failure ? 'pre-client throw' : 'verification'}`, async t => {
+  const f = await applyFixture(t); f.release()
+  const h = host(undefined, { applyEngine: f.engine, startFailure: failure && new Error('start failed') })
+  t.after(() => h.runtime.dispose())
+  const start = h.runtime.start().then(() => 'ready', () => 'failed')
+  const apply = f.engine.requestApply()
+  assert.equal(await start, failure ? 'failed' : 'ready')
+  assert.equal((await apply).ok, false)
+  assert.equal(f.restarts(), 0)
+  assert.equal((await f.engine.requestApply()).ok, true)
 })

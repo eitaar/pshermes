@@ -7,12 +7,33 @@ export function publishedConfigurationIdentity(writes) {
   return createHash('sha256').update(JSON.stringify(writes.map(({ file, content }) => [file, content]))).digest('hex')
 }
 
+const busyError = 'Managed runtimes must be idle before applying configuration'
+const waitMessage = 'Configuration apply is running; wait for the apply to finish'
+
+/** Legacy runtimes have no managed publication to exclude. */
+export function withRuntimeWork(engine, operation, options) {
+  return engine ? engine.withWork(operation, options) : operation()
+}
+
 /** Publish once; only verified runtime activation earns release of its captured hold. */
 export function createApplyEngine({ directory, snapshot, deps }) {
-  let applying = false
+  let applying // completion signal, independent of the result of publication
+  let activeWork = 0
   let piGeneration = 0
   let piPendingGeneration
   return {
+    get applying() { return Boolean(applying) },
+    get admissionHold() { return applying ? { message: waitMessage } : undefined },
+    waitForApply() { return applying?.promise ?? Promise.resolve() },
+    async withWork(operation, { wait = false } = {}) {
+      while (applying) {
+        if (!wait) throw Object.assign(new Error(waitMessage), { notDispatched: true })
+        await applying.promise
+      }
+      // No await between observing the lease and registering work (including nested startup).
+      activeWork++
+      try { return await operation() } finally { activeWork-- }
+    },
     get piGeneration() { return piGeneration },
     async piSpawnVerified(generation) {
       if (applying || !piGeneration || generation !== piGeneration) return
@@ -25,10 +46,11 @@ export function createApplyEngine({ directory, snapshot, deps }) {
     },
     async requestApply() {
       if (applying) return { ok: false, error: 'Configuration apply is already running' }
-      applying = true
+      if (activeWork) return { ok: false, error: busyError }
+      applying = Promise.withResolvers()
       let committed = false
       try {
-        if (!await deps.isIdle()) return { ok: false, error: 'Managed runtimes must be idle before applying configuration' }
+        if (!await deps.isIdle()) return { ok: false, error: busyError }
         // Capture before preflight: any later edit must keep its hold, even during restart.
         const { generations } = await readPending(directory)
         const fresh = await (deps.prepare ?? prepareModelConfiguration)(directory)
@@ -50,7 +72,10 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
       } catch (error) {
         return { ok: false, error: error.message, ...(committed ? { committed: true } : {}) }
-      } finally { applying = false }
+      } finally {
+        applying.resolve()
+        applying = undefined
+      }
     },
   }
 }

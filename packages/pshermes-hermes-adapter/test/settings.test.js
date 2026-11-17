@@ -1,3 +1,4 @@
+import { applyFixture } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -6,7 +7,7 @@ import { historyFingerprint } from '../src/mapping.js'
 import { admissionHoldMessage } from '../src/pending-holds.js'
 
 function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping,
-  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued, holdGate, efforts } = {}) {
+  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued, holdGate, applyEngine, efforts } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
@@ -21,7 +22,7 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
   }, { sessionId: 'view', modelRoute, efforts }, {
-    authentication, managedAuthentication, holdGate,
+    authentication, managedAuthentication, holdGate, applyEngine,
     startBackend: async () => { lifecycle.push('startBackend'); return { port: 1, stop() {} } },
     connectGateway: async () => { lifecycle.push('connectGateway'); return {
       get closed() { return closed }, close() { closed = true },
@@ -335,4 +336,71 @@ for (const unreadable of [false, true]) test(`hermes direct submit refuses ${unr
   })
   assert.deepEqual(h.requests, [])
   assert.deepEqual(calls, ['hermes'])
+})
+
+for (const op of ['setModel', 'setReasoning', 'compact', 'runCommand']) test(`apply lease: direct Hermes ${op} protects the async hold check`, async t => {
+  const f = await applyFixture(t); f.release()
+  const barrier = Promise.withResolvers()
+  const h = host({ applyEngine: f.engine, holdGate: () => barrier.promise, modelRoute: { model: 'old', provider: 'river' },
+    efforts: ['off'], info: { model: 'old', provider: 'river' } })
+  t.after(() => h.runtime.dispose())
+  const operation = h.runtime[op](op === 'setModel' ? { model: 'new', provider: 'river' } : op === 'setReasoning' ? 'off' : 'status')
+  const apply = await f.engine.requestApply()
+  barrier.resolve(); await operation
+  assert.equal(apply.ok, false); assert.equal(f.restarts(), 0)
+  assert.equal((await f.engine.requestApply()).ok, true)
+})
+
+test('apply lease: cold Hermes settings return status without reconnecting; catalog waits', async t => {
+  const f = await applyFixture(t)
+  const h = host({ applyEngine: f.engine, info: { model: 'fixture' } })
+  t.after(() => h.runtime.dispose())
+  const apply = f.engine.requestApply(); await f.entered
+  const status = await h.runtime.readSettings()
+  const catalog = h.runtime.listCommands()
+  await new Promise(setImmediate)
+  const beforeRelease = [...h.lifecycle]
+  f.release(); await apply
+  assert.ok((await catalog).length)
+  assert.deepEqual(beforeRelease, [])
+  assert.equal(status.status, 'not-started')
+})
+
+test('apply lease: Hermes discard waits and excludes another apply until rebaseline commits', async t => {
+  const f = await applyFixture(t)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const h = host({ applyEngine: f.engine, savedMapping: { storedId: 'stored', pending: true },
+    beforeCommit: async () => { entered.resolve(); await release.promise } })
+  t.after(() => h.runtime.dispose())
+  await h.runtime.start()
+  const apply = f.engine.requestApply(); await f.entered
+  const discard = h.runtime.discard()
+  await new Promise(setImmediate)
+  const beforeRelease = [...h.requests]
+  f.release(); assert.equal((await apply).ok, true)
+  await entered.promise
+  const duringCommit = await f.engine.requestApply()
+  release.resolve(); assert.deepEqual(await discard, { discarded: true })
+  assert.deepEqual(beforeRelease, [])
+  assert.equal(duringCommit.ok, false)
+  assert.equal(f.restarts(), 1)
+  assert.equal((await f.engine.requestApply()).ok, true)
+})
+
+test('apply lease: aborted Hermes startup before a client exists cannot leak active work', async t => {
+  const f = await applyFixture(t); f.release()
+  const entered = Promise.withResolvers(), abort = new AbortController()
+  const h = host({ applyEngine: f.engine, saved: false, authentication: {
+    binding: async () => ({}), preflight: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true }); entered.resolve()
+    }),
+  } })
+  t.after(() => h.runtime.dispose())
+  const start = h.runtime.start(abort.signal)
+  await entered.promise
+  const apply = await f.engine.requestApply()
+  abort.abort(); await assert.rejects(start, { name: 'AbortError' })
+  assert.deepEqual(h.lifecycle, [])
+  assert.equal(apply.ok, false)
+  assert.equal((await f.engine.requestApply()).ok, true)
 })

@@ -1,3 +1,4 @@
+import { withRuntimeWork } from './apply-engine.js'
 import { existsSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createProjection } from './projection.js'
@@ -181,7 +182,17 @@ export function createRuntime(ctx, config, deps, emit) {
     // A caller arriving mid-startup must wait for the whole start, including the capability
     // advertisement, or it could prepare a session before the request handler is installed.
     if (connecting) return connecting
-    connecting ??= (async () => {
+    if (deps.applyEngine?.applying) {
+      // A warm catalog uses its existing socket, never a reconnect during publication.
+      if (client && !client.closed && !backend?.exited?.()) {
+        const warm = client
+        admittedAccountIdentity = await admit(signal)
+        return warm
+      }
+      await deps.applyEngine.waitForApply()
+      return start(signal)
+    }
+    connecting = withRuntimeWork(deps.applyEngine, async () => {
       admittedAccountIdentity = await admit(signal)
       // Warm commands and compaction need the same gate as a cold connection.
       if (client && !client.closed && !backend?.exited?.()) return client
@@ -224,7 +235,7 @@ export function createRuntime(ctx, config, deps, emit) {
           deps.askQuestions?.() ?? unavailableQuestions(), deps.askAgent?.(), params, cancellation) })
       stopQuestions = client.onServerRequest(askHandler)
       return client
-    })().finally(() => { connecting = undefined })
+    }).finally(() => { connecting = undefined })
     return connecting
   }
   const verifyModel = info => {
@@ -538,7 +549,7 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
-  return { start, submit, cancel,
+  return { start, submit: request => withRuntimeWork(deps.applyEngine, () => submit(request)), cancel,
     /** Hermes steers only when its own busy-input mode says steer; pshermes never rewrites that setting. */
     async steer() {
       throw new Error('Hermes steering requires display.busy_input_mode=steer; queued follow-ups are supported instead')
@@ -549,7 +560,7 @@ export function createRuntime(ctx, config, deps, emit) {
      * As with Pi, compaction rewrites native history, so the fingerprint is taken from a
      * verified read afterwards. A refusal keeps the view needing reconciliation.
      */
-    async compact() {
+    compact: () => withRuntimeWork(deps.applyEngine, async () => {
       await assertPendingAdmission(deps, 'hermes')
       const saved = mappings?.get(sessionId)
       if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
@@ -573,9 +584,9 @@ export function createRuntime(ctx, config, deps, emit) {
         await mappings.update(sessionId, current => ({ ...current, fingerprint, pending: false }))
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
-    },
+    }),
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
-    async discard() {
+    discard: () => withRuntimeWork(deps.applyEngine, async () => {
       const saved = mappings?.get(sessionId)
       if (!saved?.pending) throw new Error('No unknown-outcome Hermes turn to discard')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -603,9 +614,9 @@ export function createRuntime(ctx, config, deps, emit) {
         })
         return { discarded: true }
       } finally { running = false }
-    },
+    }, { wait: true }),
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
-    async setModel(selection) {
+    setModel: selection => withRuntimeWork(deps.applyEngine, async () => {
       await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       const model = selection?.model
@@ -689,8 +700,8 @@ export function createRuntime(ctx, config, deps, emit) {
         if (saved) await mappings.update(sessionId, current => ({ ...current, fingerprint: after.fingerprint }))
         return { ...config.modelRoute }
       } finally { running = false }
-    },
-    async setReasoning(effort) {
+    }),
+    setReasoning: effort => withRuntimeWork(deps.applyEngine, async () => {
       await assertPendingAdmission(deps, 'hermes')
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -712,7 +723,7 @@ export function createRuntime(ctx, config, deps, emit) {
         config.modelRoute = modelRoute
         return { reasoningEffort: effort }
       } finally { running = false }
-    },
+    }),
     /** The Hermes slash catalog for this conversation, minus its skill commands. */
     async listCommands() {
       if (disposed) return []
@@ -721,7 +732,7 @@ export function createRuntime(ctx, config, deps, emit) {
       return hermesCommands(await gateway.request('commands.catalog', { session_id: nativeSessionId }))
     },
     /** Run one Hermes slash command on this conversation and return its text output. */
-    async runCommand(name, rawInput, signal) {
+    runCommand: (name, rawInput, signal) => withRuntimeWork(deps.applyEngine, async () => {
       await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is busy or disposed')
       running = true
@@ -739,7 +750,7 @@ export function createRuntime(ctx, config, deps, emit) {
         if (typeof reply === 'string') return reply
         throw new Error('Hermes returned no text; this command may require its native UI')
       } finally { running = false }
-    },
+    }),
     async readSettings() {
       const saved = mappings?.get(sessionId)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
@@ -751,6 +762,7 @@ export function createRuntime(ctx, config, deps, emit) {
         ...(config.modelRoute ? { selectedModel: config.modelRoute.model } : {}),
         ...(config.modelRoute?.reasoningEffort === undefined ? {} : { selectedReasoningEffort: config.modelRoute.reasoningEffort }),
       }
+      if (deps.applyEngine?.applying) return settings ? { ...settings, ...discarded } : { status: 'not-started', ...discarded }
       const gateway = await start()
       await prepare(gateway)
       if (config.modelRoute && settings && !settings.reasoningEffort) {

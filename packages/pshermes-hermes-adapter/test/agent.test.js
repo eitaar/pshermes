@@ -1,3 +1,4 @@
+import { applyFixture } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -1457,4 +1458,25 @@ for (const legacy of [false, true]) test(`Hermes pins the account before turn di
     }
     assert(reads >= 5)
   } finally { await h.dispose() }
+})
+
+test('apply lease: Hermes admission during preparation cannot reach the native gateway', async t => {
+  const f = await applyFixture(t)
+  const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
+  t.after(h.dispose)
+  const apply = f.engine.requestApply()
+  await f.entered
+  h.agent.followup(message('during preparation'))
+  await tick()
+  const beforeRestart = [...h.shared.requests]
+  f.release()
+  assert.equal((await apply).ok, true)
+  const statusAtRestart = h.agent.status
+  // Let an incorrectly admitted baseline turn finish so the RED cannot hang.
+  if (beforeRestart.some(r => r.method === 'prompt.submit')) h.complete()
+  await h.agent.whenIdle()
+  assert.equal(statusAtRestart, 'idle', 'Hermes must not restart under a live turn')
+  assert.deepEqual(beforeRestart, [])
+  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
+  assert.equal(f.restarts(), 1)
 })

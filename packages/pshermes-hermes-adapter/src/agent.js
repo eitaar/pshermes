@@ -1,3 +1,4 @@
+import { withRuntimeWork } from './apply-engine.js'
 import { hostModule } from './host-modules.js'
 import { createInbox } from './inbox.js'
 import { assertPendingAdmission, createRuntime } from './runtime.js'
@@ -46,7 +47,7 @@ export async function mountAgent(ctx, config, deps) {
     const signal = cancellation.signal
     // A `/name` gesture must reach the external model as skill instructions;
     // the native pre-step hook that normally does this never runs here.
-    idle = Promise.resolve()
+    idle = withRuntimeWork(deps.applyEngine, () => Promise.resolve()
       .then(async () => {
         // A held or unreadable pending state must retain claimed input without auto-draining it.
         await assertPendingAdmission(deps, label.toLowerCase())
@@ -83,7 +84,7 @@ export async function mountAgent(ctx, config, deps) {
         return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: cited.parts, signal,
           original: cited.original, notices, instructions: asked.instructions, gestures: asked.names,
           references: quoted.blocks, included: quoted.included })
-      })
+      }))
       .catch(error => {
         // A refusal before the native hand-off means the message is still undelivered: keep it pending.
         if (error.notDispatched) {
@@ -181,7 +182,8 @@ export async function mountAgent(ctx, config, deps) {
           const abort = () => cancellation.abort(signal.reason)
           if (signal?.aborted) abort()
           signal?.addEventListener('abort', abort, { once: true })
-          const run = Promise.resolve().then(() => runtime.runCommand(name, rawInput, cancellation.signal))
+          const run = withRuntimeWork(deps.applyEngine, () =>
+            Promise.resolve().then(() => runtime.runCommand(name, rawInput, cancellation.signal)))
           idle = run.catch(() => {})
           dispatch.emit('agent/status', { status })
           try { return await run }
@@ -216,7 +218,7 @@ export async function mountAgent(ctx, config, deps) {
     readSettings: async () => {
     const value = await runtime.readSettings()
     // Opening the active view starts Pi; discovery need not wait for a paid model turn.
-    if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
+    if (!deps.applyEngine?.applying && value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
     return value
   }, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
     discard: runtime.discard?.bind(runtime), compact: runtime.compact?.bind(runtime), respondUI: runtime.respondUI }

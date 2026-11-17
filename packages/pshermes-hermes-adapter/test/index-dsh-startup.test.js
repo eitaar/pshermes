@@ -151,3 +151,31 @@ for (const failure of ['preflight mismatch', 'unreadable registry', 'installatio
   }[failure])
   assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
 })
+
+test('installed apply lease is shared by Hermes and Pi admissions, never dsh or legacy mounts', async t => {
+  const f = await fixture(t)
+  const services = [], mounts = [], captures = []
+  let dshGate
+  const options = {
+    installDshAuthentication: (_ctx, deps) => { dshGate = deps.holdGate },
+    installDashboardService: (_ctx, deps) => services.push(deps.applyEngine),
+    installConversations: async (_ctx, _config, deps) => { captures.push(deps); await deps.mount({ sessionId: 'view' }); return {} },
+    mountAgent: async (_ctx, _options, deps) => { mounts.push(deps); return {} }, createPiRuntime() {}, allowedEfforts: () => [],
+  }
+  await start(t, f.directory, options)
+  const [managed] = services
+  const apply = managed.requestApply()
+  try {
+    for (const [i, name] of ['hermes', 'pi'].entries()) {
+      assert.equal(mounts[i].applyEngine, managed)
+      assert.match((await captures[i].holdGate(name)).message, /wait for the apply to finish/i)
+    }
+    assert.equal(await dshGate('dsh'), undefined)
+  } finally { await apply }
+  await start(t, undefined, options)
+  assert.equal(services.length, 1)
+  for (const deps of [...mounts.slice(2), ...captures.slice(2)]) {
+    assert.equal(deps.holdGate, undefined)
+    assert.equal(deps.applyEngine, undefined)
+  }
+})

@@ -31,7 +31,7 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
-  const holdGate = registryDirectory === undefined ? undefined
+  const pendingHold = registryDirectory === undefined ? undefined
     : harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
   // One pshermes per configuration directory. A lock whose holder is gone is free,
   // so a crash, an aborted sign-in and a reboot all start the same way.
@@ -63,7 +63,7 @@ export async function apply(ctx, config = {}) {
         const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
         const dshMappings = await openMappings(ctx, 'dsh')
         ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
-        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings })
+        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate: pendingHold, mappings: dshMappings })
         ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
       }
     }
@@ -102,9 +102,14 @@ export async function apply(ctx, config = {}) {
     ctx.provide('pshermesApplyEngine', applyEngine)
     installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine })
   }
-  // The managed route is a native provider row, so the gateway runs in the user's own home with
-  // the ambient environment: no projected home and no scrubbed-environment variant.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate }
+  // Conversation creation shares the refusal message; dsh keeps its original pending-only gate.
+  const holdGate = !applyEngine ? undefined : async harness => {
+    if (applyEngine.admissionHold) return applyEngine.admissionHold
+    const hold = await pendingHold(harness)
+    return applyEngine.admissionHold ?? hold
+  }
+  // The managed route uses a native provider row in the user's own home and ambient environment.
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine }
   const handles = new Map()
   const mount = async options => {
     const route = options.modelRoute ? options.modelRoute : snapshot.activeFor('hermes').defaultEntryFor('hermes')
@@ -163,7 +168,7 @@ export async function apply(ctx, config = {}) {
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate,
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine,
           piSpawnGeneration: () => applyEngine?.piGeneration, piSpawnVerified: generation => applyEngine?.piSpawnVerified(generation) })
       piHandles.set(options.sessionId, handle)
       return handle
