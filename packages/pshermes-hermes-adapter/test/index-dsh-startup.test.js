@@ -179,3 +179,31 @@ test('installed apply lease is shared by Hermes and Pi admissions, never dsh or 
     assert.equal(deps.applyEngine, undefined)
   }
 })
+
+
+for (const harness of ['pi', 'hermes']) for (const inherited of [false, true]) {
+  test(`installed ${harness} pending row ${inherited ? 'before' : 'after'} startup snapshot`, async t => {
+    const { directory } = await fixture(t)
+    const rows = new Map(), raise = () => rows.set('view', { storedId: 'native', pending: true })
+    if (inherited) raise()
+    const mounts = {}
+    let managed, prepares = 0, publishes = 0
+    await start(t, directory, {
+      openMappings: async (_ctx, name = 'hermes') => ({ entries: () => name === harness ? [...rows] : [], views: () => [], close() {} }),
+      installConversations: async (_ctx, _config, deps) => { await deps.mount({ sessionId: 'view' }); return {} },
+      mountAgent: async (_ctx, _options, deps) => { mounts[deps.label ?? 'Hermes'] = deps; return {} },
+      createPiRuntime() {}, allowedEfforts: () => [],
+      createApplyEngine: ({ directory, deps }) => engine.createApplyEngine({ directory, snapshot: { swap() {}, activate() {} },
+        deps: { ...deps, prepare: () => { prepares++; return { environments: { hermes: {} }, writes: [] } },
+          publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }) } }),
+      installDashboardService: (_ctx, deps) => { managed = deps.applyEngine },
+    })
+    if (!inherited) raise()
+    const result = await managed.requestApply()
+    assert.deepEqual([prepares, publishes], inherited ? [1, 1] : [0, 0])
+    assert.equal(result.ok, inherited)
+    assert.equal(rows.get('view').pending, true, 'apply never clears the conversation')
+    assert.equal(mounts.Pi.inheritedPending.has('view'), inherited && harness === 'pi')
+    assert.equal(mounts.Hermes.inheritedPending.has('view'), inherited && harness === 'hermes')
+  })
+}

@@ -610,6 +610,7 @@ export function createRuntime(ctx, config, deps, emit) {
           return { ...rest, fingerprint, pending: false,
             abandoned: { at, reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } }
         })
+        deps.inheritedPending?.delete(sessionId)
         return { discarded: true }
       } finally { running = false }
     }, { wait: true }),

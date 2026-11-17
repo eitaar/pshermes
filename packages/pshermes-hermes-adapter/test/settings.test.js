@@ -7,7 +7,7 @@ import { historyFingerprint } from '../src/mapping.js'
 import { admissionHoldMessage } from '../src/pending-holds.js'
 
 function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping,
-  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued, holdGate, applyEngine, efforts } = {}) {
+  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued, holdGate, applyEngine, inheritedPending, efforts } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
@@ -22,7 +22,7 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
   }, { sessionId: 'view', modelRoute, efforts }, {
-    authentication, managedAuthentication, holdGate, applyEngine,
+    authentication, managedAuthentication, holdGate, applyEngine, inheritedPending,
     startBackend: async () => { lifecycle.push('startBackend'); return { port: 1, stop() {} } },
     connectGateway: async () => { lifecycle.push('connectGateway'); return {
       get closed() { return closed }, close() { closed = true },
@@ -427,4 +427,21 @@ for (const op of ['readSettings', 'listCommands']) test(`warm Hermes ${op} neith
   assert.equal(preparing, true)
   assert.ok(op === 'readSettings' ? duringApply.status === 'ready' : duringApply.length)
   assert.deepEqual(h.lifecycle, ['startBackend', 'connectGateway'])
+})
+
+
+test('Hermes consumes its inherited exemption only after discard commits', async t => {
+  const inheritedPending = new Set(['view'])
+  let failCommit = true
+  const h = host({ inheritedPending, savedMapping: { storedId: 'stored', pending: true }, beforeCommit: () => {
+    if (failCommit) throw new Error('commit failed')
+  } })
+  t.after(() => h.runtime.dispose())
+  await assert.rejects(h.runtime.discard(), /commit failed/)
+  assert.equal(h.mapping().pending, true)
+  assert.equal(inheritedPending.has('view'), true)
+  failCommit = false
+  assert.deepEqual(await h.runtime.discard(), { discarded: true })
+  assert.equal(h.mapping().pending, false)
+  assert.equal(inheritedPending.has('view'), false)
 })

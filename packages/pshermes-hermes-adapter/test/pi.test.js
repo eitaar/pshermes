@@ -204,7 +204,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, pendingChildren, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
+    mappings, pendingChildren, inheritedPending: options.inheritedPending, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
     piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
@@ -2188,15 +2188,16 @@ for (const op of ['setModel', 'setReasoning', 'compact']) test(`direct Pi ${op} 
 for (const remount of [false, true]) test(`Pi discard waits for original process retirement (${remount ? 'remount' : 'same mount'})`, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pi-exit-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  let prepares = 0, publishes = 0, first
-  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [] }, piMappings: { entries: () => [...first.shared.mappings] } })
+  let prepares = 0, publishes = 0
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [] }, piMappings: { entries: () => [...shared.mappings] } })
   const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
     prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
     publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
   } })
   const exit = Promise.withResolvers()
   let waits = 0
-  first = host(undefined, { applyEngine: engine, promptFailure: true, closeAndWait: () => { waits++; return exit.promise } })
+  const first = host(shared, { applyEngine: engine, promptFailure: true, closeAndWait: () => { waits++; return exit.promise } })
   await assert.rejects(first.submit(), /lost prompt response/)
   assert.equal(first.client.closed, true)
   if (remount) first.runtime.dispose()
@@ -2228,4 +2229,42 @@ test('Pi discard keeps unknown outcome if original process evidence is missing o
       assert.equal(h.mappings.get(h.id).pending, true)
     } finally { h.runtime.dispose() }
   }
+})
+
+
+for (const inherited of [true, false]) test(`Pi discard without exit evidence: ${inherited ? 'inherited' : 'current'} pending row`, async t => {
+  const inheritedPending = new Set()
+  const h = host(undefined, { inheritedPending })
+  t.after(() => h.runtime.dispose())
+  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
+  if (inherited) inheritedPending.add(h.id)
+  await assert.rejects(h.submit(), /unknown/)
+  if (!inherited) {
+    await assert.rejects(h.runtime.discard(), /previous Pi child exit cannot be verified/)
+    assert.equal(h.starts(), 0)
+    assert.equal(h.mappings.get(h.id).pending, true)
+    return
+  }
+  assert.deepEqual(await h.runtime.discard(), { discarded: true })
+  assert.equal(h.mappings.get(h.id).pending, false)
+  assert.equal(inheritedPending.has(h.id), false, 'a later turn on this conversation must not inherit the exemption')
+  const turn = h.submit(); await admitted(h); h.end(); await turn
+  assert.equal(h.mappings.get(h.id).storedId, 'native-id')
+})
+
+test('inherited Pi discard retry must retire a child started by this Host', async t => {
+  const inheritedPending = new Set()
+  const options = { inheritedPending, wrongModel: true, closeAndWait: () => { throw new Error('not retired') } }
+  const h = host(undefined, options)
+  t.after(() => h.runtime.dispose())
+  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
+  inheritedPending.add(h.id)
+  await assert.rejects(h.runtime.discard(), /identity, selected model or idle state/)
+  assert.equal(inheritedPending.has(h.id), true, 'failed recovery does not consume the exemption')
+  h.runtime.dispose()
+  const remount = host(h.shared, { inheritedPending, pendingChildren: h.pendingChildren })
+  t.after(() => remount.runtime.dispose())
+  await assert.rejects(remount.runtime.discard(), /previous Pi child exit could not be verified/)
+  assert.equal(remount.starts(), 0)
+  assert.equal(h.mappings.get(h.id).pending, true)
 })

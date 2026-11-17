@@ -344,7 +344,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
       try {
         // Explicit recovery must not reuse a failed startup or its closed child.
         await opening?.catch(() => {})
-        if (saved?.pending || client) {
+        // Only skip an unreachable predecessor. A failed recovery may already own a child of this Host.
+        const inheritedOnly = saved?.pending && deps.inheritedPending?.has(id) && !pendingChildren.has(saved.storedId) && !client
+        if (!inheritedOnly && (saved?.pending || client)) {
           const retire = saved?.pending ? pendingChildren.get(saved.storedId) : client.closeAndWait?.bind(client)
           if (!retire) throw refuse('The previous Pi child exit cannot be verified; recovery is required')
           try { await retire() } catch { throw refuse('The previous Pi child exit could not be verified; retry recovery') }
@@ -360,6 +362,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           return { ...rest, fingerprint, pending: false,
             abandoned: { at, reason: 'abandoned by user', ...(checkpoint ? { checkpoint } : {}) } }
         })
+        deps.inheritedPending?.delete(id)
         pendingChildren.delete(saved.storedId)
         recoveryRequired = false
         return { discarded: true }

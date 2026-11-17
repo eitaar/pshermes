@@ -94,14 +94,18 @@ export async function apply(ctx, config = {}) {
       return { ok: true }
     } catch (error) { return { ok: false, detail: error.message } }
   }
+  // Snapshot before exposing apply or mounting either harness; a remount is not a new Host lifetime.
+  const pendingAtStartup = table => new Set(table.entries().filter(([, row]) => row.pending).map(([id]) => id))
+  const inheritedHermes = pendingAtStartup(mappings)
+  const inheritedPi = pendingAtStartup(piMappings)
   const applyEngine = registryDirectory === undefined ? undefined : createApplyEngine({ directory: registryDirectory, snapshot,
     deps: { restartHermesBackend, isIdle: async () => {
       const agents = ctx.get('agents')
       if (typeof agents?.list !== 'function') return false
       // A lost adapter promise (or a disposed view) does not establish native settlement.
       return agents.list().every(agent => agent.status === 'idle')
-        && !mappings.entries().some(([, row]) => row.pending)
-        && !piMappings.entries().some(([, row]) => row.pending)
+        && !mappings.entries().some(([id, row]) => row.pending && !inheritedHermes.has(id))
+        && !piMappings.entries().some(([id, row]) => row.pending && !inheritedPi.has(id))
     } } })
   if (applyEngine) {
     ctx.provide('pshermesApplyEngine', applyEngine)
@@ -114,7 +118,7 @@ export async function apply(ctx, config = {}) {
     return applyEngine.admissionHold ?? hold
   }
   // The managed route uses a native provider row in the user's own home and ambient environment.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine }
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
     const route = options.modelRoute ? options.modelRoute : snapshot.activeFor('hermes').defaultEntryFor('hermes')
@@ -175,7 +179,7 @@ export async function apply(ctx, config = {}) {
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren,
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren, inheritedPending: inheritedPi,
           piSpawnGeneration: () => applyEngine?.piGeneration, piSpawnVerified: generation => applyEngine?.piSpawnVerified(generation) })
       piHandles.set(options.sessionId, handle)
       return handle

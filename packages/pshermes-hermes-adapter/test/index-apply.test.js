@@ -64,6 +64,8 @@ test('index mounted Pi options read environment at spawn time rather than mount 
 })
 
 for (const name of ['mappings', 'piMappings']) test(`index apply refuses unknown native outcome in ${name} without a live agent`, async () => {
-  const applied = wiring({ agents: { list: () => [] }, [name]: { entries: () => [['view', { pending: true }]] } })
+  const rows = []
+  const applied = wiring({ agents: { list: () => [] }, [name]: { entries: () => rows } })
+  rows.push(['view', { pending: true }])
   assert.equal(await applied.deps.isIdle(), false)
 })
