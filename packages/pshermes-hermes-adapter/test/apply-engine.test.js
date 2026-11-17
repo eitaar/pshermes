@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createApplyEngine } from '../src/apply-engine.js'
+import { readPending, setPending } from '../src/pending-holds.js'
+import { prepareModelConfiguration } from '../src/model-configuration.js'
+import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
+import { stringify } from 'yaml'
+
+async function fixture(t, overrides = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-apply-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  for (const harness of ['hermes', 'pi', 'dsh']) await setPending(directory, harness, 'credential')
+  const fresh = { environments: { hermes: { KEY: 'fresh' }, pi: { KEY: 'fresh-pi' } } }
+  const calls = []
+  const snapshot = { current: { hermesEnvironment: { KEY: 'old' } }, swap(plan) {
+    assert.equal(plan, fresh)
+    calls.push('swap')
+    this.current = plan
+  } }
+  const deps = {
+    isIdle: async () => true,
+    prepare: async path => { assert.equal(path, directory); calls.push('prepare'); return fresh },
+    publish: async plan => { assert.equal(plan, fresh); calls.push('publish') },
+    restartHermesBackend: async environment => {
+      assert.equal(environment, fresh.environments.hermes)
+      assert.notEqual(snapshot.current, fresh)
+      calls.push('restart')
+      return { ok: true }
+    },
+    piSpawnVerified: async () => { calls.push('pi-verified') },
+    ...overrides,
+  }
+  return { directory, fresh, calls, snapshot, deps, engine: createApplyEngine({ directory, snapshot, deps }) }
+}
+
+test('apply engine refuses while busy without preparing, publishing or touching pending', async t => {
+  const f = await fixture(t, { isIdle: async () => false })
+  const before = await readPending(f.directory)
+  assert.equal((await f.engine.requestApply()).ok, false)
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(await readPending(f.directory), before)
+})
+
+test('apply engine publishes the fresh plan, restarts with its exact environment, then swaps', async t => {
+  const f = await fixture(t)
+  assert.deepEqual(await f.engine.requestApply(), { ok: true, perRuntime: {
+    hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart',
+  } })
+  assert.deepEqual(f.calls, ['prepare', 'publish', 'restart', 'swap'])
+  assert.equal(f.snapshot.current, f.fresh)
+  assert.deepEqual((await readPending(f.directory)).holds, { hermes: 'none', pi: 'credential', dsh: 'credential' })
+})
+
+test('apply engine publish failure leaves pending and snapshot untouched', async t => {
+  const failure = new Error('Model configuration: changed after preflight')
+  const f = await fixture(t, { publish: async () => { throw failure } })
+  const before = await readPending(f.directory)
+  const current = f.snapshot.current
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: failure.message })
+  assert.equal(f.snapshot.current, current)
+  assert.deepEqual(await readPending(f.directory), before)
+  assert.deepEqual(f.calls, ['prepare'])
+})
+
+test('apply engine Pi verification clears only Pi and requires a published generation', async t => {
+  const f = await fixture(t, { restartHermesBackend: async () => ({ ok: false, detail: 'external owner' }) })
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.equal((await readPending(f.directory)).holds.pi, 'credential')
+  const result = await f.engine.requestApply()
+  assert.equal(result.perRuntime.hermes, 'failed')
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.deepEqual((await readPending(f.directory)).holds, { hermes: 'credential', pi: 'none', dsh: 'credential' })
+  assert.equal(f.calls.at(-1), 'pi-verified')
+})
+
+test('apply engine Pi verification cannot clear a later edit or an older spawn generation', async t => {
+  const f = await fixture(t)
+  await f.engine.requestApply()
+  const oldGeneration = f.engine.piGeneration
+  await setPending(f.directory, 'pi', 'credential')
+  await f.engine.piSpawnVerified(oldGeneration)
+  assert.equal((await readPending(f.directory)).holds.pi, 'credential')
+  await f.engine.requestApply()
+  await f.engine.piSpawnVerified(oldGeneration)
+  assert.equal((await readPending(f.directory)).holds.pi, 'credential')
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.equal((await readPending(f.directory)).holds.pi, 'none')
+})
+
+test('apply engine captures holds before prepare so a concurrent edit wins over activation', async t => {
+  const f = await fixture(t)
+  f.deps.prepare = async () => {
+    await setPending(f.directory, 'hermes', 'credential')
+    await setPending(f.directory, 'pi', 'credential')
+    return f.fresh
+  }
+  assert.equal((await f.engine.requestApply()).perRuntime.hermes, 'applied-hold-remains')
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.deepEqual((await readPending(f.directory)).holds, { hermes: 'credential', pi: 'credential', dsh: 'credential' })
+})
+
+test('apply engine still swaps after a thrown Hermes restart failure', async t => {
+  const f = await fixture(t, { restartHermesBackend: async () => { throw new Error('gateway failed') } })
+  assert.equal((await f.engine.requestApply()).perRuntime.hermes, 'failed')
+  assert.equal(f.snapshot.current, f.fresh)
+  assert.equal((await readPending(f.directory)).holds.hermes, 'credential')
+})
+
+test('apply engine refuses overlapping apply requests rather than queueing', async t => {
+  let release
+  const f = await fixture(t, { isIdle: () => new Promise(resolve => { release = resolve }) })
+  const first = f.engine.requestApply()
+  assert.equal((await f.engine.requestApply()).ok, false)
+  release(true)
+  assert.equal((await first).ok, true)
+})
+
+for (const changedAfterPreflight of [false, true]) {
+  test(`apply engine real native publication ${changedAfterPreflight ? 'refuses changed input' : 'adopts rotated credentials'}`, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'pshermes-apply-native-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const pi = join(directory, 'pi'), hermes = join(directory, 'hermes'), dsh = join(directory, 'dsh.yml')
+    await mkdir(pi)
+    await mkdir(hermes)
+    const registry = { version: 1,
+      providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
+      models: { basic: { provider: 'river', model: 'basic', capabilities: {
+        input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
+      defaults: { pi: 'basic', hermes: 'basic', dsh: 'basic' },
+      runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } },
+    }
+    await writeFile(join(directory, 'models.yml'), stringify(registry))
+    await writeFile(join(directory, '.env'), 'KEY=old\n', { mode: 0o600 })
+    await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
+    const snapshot = createConfigurationSnapshot(await prepareModelConfiguration(directory))
+    const previous = snapshot.current
+    await writeFile(join(directory, '.env'), 'KEY=fresh\n', { mode: 0o600 })
+    for (const harness of ['pi', 'hermes', 'dsh']) await setPending(directory, harness, 'credential')
+    const before = await readPending(directory)
+    let restarted = false
+    const engine = createApplyEngine({ directory, snapshot, deps: {
+      isIdle: async () => true,
+      ...(changedAfterPreflight ? { prepare: async path => {
+        const plan = await prepareModelConfiguration(path)
+        await writeFile(join(directory, '.env'), 'KEY=changed-again\n', { mode: 0o600 })
+        return plan
+      } } : {}),
+      restartHermesBackend: async environment => {
+        restarted = true
+        assert.equal(environment.KEY, 'fresh')
+        assert.equal(snapshot.current, previous)
+        return { ok: true }
+      },
+    } })
+    const result = await engine.requestApply()
+    assert.equal(result.ok, !changedAfterPreflight)
+    assert.equal(restarted, !changedAfterPreflight)
+    if (changedAfterPreflight) {
+      assert.match(result.error, /Model configuration: publication:/)
+      assert.equal(snapshot.current, previous)
+      assert.deepEqual(await readPending(directory), before)
+    } else {
+      assert.equal(snapshot.current.piEnvironment.KEY, 'fresh')
+      assert.match(await readFile(join(pi, '.env'), 'utf8'), /fresh/)
+      assert.match(await readFile(join(hermes, '.env'), 'utf8'), /fresh/)
+      assert.deepEqual((await readPending(directory)).holds, { pi: 'credential', hermes: 'none', dsh: 'credential' })
+    }
+  })
+}
+
+test('apply engine preflight failure leaves the prior pending state and snapshot intact', async t => {
+  const f = await fixture(t, { prepare: async () => { throw new Error('invalid registry') } })
+  const before = await readPending(f.directory)
+  const current = f.snapshot.current
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'invalid registry' })
+  assert.equal(f.snapshot.current, current)
+  assert.deepEqual(await readPending(f.directory), before)
+  assert.deepEqual(f.calls, [])
+})
+
+test('apply engine marks an unexpected post-publication failure as committed', async t => {
+  const f = await fixture(t)
+  f.snapshot.swap = () => { throw new Error('snapshot unavailable') }
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'snapshot unavailable', committed: true })
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.equal((await readPending(f.directory)).holds.pi, 'credential')
+})

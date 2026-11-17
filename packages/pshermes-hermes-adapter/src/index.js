@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto'
 import { startBackend, discoverBackend } from './backend.js'
+import { createApplyEngine } from './apply-engine.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
 import { openMappings } from './mapping.js'
@@ -68,9 +70,27 @@ export async function apply(ctx, config = {}) {
   await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
+  let hermesEnvironment = { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }
   const backend = shareBackend(central
-    ? (...args) => startBackend(...args, { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }) : startBackend, discoverBackend)
+    ? (...args) => startBackend(...args, hermesEnvironment) : startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
+  const restartHermesBackend = async freshEnvironment => {
+    hermesEnvironment = { ...snapshot.current.unsetEnv, ...freshEnvironment }
+    try {
+      const started = await backend.restart(config.hermesBinary ?? process.env.PSHERMES_HERMES_BIN,
+        randomBytes(24).toString('hex'), ctx.logger('pshermes'))
+      const gateway = await connectGateway(started)
+      gateway.close()
+      return { ok: true }
+    } catch (error) { return { ok: false, detail: error.message } }
+  }
+  const applyEngine = registryDirectory === undefined ? undefined : createApplyEngine({ directory: registryDirectory, snapshot,
+    deps: { restartHermesBackend, isIdle: async () => {
+      const agents = ctx.get('agents')
+      if (typeof agents?.list !== 'function') return false
+      return agents.list().every(agent => agent.status === 'idle')
+    } } })
+  if (applyEngine) ctx.provide('pshermesApplyEngine', applyEngine)
   // The managed route is a native provider row, so the gateway runs in the user's own home with
   // the ambient environment: no projected home and no scrubbed-environment variant.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate }
@@ -128,8 +148,12 @@ export async function apply(ctx, config = {}) {
     mount: async options => {
       const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
         && entry.provider === options.modelRoute?.provider)
-      const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'pi') },
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate })
+      const piOptions = { ...options, efforts: allowedEfforts(selected, 'pi'),
+        get pi() { return config.pi },
+      }
+      const handle = await mountAgent(ctx, piOptions,
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate,
+          piSpawnGeneration: () => applyEngine?.piGeneration, piSpawnVerified: generation => applyEngine?.piSpawnVerified(generation) })
       piHandles.set(options.sessionId, handle)
       return handle
     },

@@ -135,6 +135,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         saved = { storedId: randomUUID(), fingerprint: '', pending: false }
         await mappings.put(id, saved)
       }
+      const spawnGeneration = deps.piSpawnGeneration?.()
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
         modelRoute: route(), ...config.pi, centralAuthentication: centralAuthentication(),
         ...(registryDirectory ? { environment: { ...config.pi?.environment,
@@ -183,6 +184,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (state.thinkingLevel !== effort) throw new Error('Pi did not preserve the thinking level')
       await mappings.put(id, { ...saved, fingerprint: await history(),
         ...(typeof state.sessionFile === 'string' && state.sessionFile ? { sessionFile: state.sessionFile } : {}) })
+      await deps.piSpawnVerified?.(spawnGeneration)
       status = 'ready'
       admissionFailed = false
       return client

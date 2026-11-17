@@ -13,7 +13,7 @@ async function fixture(t) {
 
 test('a missing pending file reads as no holds on any runtime', async t => {
   const pending = await readPending(await fixture(t))
-  assert.deepEqual(pending, { version: 1, holds: { pi: 'none', hermes: 'none', dsh: 'none' } })
+  assert.deepEqual(pending, { version: 1, holds: { pi: 'none', hermes: 'none', dsh: 'none' }, generations: { pi: 0, hermes: 0, dsh: 0 } })
 })
 
 test('setPending raises a hold and writes it with owner-only permissions', async t => {
@@ -76,5 +76,32 @@ test('the pending file is JSON the dashboard can read back', async t => {
   const directory = await fixture(t)
   await setPending(directory, 'dsh', 'credential')
   assert.deepEqual(JSON.parse(await readFile(join(directory, '.pshermes-pending.json'), 'utf8')),
-    { version: 1, holds: { pi: 'none', hermes: 'none', dsh: 'credential' } })
+    { version: 1, holds: { pi: 'none', hermes: 'none', dsh: 'credential' }, generations: { pi: 0, hermes: 0, dsh: 1 } })
+})
+
+test('legacy pending generations default to zero and conditional clearing cannot erase a later raise', async t => {
+  const directory = await fixture(t)
+  await writeFile(join(directory, '.pshermes-pending.json'), JSON.stringify({ version: 1,
+    holds: { pi: 'credential', hermes: 'model', dsh: 'none' } }))
+  assert.deepEqual((await readPending(directory)).generations, { pi: 0, hermes: 0, dsh: 0 })
+  assert.deepEqual(await clearPending(directory, 'hermes', 0), { cleared: true })
+  await setPending(directory, 'pi', 'credential')
+  assert.equal((await readPending(directory)).generations.pi, 1)
+  assert.deepEqual(await clearPending(directory, 'pi', 0), { cleared: false })
+  assert.equal((await readPending(directory)).holds.pi, 'credential')
+  assert.deepEqual(await clearPending(directory, 'pi', 1), { cleared: true })
+})
+
+test('same-kind and lower-kind non-none raises advance the generation; none does not', async t => {
+  const directory = await fixture(t)
+  for (const kind of ['model', 'model', 'credential', 'none']) await setPending(directory, 'pi', kind)
+  assert.equal((await readPending(directory)).generations.pi, 3)
+})
+
+test('malformed pending generations fail closed', async t => {
+  const directory = await fixture(t)
+  for (const generations of [null, [], 'bad', { pi: -1 }, { pi: 0.5 }, { pi: '1' }]) {
+    await writeFile(join(directory, '.pshermes-pending.json'), JSON.stringify({ version: 1, holds: {}, generations }))
+    await assert.rejects(readPending(directory), /invalid pending generation/)
+  }
 })

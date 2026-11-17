@@ -11,7 +11,8 @@ const messages = {
   credential: 'キー変更の適用待ちです。ダッシュボードで適用してください',
   model: 'モデル構成の適用待ちです',
 }
-const allNone = () => ({ version: 1, holds: Object.fromEntries(harnesses.map(harness => [harness, 'none'])) })
+const allNone = () => ({ version: 1, holds: Object.fromEntries(harnesses.map(harness => [harness, 'none'])),
+  generations: Object.fromEntries(harnesses.map(harness => [harness, 0])) })
 
 export async function readPending(directory) {
   let source
@@ -27,7 +28,14 @@ export async function readPending(directory) {
   const holds = Object.fromEntries(harnesses.map(harness =>
     [harness, Object.hasOwn(parsed.holds, harness) ? parsed.holds[harness] : 'none']))
   if (!Object.values(holds).every(kind => kinds.includes(kind))) defect('pending', 'invalid pending state')
-  return { version: 1, holds }
+  if (parsed.generations !== undefined && (typeof parsed.generations !== 'object'
+    || parsed.generations === null || Array.isArray(parsed.generations))) defect('pending', 'invalid pending generations')
+  const generations = Object.fromEntries(harnesses.map(harness =>
+    [harness, Object.hasOwn(parsed.generations ?? {}, harness) ? parsed.generations[harness] : 0]))
+  if (!Object.values(generations).every(value => Number.isSafeInteger(value) && value >= 0)) {
+    defect('pending', 'invalid pending generations')
+  }
+  return { version: 1, holds, generations }
 }
 
 async function writePending(directory, pending) {
@@ -56,17 +64,23 @@ export async function setPending(directory, harness, kind) {
   await serialized(directory, async () => {
     const pending = await readPending(directory)
     pending.holds[harness] = rank[kind] > rank[pending.holds[harness]] ? kind : pending.holds[harness]
+    if (kind !== 'none') {
+      if (pending.generations[harness] === Number.MAX_SAFE_INTEGER) defect('pending', 'generation exhausted')
+      pending.generations[harness]++
+    }
     await writePending(directory, pending)
   })
 }
 
 /** Clears only after verified activation of the runtime's own configuration. */
-export async function clearPending(directory, harness) {
+export async function clearPending(directory, harness, expectedGeneration) {
   if (!harnesses.includes(harness)) defect('pending', 'invalid runtime')
-  await serialized(directory, async () => {
+  return serialized(directory, async () => {
     const pending = await readPending(directory)
+    if (expectedGeneration !== undefined && pending.generations[harness] !== expectedGeneration) return { cleared: false }
     pending.holds[harness] = 'none'
     await writePending(directory, pending)
+    return { cleared: true }
   })
 }
 

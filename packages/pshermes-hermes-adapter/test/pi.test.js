@@ -114,6 +114,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, askUI: options.askUI, onError: options.onError,
+    piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
@@ -1554,4 +1555,24 @@ test('the recorded system prompt sits inside an open step, not between turn and 
     assert.ok(order.indexOf('step/start') < order.indexOf('system/message'),
       `system/message must follow an open step, got ${order.join(',')}`)
   } finally { h.runtime.dispose() }
+})
+
+test('Pi reports successful spawn verification with the generation captured before spawning', async () => {
+  let generation = 1
+  const verified = []
+  const h = host(undefined, { piSpawnGeneration: () => generation,
+    captureStart: () => { generation = 2 }, piSpawnVerified: async value => { verified.push(value) } })
+  try {
+    await h.runtime.start()
+    await h.runtime.start()
+    assert.deepEqual(verified, [1], 'reusing the same child is not another activation')
+    assert.ok(h.requests.some(([type]) => type === 'get_entries'))
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi never reports activation when spawn identity verification fails', async () => {
+  const h = host(undefined, { wrongModel: true, piSpawnGeneration: () => 1,
+    piSpawnVerified: async () => assert.fail('unverified child must not clear a hold') })
+  try { await assert.rejects(h.runtime.start(), /identity/) }
+  finally { h.runtime.dispose() }
 })
