@@ -3,16 +3,16 @@ import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
 
-function host({ saved = true, info = {}, authentication, accountIdentity } = {}) {
+function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
-  const lifecycle = [], events = []
-  let mapping = saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false,
-    ...(accountIdentity ? { accountIdentity } : {}) } : undefined
+  const lifecycle = [], events = [], writes = []
+  let mapping = savedMapping ?? (saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false,
+    ...(accountIdentity ? { accountIdentity } : {}) } : undefined)
   let closed = false
   const runtime = createRuntime({
-    sessions: { get: () => ({ header: { cwd: '/work' }, append: (...args) => events.push(args) }) },
+    sessions: { get: () => ({ header: { cwd: '/work' }, append: (...args) => events.push(args) }), flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
   }, { sessionId: 'view' }, {
@@ -34,9 +34,9 @@ function host({ saved = true, info = {}, authentication, accountIdentity } = {})
         throw new Error(`Settings must not invoke ${method}`)
       },
     } },
-    mappings: { get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value) } },
+    mappings: { get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value); writes.push(mapping) } },
   }, () => {})
-  return { runtime, requests, lifecycle, events, mapping: () => mapping,
+  return { runtime, requests, lifecycle, events, writes, mapping: () => mapping,
     event: (payload, ...ids) => { for (const listener of listeners) listener('session.info', payload, ids.length ? ids[0] : 'native') },
     disconnect: () => { closed = true },
   }
@@ -133,5 +133,50 @@ test('Hermes command-created conversations retain the identity admitted at start
   try {
     assert.equal(await h.runtime.runCommand('status', ''), 'command ran')
     assert.deepEqual(h.mapping().accountIdentity, identity)
+  } finally { h.runtime.dispose() }
+})
+
+test('Hermes legacy pending discard preserves its TOFU pin across remount', async () => {
+  const identity = { clientId: 'private-client-A', subject: 'private-subject-A' }
+  const checkpoint = { turn: 1, text: 'retained prefix' }
+  let current = { ...identity, registrationId: 'private-registration', generation: 'first' }
+  let preflights = 0
+  const authentication = { binding: async () => current, preflight: async () => { preflights++ } }
+  let h = host({ authentication, savedMapping: {
+    storedId: 'stored', fingerprint: 'unknown-history', pending: true, checkpoint,
+  } })
+  try {
+    assert.deepEqual(await h.runtime.discard(), { discarded: true })
+    const discarded = structuredClone(h.mapping())
+    assert.equal(h.writes.length, 2, 'admission pins first, discard writes second')
+    assert.deepEqual(h.writes[0].accountIdentity, identity)
+    assert.deepEqual(discarded.accountIdentity, identity, 'discard must not restore the pre-admission snapshot')
+    assert.equal(discarded.storedId, 'stored')
+    assert.equal(discarded.pending, false)
+    assert.equal('checkpoint' in discarded, false)
+    assert.deepEqual(discarded.abandoned.checkpoint, checkpoint)
+    assert.equal(discarded.abandoned.reason, 'abandoned by user')
+    assert.equal(typeof discarded.abandoned.at, 'number')
+    assert.equal(discarded.fingerprint, historyFingerprint({ messages: [] }))
+    h.runtime.dispose()
+    current = { ...current, subject: 'private-subject-B', generation: 'second' }
+    h = host({ authentication, savedMapping: discarded })
+    const beforePreflights = preflights
+    for (const run of [() => h.runtime.runCommand('status', ''),
+      () => h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] })]) {
+      await assert.rejects(run(), error => {
+        assert.equal(error.code, 'auth/account-changed')
+        assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+        const output = JSON.stringify({ ...error, message: error.message, stack: error.stack })
+        for (const secret of [identity.clientId, identity.subject, current.subject, current.registrationId, '/work']) assert.equal(output.includes(secret), false)
+        return true
+      })
+    }
+    assert.equal(preflights, beforePreflights)
+    assert.deepEqual(h.requests, [], 'no slash.exec or prompt.submit, nor native preparation')
+    assert.deepEqual(h.lifecycle, [])
+    assert.deepEqual(h.events, [])
+    assert.deepEqual(h.writes, [])
+    assert.deepEqual(h.mapping(), discarded)
   } finally { h.runtime.dispose() }
 })

@@ -578,7 +578,7 @@ export function createRuntime(ctx, config, deps, emit) {
         await closeUnfinishedTurn(ctx, session, sessionId)
         // Adopt the current native history as the baseline so this view can continue; any
         // unobserved divergence stays an acknowledged gap (ADR-0130), never a settled turn.
-        const { checkpoint: prefix, ...rest } = saved
+        const { checkpoint: prefix, ...rest } = mappings.get(sessionId)
         await mappings.put(sessionId, { ...rest, fingerprint: historyFingerprint(await history(gateway)),
           pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } })
         return { discarded: true }
