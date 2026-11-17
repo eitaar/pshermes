@@ -1,3 +1,4 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,7 @@ const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user'
 function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0,
   inbox: { 'next-turn': [], 'next-step': [] } } }
 async function host(shared = state(), overrides = {}, config = {}) {
+  if (overrides.mappings) overrides = { ...overrides, mappings: queuedMappings(overrides.mappings) }
   const listeners = new Set()
   const emit = (type, payload, sid) => { for (const listener of [...listeners]) listener(type, payload, sid) }
   const notifications = []
@@ -140,12 +142,12 @@ async function host(shared = state(), overrides = {}, config = {}) {
     events: { agentEvents: (_ctx, agent) => ({ emit: (name, payload) => notifications.push({ name, agent, ...payload }) }) },
     startBackend: async () => ({ port: 1, owned: false, stop() {} }),
     connectGateway: async () => gateway,
-    mappings: {
+    mappings: queuedMappings({
       get: id => shared.mapping.get(id),
       async put(id, value) { shared.mapping.set(id, structuredClone(value)) },
       views: () => [[sessionId, { cwd: process.cwd(), modelRoute: shared.modelRoute ?? config.modelRoute }]],
       async rememberView(_id, view) { shared.modelRoute = structuredClone(view.modelRoute) },
-    },
+    }),
     ...overrides,
   })
   return { ...handle, shared, registry, notifications,

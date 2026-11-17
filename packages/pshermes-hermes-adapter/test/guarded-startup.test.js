@@ -310,13 +310,14 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
         const session={header:{cwd:${JSON.stringify(f.directory)}},append(type,data,extra){
           const event={seq:events.length+1,type,data,...extra};events.push(event);return event;
         }};
+        const {queuedMappings}=await import(${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)});
         const makeRuntime=()=>createPiRuntime({sessions:{get:()=>session,flush:async()=>{}},
           sessionQuery:{readSession:async()=>({events:structuredClone(events)})}},
           {sessionId:'managed-view',modelRoute:{provider:'openai',model:'gpt-6.1-sol',reasoningEffort:'high'},
             efforts:['high'],
             pi:{cliPath:${JSON.stringify(process.env.PSHERMES_PI_CLI)},managedRoot:${JSON.stringify(managedRoot)},
               agentDir:${JSON.stringify(agentDir)},centralAuthenticationProvider:'openai'}},
-          {mappings:{get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}}},()=>{});
+          {mappings:queuedMappings({get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}})},()=>{});
         const originalSaved=saved;
         saved=undefined;
         await makeRuntime().submit({requestId:'cancelled-input',content:[{type:'text',text:'Never admitted.'}],signal:AbortSignal.abort()});

@@ -1,3 +1,4 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawn } from 'node:child_process'
@@ -21,14 +22,14 @@ async function fixture(t) {
   const views = new Map([[id, { cwd: root }]])
   const intents = new Map()
   const calls = []
-  const mappings = {
+  const mappings = queuedMappings({
     get: id => sessions.get(id), entries: () => [...sessions], views: () => [...views],
     put: async (id, row) => sessions.set(id, row), rememberView: async (id, row) => views.set(id, row),
     deletion: id => intents.get(id), deletions: () => [...intents],
     beginDeletion: async (id, row) => { intents.set(id, structuredClone(row)); calls.push('intent') },
     forget: async id => { sessions.delete(id); views.delete(id); calls.push('mapping') },
     finishDeletion: async id => { intents.delete(id); calls.push('finish') },
-  }
+  })
   const handle = { agent: { status: 'idle' }, prepareDeletion: async () => { calls.push('exit') }, dispose: async () => { calls.push('dispose') } }
   const handles = new Map([[id, handle]])
   const ctx = {

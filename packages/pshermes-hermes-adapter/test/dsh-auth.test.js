@@ -1,3 +1,4 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -53,7 +54,7 @@ function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate,
     binding: async () => ({ clientId: 'private-client', subject: 'private-subject', registrationId: 'private-registration', generation: 'first' }) }
   const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) },
     sessions: { get: () => ({ header: { cwd: '/private-workspace' } }) } }
-  const mappings = { views: () => [...views], rememberView: async (id, value) => views.set(id, structuredClone(value)) }
+  const mappings = queuedMappings({ views: () => [...views], rememberView: async (id, value) => views.set(id, structuredClone(value)) })
   installDshAuthentication({ get: key => services[key], logger: () => logger,
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() },
   }, { models: ['fixture-model'], authority, isAgentLoopRequest, holdGate, mappings })
@@ -344,4 +345,53 @@ test('dsh controller and stream refuse an existing pin before credential work', 
     assert.equal(reads, 2)
     assert.deepEqual(f.views.get('session'), seat)
   } finally { dispose() }
+})
+
+test('dsh serializes first pins per session and refuses the different-account loser', async t => {
+  const f = requestFixture(t, () => assert.fail('unused transport'))
+  const identity = { clientId: 'private-client', subject: 'private-A' }
+  let current = identity, reads = 0, admits = 0
+  f.authority.binding = async () => { reads++; return { ...current } }
+  f.authority.admit = async () => { admits++; return { accessToken: 'private-access' } }
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const remember = f.mappings.rememberView
+  f.mappings.rememberView = async (id, value) => {
+    if (id === 'session') { entered.resolve(); await release.promise }
+    return remember(id, value)
+  }
+  const turn = sessionId => drain(f.stream(async function* () {}, { sessionId }))
+  const first = turn('session')
+  let second
+  try {
+    await entered.promise
+    current = { ...identity, subject: 'private-B' }
+    second = assert.rejects(turn('session'), error => {
+      assert.equal(error.code, 'auth/account-changed')
+      assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+      const output = JSON.stringify({ ...error, message: error.message, logs: f.diagnostics })
+      for (const secret of [identity.clientId, identity.subject, current.subject, '/private-workspace']) assert.equal(output.includes(secret), false)
+      return true
+    })
+    await turn('independent-session')
+    assert.equal(reads, 2, 'waiting same-session stream must not read binding before its slot')
+    assert.deepEqual(f.views.get('independent-session').accountIdentity, current)
+    release.resolve()
+    await first
+    await second
+    assert.equal(reads, 3)
+    assert.equal(admits, 2, 'only first writer and independent session may mint')
+    assert.deepEqual(f.views.get('session').accountIdentity, identity)
+  } finally { release.resolve(); await first.catch(() => {}); await second }
+})
+
+test('dsh failed serialized binding leaves no view and releases the pin queue', async t => {
+  const f = requestFixture(t, () => assert.fail('unused transport'))
+  const binding = f.authority.binding
+  f.authority.binding = async () => { throw new Error('fixture binding failure') }
+  const turn = () => drain(f.stream(async function* () {}))
+  await assert.rejects(turn(), /fixture binding failure/)
+  assert.deepEqual([...f.views], [])
+  f.authority.binding = binding
+  await turn()
+  assert.deepEqual(f.views.get('session').accountIdentity, { clientId: 'private-client', subject: 'private-subject' })
 })

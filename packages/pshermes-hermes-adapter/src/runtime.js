@@ -155,7 +155,10 @@ export function createRuntime(ctx, config, deps, emit) {
     verifyAccountIdentity(accountIdentity, saved?.accountIdentity)
     await authority.preflight({ signal })
     // shortcut: Hermes has a global key_cmd; this pins turn admission, not later mints within the turn.
-    if (saved && !saved.accountIdentity) await mappings.put(sessionId, { ...saved, accountIdentity })
+    if (saved && !saved.accountIdentity) await mappings.update(sessionId, current => {
+      verifyAccountIdentity(accountIdentity, current.accountIdentity)
+      return { ...current, accountIdentity }
+    })
     return accountIdentity
   }
   const prepareInput = async request => {
@@ -320,8 +323,8 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const checkpoint = async gateway => {
     if (!mappings) return
-    const saved = mappings.get(sessionId)
-    await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(gateway)), pending: false })
+    const fingerprint = historyFingerprint(await history(gateway))
+    await mappings.update(sessionId, current => ({ ...current, fingerprint, pending: false }))
   }
   const cancel = (cause = { kind: 'user' }) => {    if (!running || cancelCause) return
     cancelCause = cause
@@ -399,16 +402,15 @@ export function createRuntime(ctx, config, deps, emit) {
       const project = async action => {
         action()
         if (mappings) {
-          const saved = mappings.get(sessionId)
           const snapshot = projection.snapshot()
           // Persist before publishing: an observed prefix must survive Host death.
-          if (snapshot) await mappings.put(sessionId, { ...saved, checkpoint: snapshot })
+          if (snapshot) await mappings.update(sessionId, current => ({ ...current, checkpoint: snapshot }))
           else if (frames.some(frame => frame.type === 'end' && frame.outcome.kind === 'committed')) {
             await ctx.sessions.flush(session)
-            if (saved.checkpoint) {
-              const { checkpoint: _checkpoint, ...settled } = saved
-              await mappings.put(sessionId, settled)
-            }
+            await mappings.update(sessionId, current => {
+              const { checkpoint: _checkpoint, ...settled } = current
+              return settled
+            })
           }
         }
         const committed = new Set(frames.filter(frame => frame.type === 'end' && frame.outcome.kind === 'committed').map(frame => frame.attemptId))
@@ -448,7 +450,7 @@ export function createRuntime(ctx, config, deps, emit) {
             else void handle().catch(fail)
           })
           void (async () => {
-            if (mappings) await mappings.put(sessionId, { ...mappings.get(sessionId), pending: true })
+            if (mappings) await mappings.update(sessionId, current => ({ ...current, pending: true }))
             if (terminal || disposed) return
             if (cancelCause) { terminal = true; resolve({ interrupted: true }); return }
             submitted = true
@@ -554,7 +556,8 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         const result = await connected.request('session.compress', { session_id: nativeSessionId })
         // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
-        await mappings.put(sessionId, { ...mappings.get(sessionId), fingerprint: historyFingerprint(await history(connected)), pending: false })
+        const fingerprint = historyFingerprint(await history(connected))
+        await mappings.update(sessionId, current => ({ ...current, fingerprint, pending: false }))
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
     },
@@ -578,9 +581,13 @@ export function createRuntime(ctx, config, deps, emit) {
         await closeUnfinishedTurn(ctx, session, sessionId)
         // Adopt the current native history as the baseline so this view can continue; any
         // unobserved divergence stays an acknowledged gap (ADR-0130), never a settled turn.
-        const { checkpoint: prefix, ...rest } = mappings.get(sessionId)
-        await mappings.put(sessionId, { ...rest, fingerprint: historyFingerprint(await history(gateway)),
-          pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } })
+        const fingerprint = historyFingerprint(await history(gateway))
+        const at = Date.now()
+        await mappings.update(sessionId, current => {
+          const { checkpoint: prefix, ...rest } = current
+          return { ...rest, fingerprint, pending: false,
+            abandoned: { at, reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } }
+        })
         return { discarded: true }
       } finally { running = false }
     },
@@ -638,9 +645,10 @@ export function createRuntime(ctx, config, deps, emit) {
         config.efforts = allowed
         const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
         const settleRoute = async reasoningEffort => {
-          config.modelRoute = { model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+          const modelRoute = { model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+          config.modelRoute = modelRoute
           if (settings) settings.reasoningEffort = reasoningEffort
-          await mappings.rememberView(sessionId, { ...view, modelRoute: config.modelRoute })
+          await mappings.updateView(sessionId, current => ({ ...current, modelRoute }))
         }
         await settleRoute(target)
         if (target !== undefined) {
@@ -664,7 +672,7 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes history changed beyond the model-switch marker; reconciliation required')
           }
         }
-        if (saved) await mappings.put(sessionId, { ...mappings.get(sessionId), fingerprint: after.fingerprint })
+        if (saved) await mappings.update(sessionId, current => ({ ...current, fingerprint: after.fingerprint }))
         return { ...config.modelRoute }
       } finally { running = false }
     },
@@ -685,7 +693,7 @@ export function createRuntime(ctx, config, deps, emit) {
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')
         const modelRoute = { ...config.modelRoute, reasoningEffort: effort }
-        await mappings.rememberView(sessionId, { ...view, modelRoute })
+        await mappings.updateView(sessionId, current => ({ ...current, modelRoute }))
         config.modelRoute = modelRoute
         return { reasoningEffort: effort }
       } finally { running = false }

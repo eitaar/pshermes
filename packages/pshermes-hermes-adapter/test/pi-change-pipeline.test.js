@@ -1,3 +1,4 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createRequire} from 'node:module'
@@ -44,7 +45,7 @@ test('real Pi observation reaches the runtime, installed Session events and reta
       runtime = createPiRuntime({sessions: {get: () => session, flush: async () => {}},
         sessionQuery: {readSession: async () => ({events: session.snapshotEvents()})}},
       {sessionId: id, modelRoute: route, efforts: ['off']},
-      {mappings: {get: () => mapping, put: async (_id, value) => {mapping = structuredClone(value)}},
+      {mappings: queuedMappings({get: () => mapping, put: async (_id, value) => {mapping = structuredClone(value)}}),
         changes, startPi: async () => rpc}, () => {})
       const submit = message => runtime.submit({requestId: message, content: [{type: 'text', text: message}]})
       await submit('basic')

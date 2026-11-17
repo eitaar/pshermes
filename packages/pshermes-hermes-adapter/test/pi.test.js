@@ -1,3 +1,4 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -45,6 +46,7 @@ for (const legacy of [false, true]) test(`Pi pins the admitted account across tu
   const program = `
     import assert from 'node:assert/strict'
     import { mock } from 'node:test'
+    import { queuedMappings } from ${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)}
     let opens = 0, bindings = 0, resolutions = 0, writes = 0, prompts = 0, mappingReads = 0
     let current = { generation: 'generation-1', registrationId: 'private-registration', clientId: 'private-client', subject: 'private-subject' }
     mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
@@ -63,7 +65,7 @@ for (const legacy of [false, true]) test(`Pi pins the admitted account across tu
     const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
     const identity = { clientId: current.clientId, subject: current.subject }
     let saved = ${legacy ? "{ storedId: 'native-session', fingerprint: '', pending: false }" : 'undefined'}
-    const mappings = { get: () => { mappingReads++; return saved }, put: async (_id, value) => { writes++; saved = structuredClone(value) } }
+    const mappings = queuedMappings({ get: () => { mappingReads++; return saved }, put: async (_id, value) => { writes++; saved = structuredClone(value) } })
     const ctx = { sessions: { get: () => ({ header: { cwd: '/work' } }) }, sessionQuery: { readSession: async () => ({ events: [] }) } }
     const config = { sessionId: 'pi-test', modelRegistryDir: '/private-registry', efforts: ['off'],
       modelRoute: { provider: 'openai', model: 'fixture' }, pi: { centralAuthentication: true } }
@@ -129,9 +131,9 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const frames = []
   const requests = []
   const listeners = new Set()
-  const mappings = { get: key => shared.mappings.get(key),
+  const mappings = queuedMappings({ get: key => shared.mappings.get(key),
     put: async (key, value) => { if (options.writeBarrier && value.checkpoint) await options.writeBarrier; shared.mappings.set(key, structuredClone(value)) },
-    views: () => [...shared.views], rememberView: async (key, value) => shared.views.set(key, structuredClone(value)) }
+    views: () => [...shared.views], rememberView: async (key, value) => shared.views.set(key, structuredClone(value)) })
   let callbacks
   let closed = false
   let starts = 0
@@ -1656,4 +1658,95 @@ test('Pi never reports activation when spawn identity verification fails', async
     piSpawnVerified: async () => assert.fail('unverified child must not clear a hold') })
   try { await assert.rejects(h.runtime.start(), /identity/) }
   finally { h.runtime.dispose() }
+})
+
+test('Pi submission owns deferred image preparation before a managed model switch', async () => {
+  const program = `
+    import assert from 'node:assert/strict'
+    import { mock } from 'node:test'
+    import { queuedMappings } from ${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)}
+    let current = { clientId: 'private-client', subject: 'private-A', registrationId: 'private-registration', generation: 'first' }
+    let resolutions = 0
+    mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
+      createCentralAuth: async () => ({ binding: async () => ({ ...current }), resolve: async () => {
+        resolutions++
+        return { generation: current.generation, registrationId: current.registrationId,
+          accessToken: 'private-access', epoch: 0, expiresAt: Date.now() + 3600000 }
+      } }),
+    } })
+    const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
+    let saved, view = { cwd: '/work' }, model = { id: 'original', provider: 'api-key' }, prompts = 0
+    const pins = [], requests = []
+    const mappings = queuedMappings({ get: () => saved,
+      put: async (_id, value) => { saved = structuredClone(value); pins.push(saved.accountIdentity) },
+      views: () => [['session', view]], rememberView: async (_id, value) => { view = value } })
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const ctx = { sessions: { get: () => ({ header: { cwd: '/work' }, append() {} }), flush: async () => {} },
+      sessionQuery: { readSession: async () => ({ events: [] }) },
+      attachments: { readImage: async () => { entered.resolve(); await release.promise; return { data: new Uint8Array([1]) } } } }
+    const config = { sessionId: 'session', modelRegistryDir: '/private-registry', efforts: ['off'],
+      modelRoute: { provider: 'api-key', model: 'original', reasoningEffort: 'off' }, pi: { centralAuthenticationProvider: 'openai' } }
+    const deps = { mappings, startPi: async () => ({ close() {}, onEvent: () => () => {}, request: async (type, args) => {
+      requests.push(type)
+      if (type === 'get_state') return { sessionId: saved.storedId, model, thinkingLevel: 'off' }
+      if (type === 'get_entries') return { entries: [], leafId: null }
+      if (type === 'set_model') model = { id: args.modelId, provider: args.provider }
+      if (type === 'prompt') { prompts++; return { disposition: 'handled' } }
+    } }) }
+    let runtime = createPiRuntime(ctx, config, deps, () => {})
+    await runtime.start()
+    const submission = runtime.submit({ content: [{ type: 'text', text: 'hello' },
+      { type: 'image', attachment: { bytes: 1, mediaType: 'image/png', attachmentId: 'image' } }] })
+    const target = { provider: 'openai', model: 'managed', reasoningEffort: 'off', efforts: ['off'] }
+    try {
+      await entered.promise
+      await assert.rejects(runtime.setModel(target), /busy/)
+      assert.equal(requests.includes('set_model'), false)
+      release.resolve()
+      await submission
+      await runtime.setModel(target)
+      const identity = { clientId: current.clientId, subject: current.subject }
+      assert.deepEqual(saved.accountIdentity, identity)
+      const pinned = pins.findIndex(pin => pin !== undefined)
+      assert(pinned >= 0)
+      for (const pin of pins.slice(pinned)) assert.deepEqual(pin, identity)
+      runtime.dispose()
+      current = { ...current, subject: 'private-B', generation: 'second' }
+      runtime = createPiRuntime(ctx, config, deps, () => {})
+      const before = { resolutions, prompts, writes: pins.length }
+      await assert.rejects(runtime.submit({ content: [{ type: 'text', text: 'refused' }] }), error => {
+        assert.equal(error.code, 'auth/account-changed')
+        assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+        const output = JSON.stringify({ ...error, message: error.message, stack: error.stack })
+        for (const secret of [identity.clientId, identity.subject, current.subject, current.registrationId, '/private-registry']) assert.equal(output.includes(secret), false)
+        return true
+      })
+      assert.deepEqual({ resolutions, prompts, writes: pins.length }, before)
+      assert.deepEqual(saved.accountIdentity, identity)
+    } finally { release.resolve(); await submission.catch(() => {}); runtime.dispose() }
+  `
+  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
+})
+
+for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-during-image']) test(`Pi releases submission ownership after ${failure}`, async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const controller = new AbortController()
+  const h = host(undefined, { attachments: { readImage: async () => {
+    entered.resolve()
+    if (failure === 'image-error') throw new Error('fixture image failed')
+    await release.promise
+    return { data: new Uint8Array([1]) }
+  } } })
+  try {
+    if (failure === 'already-aborted') controller.abort()
+    const input = h.runtime.submit({ signal: controller.signal, content: failure === 'empty' ? [] : [
+      { type: 'text', text: 'hello' }, { type: 'image', attachment: { bytes: 1, mediaType: 'image/png' } },
+    ] })
+    if (failure === 'aborted-during-image') { await entered.promise; controller.abort(); release.resolve() }
+    if (failure === 'empty') await assert.rejects(input, /message has no content/)
+    else if (failure === 'image-error') await assert.rejects(input, /fixture image failed/)
+    else await input
+    await h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'] })
+    assert.equal(h.requests.some(([type]) => type === 'set_model'), true)
+  } finally { release.resolve(); h.runtime.dispose() }
 })

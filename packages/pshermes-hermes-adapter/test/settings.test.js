@@ -1,10 +1,11 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
 
 function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping,
-  modelRoute, managedAuthentication, onHistory } = {}) {
+  modelRoute, managedAuthentication, onHistory, beforeCommit, onWriteQueued } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
@@ -40,8 +41,8 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
         throw new Error(`Settings must not invoke ${method}`)
       },
     } },
-    mappings: { get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value); writes.push(mapping) },
-      views: () => [['view', view]], rememberView: async (_id, value) => { view = structuredClone(value) } },
+    mappings: queuedMappings({ get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value); writes.push(mapping) },
+      views: () => [['view', view]], rememberView: async (_id, value) => { view = structuredClone(value) } }, beforeCommit, onWriteQueued),
   }, () => {})
   return { runtime, requests, lifecycle, events, writes, mapping: () => mapping,
     event: (payload, ...ids) => { for (const listener of listeners) listener('session.info', payload, ids.length ? ids[0] : 'native') },
@@ -186,7 +187,7 @@ test('Hermes legacy pending discard preserves its TOFU pin across remount', asyn
   } finally { h.runtime.dispose() }
 })
 
-test('Hermes model switch preserves a pin acquired by overlapping settings admission', async () => {
+for (const queuedPin of [false, true]) test(`Hermes model switch preserves a pin acquired by overlapping settings admission (${queuedPin ? 'queued persistence' : 'completed persistence'})`, async () => {
   const identity = { clientId: 'private-client-A', subject: 'private-subject-A' }
   const apiRoute = { provider: 'api-key', model: 'original', reasoningEffort: 'off' }
   const managedRoute = { provider: 'openai', model: 'managed', reasoningEffort: 'off' }
@@ -195,8 +196,18 @@ test('Hermes model switch preserves a pin acquired by overlapping settings admis
   const authentication = { binding: async () => current, preflight: async () => { preflights++ } }
   const managedAuthentication = route => route?.provider === 'openai'
   const parked = Promise.withResolvers(), resume = Promise.withResolvers()
-  let held = false
+  let held = false, pinHeld = false
+  const pinQueued = Promise.withResolvers(), releasePin = Promise.withResolvers(), fingerprintQueued = Promise.withResolvers()
+  let settingsRead
   let h = host({ modelRoute: apiRoute, info: apiRoute, authentication, managedAuthentication,
+    beforeCommit: async value => {
+      if (queuedPin && value.accountIdentity && !pinHeld) {
+        pinHeld = true
+        pinQueued.resolve()
+        await releasePin.promise
+      }
+    },
+    onWriteQueued: () => { if (pinHeld) fingerprintQueued.resolve() },
     onHistory: async view => {
       if (!held && view.modelRoute.provider === 'openai') {
         held = true
@@ -211,7 +222,15 @@ test('Hermes model switch preserves a pin acquired by overlapping settings admis
     await Promise.race([parked.promise, switching.then(() => assert.fail('switch must park after publishing its managed route'))])
     assert.equal(preflights, 0, 'initial API-key startup is not a managed admission')
     assert.equal(h.mapping().accountIdentity, undefined)
-    await h.runtime.readSettings()
+    settingsRead = h.runtime.readSettings()
+    if (queuedPin) {
+      await pinQueued.promise
+      assert.equal(h.mapping().accountIdentity, undefined, 'pin is queued but not yet committed')
+      resume.resolve()
+      await Promise.race([fingerprintQueued.promise, switching.then(() => assert.fail('switch must queue its fingerprint write'))])
+      releasePin.resolve()
+    }
+    await settingsRead
     assert(preflights > 0, 'overlapping readSettings performs managed admission')
     assert.deepEqual(h.mapping().accountIdentity, identity)
     resume.resolve()
@@ -241,6 +260,8 @@ test('Hermes model switch preserves a pin acquired by overlapping settings admis
     assert.deepEqual(h.mapping(), savedMapping)
   } finally {
     resume.resolve()
+    releasePin.resolve()
+    await settingsRead?.catch(() => {})
     await switching?.catch(() => {})
     h.runtime.dispose()
   }
