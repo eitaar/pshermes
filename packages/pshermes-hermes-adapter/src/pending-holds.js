@@ -31,7 +31,6 @@ export async function readPending(directory) {
 }
 
 async function writePending(directory, pending) {
-  // shortcut: unsynchronized read-modify-write, add a lock if concurrent writers must never lose a raise
   const file = join(directory, `.pshermes-${randomUUID()}.tmp`)
   const handle = await open(file, 'wx', 0o600)
   try {
@@ -41,19 +40,34 @@ async function writePending(directory, pending) {
   try { await rename(file, join(directory, fileName)) } finally { await rm(file, { force: true }) }
 }
 
+// Overlapping writers are chained per pending file, so a stale raise cannot overwrite a higher hold.
+const writes = new Map()
+function serialized(directory, operation) {
+  const key = join(directory, fileName)
+  const run = (writes.get(key) ?? Promise.resolve()).then(operation)
+  const tail = run.catch(() => {})
+  writes.set(key, tail)
+  tail.then(() => { if (writes.get(key) === tail) writes.delete(key) })
+  return run
+}
+
 export async function setPending(directory, harness, kind) {
   if (!harnesses.includes(harness) || !kinds.includes(kind)) defect('pending', 'invalid runtime or hold kind')
-  const pending = await readPending(directory)
-  pending.holds[harness] = rank[kind] > rank[pending.holds[harness]] ? kind : pending.holds[harness]
-  await writePending(directory, pending)
+  await serialized(directory, async () => {
+    const pending = await readPending(directory)
+    pending.holds[harness] = rank[kind] > rank[pending.holds[harness]] ? kind : pending.holds[harness]
+    await writePending(directory, pending)
+  })
 }
 
 /** Clears only after verified activation of the runtime's own configuration. */
 export async function clearPending(directory, harness) {
   if (!harnesses.includes(harness)) defect('pending', 'invalid runtime')
-  const pending = await readPending(directory)
-  pending.holds[harness] = 'none'
-  await writePending(directory, pending)
+  await serialized(directory, async () => {
+    const pending = await readPending(directory)
+    pending.holds[harness] = 'none'
+    await writePending(directory, pending)
+  })
 }
 
 /** Composer-facing refusal for a held runtime; an unaffected or unknown runtime is never held. */

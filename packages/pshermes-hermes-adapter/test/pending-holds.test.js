@@ -32,6 +32,19 @@ test('a raise never lowers an existing hold', async t => {
   assert.equal((await readPending(directory)).holds.hermes, 'model', 'asking for none does not clear a hold')
 })
 
+test('a credential hold escalates to a model hold', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'credential')
+  await setPending(directory, 'hermes', 'model')
+  assert.equal((await readPending(directory)).holds.hermes, 'model', 'model is the only allowed escalation')
+})
+
+test('overlapping raises do not lose the higher hold', async t => {
+  const directory = await fixture(t)
+  await Promise.all([setPending(directory, 'hermes', 'model'), setPending(directory, 'hermes', 'credential')])
+  assert.equal((await readPending(directory)).holds.hermes, 'model', 'a stale credential write must not drop the model hold')
+})
+
 test('clearPending drops only the named runtime hold', async t => {
   const directory = await fixture(t)
   await setPending(directory, 'hermes', 'model')
