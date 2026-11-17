@@ -2,6 +2,15 @@ import { join } from 'node:path'
 import { createCentralAuth } from './central-auth.js'
 import { authError } from './central-auth-store.js'
 import { openOsBrowser } from './account-cli.js'
+import { addProvider, writeProviderSecret, addModel, updateModel, removeModel, setRuntimeDefault,
+  saveRegistry, readDashboardState } from './dashboard-registry.js'
+
+const shape = (input, keys) => input !== null && typeof input === 'object' && !Array.isArray(input)
+  && Object.keys(input).every(key => keys.includes(key))
+const text = value => typeof value === 'string' && value.trim().length > 0
+const modelFields = ['id', 'provider', 'model', 'name', 'capabilities', 'exclude', 'native']
+const modelInput = input => shape(input, modelFields) && text(input.id) && text(input.provider)
+  && text(input.model) && shape(input.capabilities, ['input', 'contextWindow', 'maxTokens', 'reasoning'])
 
 function display(status) {
   return { generation: status.generation, active: status.active, state: status.state,
@@ -9,19 +18,22 @@ function display(status) {
       ({ id, label, pending, connected, remoteRevocation })) }
 }
 
-export function installDashboardService(ctx, { directory }, {
+export function installDashboardService(ctx, { directory, applyEngine }, {
   createAuth = createCentralAuth, openBrowser = openOsBrowser,
 } = {}) {
   const respond = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+  const json = async (request, handle) => {
+    if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+      return respond({ error: 'Expected application/json' }, 415)
+    }
+    let input
+    try { input = await request.json() }
+    catch { return respond({ error: 'Invalid JSON' }, 400) }
+    return handle(input)
+  }
   for (const operation of ['login', 'logout']) ctx.effect(() => ctx.connection.fetch.register({
     path: `/api/pshermes/dashboard/auth/${operation}`, methods: ['POST'], requestBody: 'buffered',
-    async fetch(request) {
-      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
-        return respond({ error: 'Expected application/json' }, 415)
-      }
-      let input
-      try { input = await request.json() }
-      catch { return respond({ error: 'Invalid JSON' }, 400) }
+    fetch: request => json(request, async input => {
       if (!input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => operation !== 'login' || key !== 'consent')
         || (operation === 'login' && input.consent !== true)) {
@@ -48,6 +60,67 @@ export function installDashboardService(ctx, { directory }, {
         if (error?.code === 'auth/registration-missing') return respond({ error: 'No active registration. Reload the authentication status.' }, 409)
         return respond({ error: 'Authentication operation failed. Please try again.' }, 500)
       }
-    },
+    }),
   }), `pshermes-dashboard.auth-${operation}`)
+
+  const resultResponse = (result, applying = false) => {
+    if (!result.ok) {
+      const busy = applying && ['Configuration apply is already running',
+        'Managed runtimes must be idle before applying configuration'].includes(result.error)
+      return respond({ error: busy ? result.error : 'Configuration operation failed. Check the configuration and try again.',
+        ...(result.committed ? { committed: result.committed } : {}) }, result.committed ? 500 : busy ? 409 : 400)
+    }
+    return respond({ ok: true, ...(result.incomplete !== undefined ? { incomplete: result.incomplete } : {}),
+      ...(result.committed !== undefined ? { committed: result.committed } : {}),
+      ...(result.perRuntime ? { perRuntime: { hermes: result.perRuntime.hermes,
+        pi: result.perRuntime.pi, dsh: result.perRuntime.dsh } } : {}) })
+  }
+  const routes = [
+    ['overview', 'GET', null, async () => {
+      const state = await readDashboardState(directory)
+      const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
+      return respond({ registryValid: state.valid, incomplete: state.incomplete,
+        auth: display(await auth.status()), pending: state.pending.holds })
+    }],
+    ['providers', 'POST', input => shape(input, ['id', 'baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native', 'secret'])
+      && text(input.id) && text(input.baseUrl) && text(input.api)
+      && (input.secret === undefined || text(input.secret)),
+    async input => resultResponse(await addProvider(directory, input))],
+    ['providers/secret', 'POST', input => shape(input, ['providerId', 'value']) && text(input.providerId) && text(input.value),
+    async input => {
+      const state = await readDashboardState(directory)
+      if (!state.valid) return respond({ error: 'Repair the registry before editing provider credentials.' }, 400)
+      const provider = Object.hasOwn(state.registry.providers, input.providerId) ? state.registry.providers[input.providerId] : undefined
+      if (!provider) return respond({ error: 'Unknown provider ID' }, 404)
+      if (provider.auth === 'chatgpt' || !provider.apiKeyEnv) {
+        return respond({ error: 'This provider has no API-key credential. Use the sign-in flow for ChatGPT.' }, 400)
+      }
+      return resultResponse(await writeProviderSecret(directory, provider.apiKeyEnv, input.value))
+    }],
+    ['models', 'POST', modelInput, async input => resultResponse(await addModel(directory, input))],
+    ...['update', 'remove'].map(operation => [`models/${operation}`, 'POST', operation === 'update' ? modelInput
+      : input => shape(input, ['id']) && text(input.id), async input => {
+      const state = await readDashboardState(directory)
+      if (!state.valid) return respond({ error: 'Repair the registry before editing models.' }, 400)
+      if (!Object.hasOwn(state.registry.models, input.id)) return respond({ error: 'Unknown model ID' }, 404)
+      return resultResponse(await (operation === 'update' ? updateModel(directory, input.id, input) : removeModel(directory, input.id)))
+    }]),
+    ['defaults', 'POST', input => shape(input, ['harness', 'id']) && ['hermes', 'pi', 'dsh'].includes(input.harness)
+      && typeof input.id === 'string', async input => resultResponse(await setRuntimeDefault(directory, input.harness, input.id))],
+    ['registry', 'POST', input => shape(input, ['source']) && typeof input.source === 'string',
+      async input => resultResponse(await saveRegistry(directory, input.source))],
+    ['apply', 'POST', input => shape(input, []), async () => resultResponse(await applyEngine.requestApply(), true)],
+  ]
+  // dsh's Fetch seam is exact-path and GET/HEAD/POST only; IDs travel in JSON, never route templates.
+  for (const [path, method, valid, handle] of routes) ctx.effect(() => ctx.connection.fetch.register({
+    path: `/api/pshermes/dashboard/${path}`, methods: [method], requestBody: 'buffered',
+    async fetch(request) {
+      try {
+        if (method === 'GET') return await handle()
+        return await json(request, input => valid(input) ? handle(input) : respond({ error: 'Invalid request fields' }, 400))
+      } catch {
+        return respond({ error: 'Configuration operation failed. Please try again.' }, 500)
+      }
+    },
+  }), `pshermes-dashboard.${path}`)
 }

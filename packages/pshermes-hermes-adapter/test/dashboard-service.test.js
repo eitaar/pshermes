@@ -11,16 +11,20 @@ import { installDashboardService } from '../src/dashboard-service.js'
 import { openOsBrowser } from '../src/account-cli.js'
 import { initializeHostAuthentication } from '../src/native-auth.js'
 
-const base = '/api/pshermes/dashboard/auth/'
+const dashboard = '/api/pshermes/dashboard/'
+const routeMethods = { overview: 'GET', providers: 'POST', 'providers/secret': 'POST', models: 'POST',
+  'models/update': 'POST', 'models/remove': 'POST', defaults: 'POST', registry: 'POST', apply: 'POST',
+  'auth/login': 'POST', 'auth/logout': 'POST' }
+const base = dashboard + 'auth/'
 function routes(directory, deps) {
   const registered = new Map()
   const ctx = { effect: fn => fn(), connection: { fetch: { register(route) {
-    assert.deepEqual(route.methods, ['POST'])
+    assert.deepEqual(route.methods, [routeMethods[route.path.slice(dashboard.length)]])
     assert.equal(route.requestBody, 'buffered')
     registered.set(route.path, route)
   } } } }
   installDashboardService(ctx, { directory }, deps)
-  assert.deepEqual([...registered.keys()].sort(), [base + 'login', base + 'logout'])
+  assert.deepEqual([...registered.keys()].sort(), Object.keys(routeMethods).map(path => dashboard + path).sort())
   return async (operation, input, contentType = 'application/json', raw = false) => {
     const response = await registered.get(base + operation).fetch(new Request('http://localhost' + base + operation, {
       method: 'POST', headers: { 'content-type': contentType }, body: raw ? input : JSON.stringify(input),
@@ -285,4 +289,201 @@ test('native refuses a changed subject even when clientId is unchanged', async (
   await assert.rejects(authority.admit(), { code: 'auth/account-changed',
     message: 'The signed-in account changed. Start an explicit new session to continue.' })
   assert.equal(resolves, 1)
+})
+
+const plantedKey = 'sk-proj-dashboard-real-looking-7834abcd'
+const plantedToken = 'eyJhbGciOiJSUzI1NiJ9.dashboard-private-token.signature'
+const modelDefinition = { provider: 'example', model: 'basic', capabilities: {
+  input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } }
+const providerDefinition = { id: 'second', baseUrl: 'https://second.invalid/v1', api: 'openai-completions', apiKeyEnv: 'SECOND_KEY' }
+const dataRegistry = () => ({ version: 1,
+  providers: { example: { baseUrl: 'https://example.invalid/v1', api: 'openai-completions', apiKeyEnv: 'EXAMPLE_KEY' },
+    openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
+  models: { 'example/basic': modelDefinition },
+  defaults: { hermes: 'example/basic', pi: 'example/basic', dsh: 'example/basic' },
+  runtimes: { hermes: { directory: '/srv/hermes' }, pi: { directory: '/srv/pi' }, dsh: { configFile: '/srv/dsh/config.yml' } } })
+const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
+
+// Fixed per-position allowlists: new fields at any depth fail, even if not named like a credential.
+function allowlistedData(body) {
+  const schemas = {
+    '': ['error', 'ok', 'incomplete', 'committed', 'perRuntime', 'registryValid', 'auth', 'pending'],
+    incomplete: ['providerId', 'secretEnv'], 'incomplete[]': ['providerId', 'secretEnv'],
+    committed: ['yaml', 'env'], perRuntime: ['hermes', 'pi', 'dsh'], pending: ['hermes', 'pi', 'dsh'],
+    auth: ['generation', 'active', 'state', 'registrations'],
+    'auth.registrations[]': ['id', 'label', 'pending', 'connected', 'remoteRevocation'],
+  }
+  const visit = (value, path) => {
+    if (Array.isArray(value)) return value.forEach(item => visit(item, path + '[]'))
+    if (!value || typeof value !== 'object') return
+    assert(schemas[path], `unexpected object at ${path}`)
+    for (const key of Object.keys(value)) {
+      assert(schemas[path].includes(key), `unexpected response field ${path}.${key}`)
+      visit(value[key], path ? path + '.' + key : key)
+    }
+  }
+  visit(body, '')
+  for (const secret of [plantedKey, plantedToken]) assert(!JSON.stringify(body).includes(secret))
+}
+async function dataFixture(t) {
+  const f = await fixture(t)
+  const login = f.provider.login
+  f.provider.login = async options => {
+    const result = await login(options)
+    result.tokens.accessToken = plantedToken
+    result.tokens.refreshToken = plantedToken
+    return result
+  }
+  await f.login()
+  await fs.writeFile(join(f.directory, 'models.yml'), JSON.stringify(dataRegistry()))
+  await fs.writeFile(join(f.directory, '.env'), `EXAMPLE_KEY='${plantedKey}'\n`)
+  const applyEngine = { requestApply: async () => applied }
+  const registered = new Map()
+  installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) {
+    assert.equal(route.requestBody, 'buffered')
+    assert.deepEqual(route.methods, [routeMethods[route.path.slice(dashboard.length)]])
+    registered.set(route.path, route)
+  } } } }, { directory: f.directory, applyEngine }, { createAuth: f.createAuth, openBrowser: async () => {} })
+  assert.deepEqual([...registered.keys()].sort(), Object.keys(routeMethods).map(path => dashboard + path).sort())
+  const request = async (path, input = {}, status = 200, contentType = 'application/json', raw = false) => {
+    const method = routeMethods[path]
+    const response = await registered.get(dashboard + path).fetch(new Request('http://localhost' + dashboard + path, {
+      method, headers: { 'content-type': contentType }, ...(method === 'GET' ? {} : { body: raw ? input : JSON.stringify(input) }),
+    }))
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.status, status, path)
+    const body = await response.json()
+    // Auth has the same projection as overview.auth, not a separate response schema.
+    allowlistedData(path.startsWith('auth/') && !body.error ? { auth: body } : body)
+    if (status !== 200) assert.equal(typeof body.error, 'string')
+    return body
+  }
+  return { ...f, request, applyEngine, registered }
+}
+
+test('dashboard overview reads current registry, incomplete credentials, holds and redacted auth', async t => {
+  const f = await dataFixture(t)
+  const first = await f.request('overview')
+  assert.equal(first.registryValid, true)
+  assert.equal(first.auth.state, 'stored')
+  assert.deepEqual(first.pending, { hermes: 'none', pi: 'none', dsh: 'none' })
+  await f.request('providers', providerDefinition)
+  assert.deepEqual((await f.request('overview')).incomplete, [{ providerId: 'second', secretEnv: 'SECOND_KEY' }])
+  await fs.writeFile(join(f.directory, 'models.yml'), '{')
+  assert.equal((await f.request('overview')).registryValid, false)
+})
+
+test('dashboard provider and secret routes persist credentials without readback and resolve provider IDs', async t => {
+  const f = await dataFixture(t)
+  assert.deepEqual(await f.request('providers', { ...providerDefinition, secret: plantedKey }), { ok: true, incomplete: false })
+  assert.deepEqual(await f.request('providers/secret', { providerId: 'second', value: plantedKey }), { ok: true })
+  assert((await fs.readFile(join(f.directory, '.env'), 'utf8')).includes(`SECOND_KEY='${plantedKey}'`))
+  await f.request('providers/secret', { providerId: 'absent', value: plantedKey }, 404)
+  await f.request('providers/secret', { providerId: 'openai', value: plantedKey }, 400)
+  await f.request('providers/secret', { providerId: 'constructor', value: plantedKey }, 404)
+  await f.request('providers', providerDefinition, 400)
+})
+
+test('dashboard model add, update, defaults and remove routes change the canonical registry', async t => {
+  const f = await dataFixture(t)
+  const model = { id: 'example/second', ...modelDefinition, model: 'second' }
+  assert.deepEqual(await f.request('models', model), { ok: true })
+  assert.deepEqual(await f.request('models/update', { ...model, name: 'Updated' }), { ok: true })
+  assert.deepEqual(await f.request('defaults', { harness: 'pi', id: model.id }), { ok: true })
+  await f.request('models/remove', { id: model.id }, 400) // Still the Pi default.
+  await f.request('defaults', { harness: 'pi', id: 'example/basic' })
+  assert.deepEqual(await f.request('models/remove', { id: model.id }), { ok: true })
+  await f.request('models/update', model, 404)
+  await f.request('models/remove', { id: model.id }, 404)
+  assert.deepEqual((await f.request('overview')).pending, { hermes: 'model', pi: 'model', dsh: 'model' })
+})
+
+test('dashboard registry repair accepts only source and apply preserves all runtime outcomes', async t => {
+  const f = await dataFixture(t)
+  await fs.writeFile(join(f.directory, 'models.yml'), '{')
+  assert.deepEqual(await f.request('registry', { source: JSON.stringify(dataRegistry()) }), { ok: true })
+  assert.equal((await f.request('overview')).registryValid, true)
+  assert.deepEqual(await f.request('apply'), applied)
+  for (const message of ['Configuration apply is already running', 'Managed runtimes must be idle before applying configuration']) {
+    f.applyEngine.requestApply = async () => ({ ok: false, error: message })
+    await f.request('apply', {}, 409)
+  }
+  f.applyEngine.requestApply = async () => ({ ok: false, error: plantedToken })
+  await f.request('apply', {}, 400)
+  f.applyEngine.requestApply = async () => ({ ok: false, error: plantedToken, committed: true })
+  assert.equal((await f.request('apply', {}, 500)).committed, true)
+  f.applyEngine.requestApply = async () => { throw new Error(plantedKey) }
+  await f.request('apply', {}, 500)
+})
+
+test('dashboard every mutation rejects non-JSON, malformed JSON, non-objects and unknown fields', async t => {
+  const f = await dataFixture(t)
+  for (const path of Object.keys(routeMethods).filter(path => path !== 'overview')) {
+    await f.request(path, {}, 415, 'text/plain')
+    await f.request(path, '{', 400, 'application/json', true)
+    for (const input of [null, [], { unexpected: plantedToken }]) await f.request(path, input, 400)
+  }
+  const invalid = {
+    providers: [{ ...providerDefinition, enabled: 'yes' }, { ...providerDefinition, native: { unknown: plantedToken } }],
+    'providers/secret': [{ providerId: 'example', value: 42 }, { providerId: 'example', value: '' }],
+    models: [{ id: 1, ...modelDefinition }, { id: 'bad', ...modelDefinition, capabilities: { ...modelDefinition.capabilities, extra: plantedKey } }],
+    'models/update': [{ id: 'example/basic' }], 'models/remove': [{ id: 1 }],
+    defaults: [{ harness: 'other', id: 'example/basic' }, { harness: 'pi', id: 1 }],
+    registry: [{ source: 42 }, { yaml: 'source' }, { source: plantedKey }], apply: [{ force: true }],
+  }
+  for (const [path, inputs] of Object.entries(invalid)) for (const input of inputs) await f.request(path, input, 400)
+})
+
+test('dashboard redaction allowlist covers every owned route and 400/404/409/415/500 with real stored secrets', async t => {
+  const f = await dataFixture(t)
+  assert((await fs.readFile(join(f.directory, '.pshermes-auth', 'state.json'), 'utf8')).includes(plantedToken))
+  await f.request('overview')
+  await f.request('providers', providerDefinition)
+  await f.request('providers/secret', { providerId: 'second', value: plantedKey })
+  const model = { id: 'example/second', ...modelDefinition, model: 'second' }
+  await f.request('models', model)
+  await f.request('models/update', model)
+  await f.request('models/remove', { id: model.id })
+  await f.request('defaults', { harness: 'pi', id: 'example/basic' })
+  await f.request('registry', { source: JSON.stringify(dataRegistry()) })
+  await f.request('apply')
+  await f.request('auth/login', { consent: true })
+  await f.request('auth/logout')
+  await f.request('registry', { source: plantedKey }, 400)
+  await f.request('providers/secret', { providerId: 'absent', value: plantedKey }, 404)
+  await f.request('models', {}, 415, 'text/plain')
+  f.applyEngine.requestApply = async () => ({ ok: false, error: 'Configuration apply is already running' })
+  await f.request('apply', {}, 409)
+  f.applyEngine.requestApply = async () => { throw new Error(plantedToken) }
+  await f.request('apply', {}, 500)
+  await fs.writeFile(join(f.directory, '.pshermes-pending.json'), plantedKey)
+  await f.request('overview', {}, 500)
+})
+
+test('dashboard preserves YAML-first partial registration and committed mutation failures', async t => {
+  const f = await dataFixture(t)
+  const rename = fs.rename
+  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === join(f.directory, '.env')) throw new Error(plantedKey)
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+  assert.deepEqual(await f.request('providers', { ...providerDefinition, secret: plantedKey }), {
+    ok: true, incomplete: { providerId: 'second', secretEnv: 'SECOND_KEY' }, committed: { yaml: true, env: false },
+  })
+  const failedSecret = await f.request('providers/secret', { providerId: 'second', value: plantedKey }, 500)
+  assert.deepEqual(failedSecret.committed, { yaml: false, env: false })
+  await fs.writeFile(join(f.directory, '.pshermes-pending.json'), plantedToken)
+  const failedModel = await f.request('models', { id: 'example/second', ...modelDefinition, model: 'second' }, 500)
+  assert.deepEqual(failedModel.committed, { yaml: true, env: false })
+})
+
+test('dashboard response allowlist rejects future unnamed fields at every object position', () => {
+  for (const body of [{ future: 'harmless' }, { incomplete: { future: 'harmless' } },
+    { incomplete: [{ future: 'harmless' }] }, { committed: { future: 'harmless' } },
+    { perRuntime: { future: 'harmless' } }, { pending: { future: 'harmless' } },
+    { auth: { future: 'harmless' } }, { auth: { registrations: [{ future: 'harmless' }] } }]) {
+    assert.throws(() => allowlistedData(body), /unexpected response field/)
+  }
 })
