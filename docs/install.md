@@ -74,8 +74,8 @@ harness projects the models it declares from the same `models.yml`.
 ## 4. Sign in once
 
 ```text
-pshermes --config-dir <dir> auth login --consent
-pshermes --config-dir <dir> auth status
+pshermes auth login --config-dir <dir> --consent
+pshermes auth status --config-dir <dir>
 ```
 
 `auth login` opens the browser and stores the ChatGPT credential in `<dir>/.pshermes-auth`;
