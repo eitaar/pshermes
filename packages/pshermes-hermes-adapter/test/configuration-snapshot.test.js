@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
+import { readFile } from 'node:fs/promises'
+import { createConfigurationSnapshot, allowedEfforts } from '../src/configuration-snapshot.js'
 
 function configuration(generation) {
   const providers = {
@@ -58,6 +59,26 @@ test('configuration snapshot swaps the whole generation while retaining the Host
   assertGeneration(previous, a)
   assert.equal(snapshot.current.chatgptModelsForDsh, previous.chatgptModelsForDsh)
 })
+
+for (const modelRoute of [false, '', 0]) {
+  test(`index Hermes mount selects the registry default for modelRoute=${JSON.stringify(modelRoute)}`, async () => {
+    const prepared = configuration('A')
+    const snapshot = createConfigurationSnapshot(prepared)
+    const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+    // Exercise the actual private mount closure without starting a native runtime.
+    const mountSource = source.match(/const mount = (async options => \{[\s\S]*?\n  \})/)
+    assert.ok(mountSource, 'index.js must define the Hermes mount closure')
+    const mount = new Function('snapshot', 'ctx', 'deps', 'authority', 'handles', 'mountAgent', 'allowedEfforts',
+      `return (${mountSource[1]})`)(snapshot, {}, {}, undefined, new Map(), async (_ctx, options) => options,
+      (selected, harness) => {
+        assert.equal(selected, prepared.entries.hermes[0], 'select the registry default entry')
+        return allowedEfforts(selected, harness)
+      })
+    const mounted = await mount({ sessionId: 'falsy-route', modelRoute })
+    assert.deepEqual(mounted.efforts, ['none', 'high'])
+    assert.equal(mounted.modelRoute, modelRoute, 'do not rewrite the caller route')
+  })
+}
 
 for (const harness of ['hermes', 'pi', 'dsh']) {
   test(`legacy configuration entriesFor(${harness}) is undefined`, () => {

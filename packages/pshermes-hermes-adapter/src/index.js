@@ -76,7 +76,7 @@ export async function apply(ctx, config = {}) {
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate }
   const handles = new Map()
   const mount = async options => {
-    const route = options.modelRoute ?? snapshot.current.defaultEntryFor('hermes')
+    const route = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
     const selected = snapshot.current.entriesFor('hermes')?.find(entry =>
       entry.provider === route?.provider && entry.model === route?.model)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
