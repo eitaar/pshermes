@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
+
+function configuration(generation) {
+  const providers = {
+    key: { apiKeyEnv: `KEY_${generation}` },
+    chat: { auth: 'chatgpt' },
+  }
+  const entries = Object.fromEntries(['hermes', 'pi', 'dsh'].map(harness => [harness, [
+    { id: `key-${generation}`, model: `key-model-${generation}`, provider: `key-${harness}`,
+      definition: providers.key, reasoning: { none: null, high: 'high' } },
+    { id: `chat-${generation}`, model: `chat-model-${generation}`, provider: `chat-${harness}`,
+      definition: providers.chat, reasoning: { off: null } },
+  ]]))
+  return {
+    registry: { providers, defaults: { hermes: `key-${generation}`, pi: `chat-${generation}`, dsh: `chat-${generation}` },
+      runtimes: { pi: { directory: `/pi/${generation}` } } },
+    entries,
+    environments: { pi: { [`KEY_${generation}`]: `pi-${generation}` }, hermes: { [`KEY_${generation}`]: `hermes-${generation}` } },
+    writes: [],
+  }
+}
+
+function assertGeneration(current, prepared) {
+  for (const harness of ['hermes', 'pi', 'dsh']) {
+    assert.equal(current.entriesFor(harness), prepared.entries[harness])
+    const selected = prepared.entries[harness].find(entry => entry.id === prepared.registry.defaults[harness])
+    assert.deepEqual(current.defaultEntryFor(harness), { model: selected.model, provider: selected.provider })
+    assert.deepEqual(current.catalogFor(harness), prepared.entries[harness].map((entry, index) => ({
+      model: entry.model, provider: entry.provider,
+      reasoning: { efforts: index === 1 ? [{ id: 'off', name: 'Off' }]
+        : [...(harness === 'hermes' ? [{ id: 'none', name: 'Off' }] : []), { id: 'high', name: 'High' }] },
+    })))
+    assert.equal(current.needsAuthentication(prepared.entries[harness][0].provider, prepared.entries[harness][0].model, harness), false)
+    assert.equal(current.needsAuthentication(prepared.entries[harness][1].provider, prepared.entries[harness][1].model, harness), true)
+    assert.equal(current.needsAuthentication('missing', prepared.entries[harness][1].model, harness), false)
+    assert.equal(current.needsAuthentication(prepared.entries[harness][1].provider, 'missing', harness), false)
+  }
+  assert.equal(current.piEnvironment, prepared.environments.pi)
+  assert.equal(current.hermesEnvironment, prepared.environments.hermes)
+  assert.deepEqual(current.unsetEnv, { [prepared.registry.providers.key.apiKeyEnv]: undefined })
+  assert.equal(current.piAgentDir, prepared.registry.runtimes.pi.directory)
+  assert.equal(current.centralAuthenticationProvider, prepared.entries.pi[1].provider)
+}
+
+test('configuration snapshot swaps the whole generation while retaining the Host-bound dsh models', () => {
+  const a = configuration('A')
+  const b = configuration('B')
+  const snapshot = createConfigurationSnapshot(a)
+  const previous = snapshot.current
+  assertGeneration(previous, a)
+  assert.deepEqual(previous.chatgptModelsForDsh, ['chat-model-A'])
+  assert.equal(Object.isFrozen(previous.chatgptModelsForDsh), true)
+  snapshot.swap(b)
+  assert.notEqual(snapshot.current, previous)
+  assertGeneration(snapshot.current, b)
+  assertGeneration(previous, a)
+  assert.equal(snapshot.current.chatgptModelsForDsh, previous.chatgptModelsForDsh)
+})
+
+for (const harness of ['hermes', 'pi', 'dsh']) {
+  test(`legacy configuration entriesFor(${harness}) is undefined`, () => {
+    assert.equal(createConfigurationSnapshot(undefined).current.entriesFor(harness), undefined)
+  })
+  test(`legacy configuration catalogFor(${harness}) is empty`, () => {
+    assert.deepEqual(createConfigurationSnapshot(undefined).current.catalogFor(harness), [])
+  })
+  test(`legacy configuration defaultEntryFor(${harness}) is undefined`, () => {
+    assert.equal(createConfigurationSnapshot(undefined).current.defaultEntryFor(harness), undefined)
+  })
+  test(`legacy configuration needsAuthentication(${harness}) is false`, () => {
+    assert.equal(createConfigurationSnapshot(undefined).current.needsAuthentication('provider', 'model', harness), false)
+  })
+}
+for (const field of ['piEnvironment', 'hermesEnvironment', 'unsetEnv']) {
+  test(`legacy configuration ${field} is empty`, () => {
+    assert.deepEqual(createConfigurationSnapshot(undefined).current[field], {})
+  })
+}
+for (const field of ['piAgentDir', 'centralAuthenticationProvider']) {
+  test(`legacy configuration ${field} is undefined`, () => {
+    assert.equal(createConfigurationSnapshot(undefined).current[field], undefined)
+  })
+}
+test('legacy configuration has no Host-bound dsh models even after swap', () => {
+  const snapshot = createConfigurationSnapshot(undefined)
+  assert.deepEqual(snapshot.current.chatgptModelsForDsh, [])
+  snapshot.swap(configuration('B'))
+  assert.deepEqual(snapshot.current.chatgptModelsForDsh, [])
+})
+test('configuration without a matching default returns undefined', () => {
+  const prepared = configuration('A')
+  prepared.registry.defaults.hermes = 'missing'
+  assert.equal(createConfigurationSnapshot(prepared).current.defaultEntryFor('hermes'), undefined)
+})
