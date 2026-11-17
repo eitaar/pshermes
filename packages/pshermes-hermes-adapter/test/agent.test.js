@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
 import { mountAgent } from '../src/agent.js'
 import { historyFingerprint } from '../src/mapping.js'
 
@@ -156,6 +158,99 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
 }
 const tick = () => new Promise(setImmediate)
+
+for (const label of ['Hermes', 'Pi']) test(`${label} next turn refuses a credential hold with the composer message`, async t => {
+  const consulted = []
+  let submitted = false
+  const h = await host(state(), { label, lazyStart: true,
+    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
+    holdGate: async harness => {
+      consulted.push(harness)
+      return admissionHoldMessage({ [label.toLowerCase()]: 'credential' }, harness)
+    },
+  })
+  t.after(h.dispose)
+  h.agent.followup(message('held turn'))
+  await h.agent.whenIdle()
+  assert.equal(submitted, false)
+  assert.deepEqual(consulted, [label.toLowerCase()])
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.equal(error?.message, 'キー変更の適用待ちです。ダッシュボードで適用してください')
+  assert.equal(error.notDispatched, true)
+  assert.deepEqual(h.shared.events, [])
+})
+
+test('a Hermes hold leaves Pi next-turn dispatch unchanged', async t => {
+  let submitted = false
+  const h = await host(state(), { label: 'Pi', lazyStart: true,
+    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
+    holdGate: async harness => admissionHoldMessage({ hermes: 'credential' }, harness),
+  })
+  t.after(h.dispose)
+  h.agent.followup(message('unaffected turn'))
+  await h.agent.whenIdle()
+  assert.equal(submitted, true)
+  assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+})
+
+test('corrupt pending state refuses a claimed next turn and preserves its queued input', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-agent-hold-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, '.pshermes-pending.json'), '{')
+  const shared = state()
+  const queued = message('queued turn')
+  shared.inbox['next-turn'].push(queued)
+  let submitted = false
+  const h = await host(shared, { lazyStart: true,
+    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
+    holdGate: harness => readPending(directory).then(p => admissionHoldMessage(p.holds, harness)),
+  })
+  t.after(h.dispose)
+  const fresh = message('new turn')
+  h.agent.followup(fresh)
+  await h.agent.whenIdle()
+  assert.equal(submitted, false)
+  assert.deepEqual(shared.inbox['next-turn'], [queued, fresh])
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.match(error?.message, /pending.*invalid JSON/)
+  assert.equal(error.notDispatched, true)
+})
+
+test('a hold raised during a turn lets it finish and refuses only the queued next turn', async t => {
+  const finished = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let held = false
+  let consultations = 0
+  let submissions = 0
+  let signal
+  const h = await host(state(), { lazyStart: true,
+    createRuntime: () => ({ async submit(request) {
+      submissions++
+      signal = request.signal
+      started.resolve()
+      await finished.promise
+    }, dispose() {} }),
+    holdGate: async harness => {
+      consultations++
+      return admissionHoldMessage({ hermes: held ? 'credential' : 'none' }, harness)
+    },
+  })
+  t.after(async () => { finished.resolve(); await h.dispose() })
+  h.agent.followup(message('in flight'))
+  await started.promise
+  const firstIdle = h.agent.whenIdle()
+  held = true
+  h.agent.followup(message('queued'))
+  assert.equal(consultations, 1)
+  assert.equal(signal.aborted, false)
+  finished.resolve()
+  await firstIdle
+  await h.agent.whenIdle()
+  assert.equal(submissions, 1)
+  assert.equal(consultations, 2)
+  assert.equal(signal.aborted, false)
+  assert.deepEqual(h.shared.inbox['next-turn'], [message('queued')])
+})
 
 test('the gateway binary falls back to PATH when the packaged path does not exist', async () => {
   const saved = process.env.LOCALAPPDATA

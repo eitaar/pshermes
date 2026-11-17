@@ -15,6 +15,7 @@ import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
+import { readPending, admissionHoldMessage } from './pending-holds.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -25,6 +26,8 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
   const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
+  const holdGate = registryDirectory === undefined ? undefined
+    : harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
   // One pshermes per configuration directory. A lock whose holder is gone is free,
   // so a crash, an aborted sign-in and a reboot all start the same way.
   const startupLock = registryDirectory === undefined ? undefined : await openStartupLock(registryDirectory)
@@ -47,7 +50,7 @@ export async function apply(ctx, config = {}) {
       const models = central.entries.dsh.filter(entry => entry.definition.auth === 'chatgpt').map(entry => entry.model)
       if (models.length) {
         const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
-        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest })
+        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate })
         ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
       }
     }
@@ -65,7 +68,7 @@ export async function apply(ctx, config = {}) {
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   // The managed route is a native provider row, so the gateway runs in the user's own home with
   // the ambient environment: no projected home and no scrubbed-environment variant.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate }
   const handles = new Map()
   const mount = async options => {
     const selected = central?.entries.hermes.find(entry => options.modelRoute
@@ -98,7 +101,7 @@ export async function apply(ctx, config = {}) {
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
   const hermesDefault = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)
-  await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes, 'hermes'),
+  await installConversations(ctx, config, { mappings, mount, holdGate, catalog: entryCatalog(central?.entries.hermes, 'hermes'),
     defaultEntry: hermesDefault === undefined ? undefined : { model: hermesDefault.model, provider: hermesDefault.provider },
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
@@ -116,7 +119,7 @@ export async function apply(ctx, config = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
+  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
     catalog: entryCatalog(central?.entries.pi, 'pi'),
     defaultEntry: central === undefined ? undefined
       : (entry => ({ model: entry.model, provider: entry.provider }))(central.entries.pi.find(entry => entry.id === central.registry.defaults.pi)),
@@ -124,7 +127,7 @@ export async function apply(ctx, config = {}) {
       const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model
         && entry.provider === options.modelRoute?.provider)
       const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'pi') },
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate })
       piHandles.set(options.sessionId, handle)
       return handle
     },

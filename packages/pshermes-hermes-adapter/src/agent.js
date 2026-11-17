@@ -48,6 +48,14 @@ export async function mountAgent(ctx, config, deps) {
     // the native pre-step hook that normally does this never runs here.
     idle = Promise.resolve()
       .then(async () => {
+        try {
+          const hold = await deps.holdGate?.(label.toLowerCase())
+          if (hold) throw new Error(hold.message)
+        } catch (error) {
+          // Held or unreadable pending state must retain claimed input without auto-draining it.
+          error.notDispatched = true
+          throw error
+        }
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
         // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself

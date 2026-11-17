@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
 import { probeCodexContract } from '../fixtures/codex-native-contract.mjs'
 import { guardDshAdmission, installDshAuthentication } from '../src/dsh-auth.js'
 
@@ -40,7 +44,7 @@ for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded H
   } finally { dispose() }
 })
 
-function requestFixture(t, transport, isAgentLoopRequest = () => true) {
+function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate) {
   t.mock.method(globalThis, 'fetch', transport)
   let stream, dispose
   const diagnostics = []
@@ -49,13 +53,52 @@ function requestFixture(t, transport, isAgentLoopRequest = () => true) {
   const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) } }
   installDshAuthentication({ get: key => services[key], logger: () => logger,
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() },
-  }, { models: ['fixture-model'], authority, isAgentLoopRequest })
+  }, { models: ['fixture-model'], authority, isAgentLoopRequest, holdGate })
   t.after(() => dispose())
   return { authority, diagnostics, logger,
     stream: (next, options = {}) => stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session', ...options }, next) }
 }
 
 async function drain(stream) { for await (const _ of stream) { /* Exercise native iteration and finalization. */ } }
+
+test('dsh credential hold refuses stream admission before authority or native dispatch', async t => {
+  const consulted = []
+  const f = requestFixture(t, () => assert.fail('held transport'), undefined, async harness => {
+    consulted.push(harness)
+    return admissionHoldMessage({ dsh: 'credential' }, harness)
+  })
+  const admit = t.mock.method(f.authority, 'admit')
+  let dispatched = false
+  await assert.rejects(drain(f.stream(async function* () { dispatched = true })), {
+    code: 'auth/pending-hold', message: 'キー変更の適用待ちです。ダッシュボードで適用してください',
+  })
+  assert.deepEqual(consulted, ['dsh'])
+  assert.equal(admit.mock.callCount(), 0)
+  assert.equal(dispatched, false)
+})
+
+test('a Hermes hold leaves dsh stream admission unchanged', async t => {
+  const f = requestFixture(t, () => assert.fail('unused transport'), undefined,
+    async harness => admissionHoldMessage({ hermes: 'credential' }, harness))
+  const admit = t.mock.method(f.authority, 'admit')
+  let dispatched = false
+  await drain(f.stream(async function* () { dispatched = true }))
+  assert.equal(admit.mock.callCount(), 1)
+  assert.equal(dispatched, true)
+})
+
+test('corrupt pending state refuses dsh before authority or native dispatch', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-dsh-hold-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, '.pshermes-pending.json'), '{')
+  const f = requestFixture(t, () => assert.fail('held transport'), undefined,
+    harness => readPending(directory).then(p => admissionHoldMessage(p.holds, harness)))
+  const admit = t.mock.method(f.authority, 'admit')
+  let dispatched = false
+  await assert.rejects(drain(f.stream(async function* () { dispatched = true })), /pending.*invalid JSON/)
+  assert.equal(admit.mock.callCount(), 0)
+  assert.equal(dispatched, false)
+})
 
 const terminalBytes = new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","text":"雪☃"}}\n\n')
 

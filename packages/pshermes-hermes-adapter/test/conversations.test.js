@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
-  harness = 'hermes', defaultEntry, beforePublish, deleting = [] } = {}) {
+  harness = 'hermes', defaultEntry, beforePublish, deleting = [], holdGate } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -27,15 +31,49 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog,
+    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, holdGate,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
     brand: () => routes.get(BRAND_PATH).fetch(new Request('http://localhost' + BRAND_PATH)),
-    post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(CREATE_PATH).fetch(
-      new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
+    post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(`/api/pshermes/${harness}/sessions`).fetch(
+      new Request(`http://localhost/api/pshermes/${harness}/sessions`, { method: 'POST', headers, body: JSON.stringify(value) })),
   }
 }
+
+for (const harness of ['hermes', 'pi']) test(`${harness} creation refuses a credential hold without publishing or mounting`, async t => {
+  const consulted = []
+  const h = await host({ harness, holdGate: async name => {
+    consulted.push(name)
+    return admissionHoldMessage({ [harness]: 'credential' }, name)
+  } })
+  t.after(h.disposeAll)
+  const response = await h.post()
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), { error: 'キー変更の適用待ちです。ダッシュボードで適用してください' })
+  assert.deepEqual(consulted, [harness])
+  assert.equal(h.views.size, 0)
+  assert.deepEqual(h.published, [])
+  assert.deepEqual(h.mounted, [])
+})
+
+test('a Hermes hold does not block Pi creation', async t => {
+  const h = await host({ harness: 'pi', holdGate: async harness => admissionHoldMessage({ hermes: 'credential' }, harness) })
+  t.after(h.disposeAll)
+  assert.equal((await h.post()).status, 201)
+})
+
+test('corrupt pending state refuses creation before side effects', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-conversation-hold-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, '.pshermes-pending.json'), '{')
+  const h = await host({ holdGate: harness => readPending(directory).then(p => admissionHoldMessage(p.holds, harness)) })
+  t.after(h.disposeAll)
+  await assert.rejects(h.post(), /pending.*invalid JSON/)
+  assert.equal(h.views.size, 0)
+  assert.deepEqual(h.published, [])
+  assert.deepEqual(h.mounted, [])
+})
 
 test('pending Pi deletion is not restored and its publication can be released exactly once', async () => {
   const h = await host({ harness: 'pi', saved: [['deleting', { cwd: '/work' }], ['retained', { cwd: '/work' }]], deleting: ['deleting'] })

@@ -7,7 +7,7 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
-  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact }) {
+  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact, holdGate }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
@@ -96,6 +96,8 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       } else if (input.reasoningEffort !== undefined) {
         return Response.json({ error: 'Choose a model before its reasoning effort' }, { status: 400 })
       }
+      const hold = await holdGate?.(harness)
+      if (hold) return Response.json({ error: hold.message }, { status: 409 })
       try { return Response.json(await create(input.workspaceId, modelRoute, true), { status: 201 }) }
       catch (error) {
         ctx.logger('pshermes').error('Could not create %s conversation: %s', harness, error.message)

@@ -127,7 +127,7 @@ async function observeResponse(response, request) {
 }
 
 /** Private Host integration. Native dsh resolves credentials inside its stream waterfall. */
-export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest }) {
+export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate }) {
   if (typeof isAgentLoopRequest !== 'function') throw authError('arguments-invalid')
   const logger = ctx.logger?.('pshermes')
   const credentials = ctx.get('credentials')
@@ -171,6 +171,8 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
     const managed = options.provider === 'openai'
     if (managed && (isAgentLoopRequest(options) !== true || !models.includes(options.model) || !options.sessionId
       || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
+    const hold = await holdGate?.('dsh')
+    if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
     const credential = managed ? await authority.admit({ signal: options.signal }) : undefined
     const request = { managed, credential, dispatched: false, terminal: false, phase: 'setup' }
     let reported = false
