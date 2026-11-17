@@ -159,10 +159,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
         catch { throw refuse('The previous Pi child could not be confirmed stopped; no prompt sent') }
         unresolvedCleanup = undefined
       }
-      if (previous) {
-        await previous.catch(() => {})
+      if (previous) await previous.catch(() => {})
+      if (client) {
         // A closed RPC pipe is not proof that the old credential can no longer be used.
-        try { await client?.closeAndWait() }
+        try { await client.closeAndWait() }
         catch { throw refuse('Pi child exit could not be verified; no prompt sent') }
         client = undefined
         observedContext = undefined
@@ -438,18 +438,16 @@ export function createPiRuntime(ctx, config, deps, emit) {
         // The managed credential is installed at child start, so a provider switch that changes
         // its need must restart the child instead of reusing one built for the old route.
         if (authAfter !== authBefore) {
-          client?.close()
-          client = undefined
+          // Invalidate the cached start, not the child whose exit the next start must verify.
           opening = undefined
           status = 'starting'
           try {
             await start()
           } catch (error) {
-            // The child is gone and the route names a model this session could not open. Keep the
-            // failure visible while dropping the rejected opening so a repair can be retried.
-            opening = undefined
+            // A route-only repair must never bypass unconfirmed child cleanup.
+            admissionFailed = !client && !unresolvedCleanup
+            if (admissionFailed) opening = undefined
             recoveryRequired = true
-            admissionFailed = true
             throw error
           }
           state = await client.request('get_state')

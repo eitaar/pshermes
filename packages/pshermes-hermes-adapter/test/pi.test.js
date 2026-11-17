@@ -1388,6 +1388,54 @@ test('switching to a managed route closes the child built for the previous route
   } finally { h.runtime.dispose() }
 })
 
+for (const confirmed of [true, false]) test(`Pi auth-changing switch across apply waits for ${confirmed ? 'confirmed' : 'unverifiable'} predecessor exit`, async t => {
+  const f = await applyFixture(t)
+  const verified = [], exit = Promise.withResolvers(), retiring = Promise.withResolvers(), waiting = Promise.withResolvers()
+  const pi = { centralAuthenticationProvider: 'openai' }
+  const waitForApply = f.engine.waitForApply
+  t.mock.method(f.engine, 'waitForApply', () => { waiting.resolve(); return waitForApply() })
+  const h = host(undefined, { pi, applyEngine: f.engine, piSpawnGeneration: () => f.engine.piGeneration,
+    piSpawnVerified: async gen => { verified.push(gen); await f.engine.piSpawnVerified(gen) },
+    closeAndWait: async () => { retiring.resolve(); if (!await exit.promise) throw new Error('unknown exit') } })
+  await h.runtime.start()
+  let apply
+  const updateView = h.mappings.updateView
+  h.mappings.updateView = async (...args) => {
+    await updateView(...args)
+    await setPending(f.directory, 'pi', 'model')
+    apply = f.engine.requestApply()
+    await f.entered
+  }
+  const switching = h.runtime.setModel({ model: 'target', provider: 'openai', efforts: ['off'] })
+  try {
+    await Promise.race([waiting.promise, switching.then(() => assert.fail('switch did not wait for apply'))])
+    // The published replacement route uses an API key; no real credentials needed at spawn.
+    delete pi.centralAuthenticationProvider
+    f.release()
+    assert.equal((await apply).ok, true)
+    await Promise.race([retiring.promise, switching.then(() => assert.fail('replacement ran without confirmed exit'))])
+    assert.equal(h.starts(), 1)
+    assert.deepEqual(verified, [0])
+    assert.equal((await readPending(f.directory)).holds.pi, 'model')
+    exit.resolve(confirmed)
+    if (confirmed) {
+      assert.equal((await switching).model, 'target')
+      assert.equal(h.starts(), 2)
+      assert.deepEqual(verified, [0, 1])
+      assert.equal((await readPending(f.directory)).holds.pi, 'none')
+    } else {
+      await assert.rejects(switching, /Pi child exit could not be verified/)
+      assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+      await assert.rejects(h.submit(), /recovery required/)
+      pi.centralAuthenticationProvider = 'openai'
+      await assert.rejects(h.runtime.setModel({ model: 'glm', provider: 'river' }), /recovery is required/)
+      assert.equal(h.starts(), 1)
+      assert.deepEqual(verified, [0])
+      assert.equal((await readPending(f.directory)).holds.pi, 'model')
+    }
+  } finally { f.release(); exit.resolve(false); await switching.catch(() => {}); h.runtime.dispose() }
+})
+
 test('a managed-route restart already holds a target-valid effort, never the replaced model’s', async () => {
   const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, rejectEffortFor: ['gpt-6.1-sol'] })
   try {
@@ -1915,6 +1963,7 @@ test('Pi submission owns deferred image preparation before a managed model switc
     const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
     let saved, view = { cwd: '/work' }, model = { id: 'original', provider: 'api-key' }, prompts = 0
     const pins = [], requests = []
+    let retirements = 0
     const mappings = queuedMappings({ get: () => saved,
       put: async (_id, value) => { saved = structuredClone(value); pins.push(saved.accountIdentity) },
       views: () => [['session', view]], rememberView: async (_id, value) => { view = value } })
@@ -1924,7 +1973,7 @@ test('Pi submission owns deferred image preparation before a managed model switc
       attachments: { readImage: async () => { entered.resolve(); await release.promise; return { data: new Uint8Array([1]) } } } }
     const config = { sessionId: 'session', modelRegistryDir: '/private-registry', efforts: ['off'],
       modelRoute: { provider: 'api-key', model: 'original', reasoningEffort: 'off' }, pi: { centralAuthenticationProvider: 'openai' } }
-    const deps = { mappings, startPi: async () => ({ close() {}, onEvent: () => () => {}, request: async (type, args) => {
+    const deps = { mappings, startPi: async () => ({ close() {}, closeAndWait: async () => { retirements++ }, onEvent: () => () => {}, request: async (type, args) => {
       requests.push(type)
       if (type === 'get_state') return { sessionId: saved.storedId, model, thinkingLevel: 'off' }
       if (type === 'get_entries') return { entries: [], leafId: null }
@@ -1943,6 +1992,7 @@ test('Pi submission owns deferred image preparation before a managed model switc
       release.resolve()
       await submission
       await runtime.setModel(target)
+      assert.equal(retirements, 1)
       const identity = { clientId: current.clientId, subject: current.subject }
       assert.deepEqual(saved.accountIdentity, identity)
       const pinned = pins.findIndex(pin => pin !== undefined)
