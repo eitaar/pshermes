@@ -1,5 +1,67 @@
 # Current implementation status
 
+## Configuration management in the pshermes dashboard (2026-11-17)
+
+The sidebar now has a `pshermes` entry and a matching keyed main panel with Overview,
+Providers, Models and Runtimes tabs. It edits the canonical configuration rather than
+keeping a second registry: provider addition and write-only credential entry, model
+add/update/remove, per-harness defaults and repair of a registry that becomes invalid
+while the Host is running. Online SIWC login/logout uses the central auth store, with
+same-account re-admission and refusal to silently move a conversation to another account.
+The stock model picker is unchanged.
+
+**The HTTP contract changed from the plan.** The installed dsh Fetch seam matches exact
+paths only, and `ConnectionFetchMethod = 'GET' | 'HEAD' | 'POST'`. The planned
+`PATCH /models/:id`, `DELETE /models/:id` and `PUT /registry` cannot be registered there.
+Under `/api/pshermes/dashboard`, the shipped routes use fixed paths and ids in JSON
+bodies: `POST /models/update`, `POST /models/remove`, `POST /providers/secret` and
+`POST /registry`, alongside the add, defaults, auth and apply routes. `GET /registry`
+is a separate read operation, requested only when the repair editor opens. Owned route
+responses use `no-store`; an unknown path gets the transport's plain-text 404, which
+this plugin cannot give a `no-store` header. That is the documented exception, not a
+configuration response.
+
+The raw registry reader is also a deliberately scoped exception to secret readback.
+`GET /registry` returns file text verbatim, which can include a hand-pasted credential
+in a broken file. Exact Fetch routes are owner-only at the transport, so the only reader
+can already open that file; the residual risk is display, including screenshots, not
+authorization. The editor labels the text as raw file contents, does not poll it and
+does not log it. Credentials the dashboard is responsible for — secret-field
+submissions, `.env`, the auth store, mutation results and errors — are still never
+rendered. Stored secrets never prefill the credential field.
+
+Pending model and credential changes raise admission holds. Explicit apply requires
+all managed runtimes to be idle and reports each runtime's outcome independently:
+Hermes clears its hold after a verified owned-backend restart, Pi after a verified
+child spawn using the published generation. A newer hold survives an older apply.
+An externally owned Hermes backend cannot be restarted by the adapter and keeps its
+hold. dsh models stay Pending until the next Host restart because a plugin cannot
+restart the Host it runs in; dsh-native live apply is not provided.
+
+These boundaries remain. API-key-only dsh sessions are outside hold enforcement;
+dsh holds are checked at each managed LLM stream admission, not at a universal dsh
+session gate. The Hermes account-continuity check pins the turn, not the credential
+mint, because Hermes' `key_cmd` is global; an account change between that check and
+the mint remains a window. `Failed` in Runtimes is session-scoped to the latest apply
+result; the persisted truth is the hold. Drift detection from ADR-0137 Q33/Q37 has
+no implementation and remains out of scope. Remote-WebUI SIWC is also outside this
+slice: login requires the browser and callback to reach the Host machine.
+
+The slice was developed against `@deepseek-ai/dsh` **0.2.2-rc.3**, also the installed
+version checked for this handoff. The keyed `main` slot, `sidebar.panellist`,
+function-valued label and `{ size }` icon contract are pinned to that generation and
+need rechecking on a dsh upgrade.
+
+Verification is the package suites, not a live rollout: the adapter reports 918 tests,
+760 pass, 0 fail and 158 skipped; the session package reports 11 tests, all passing.
+The mocked client and route tests passed. No browser acceptance ran: there is no
+existing runnable disposable-profile dashboard setup with a fake auth store, and the
+browser runner entry/session opt-ins are unset. Sidebar reachability, panel selection,
+Overview rendering, provider Pending, apply clearing the hold and tab navigation in an
+installed Host remain unverified. The live login round trip and a real provider add
+are left to the owner on the live installation. The exact checks and gaps are in the
+[verification record](verification/2026-11-17-dashboard-handoff.md).
+
 ## Hermes questions and approvals reach the WebUI (2026-11-16)
 
 Hermes may ask the *client* a question and block until it is answered. pshermes' gateway
