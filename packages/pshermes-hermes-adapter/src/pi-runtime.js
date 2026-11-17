@@ -91,8 +91,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const admit = async signal => {
     if (!centralAuthentication()) return
     try {
-      const authority = await openNativeAuthentication(config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR)
+      const saved = mappings.get(id)
+      const authority = await openNativeAuthentication(registryDirectory, saved?.accountIdentity)
       await authority.preflight({ signal })
+      // Pre-existing conversations pin on their first successful managed admission (TOFU).
+      if (saved && !saved.accountIdentity) await mappings.put(id, { ...saved, accountIdentity: authority.accountIdentity })
+      return authority.accountIdentity
     } catch (error) {
       // Only this public refusal code is safe to expose; transport diagnostics can contain credentials.
       if (error.code === 'auth/request-uncertain') authenticationError = error.code
@@ -128,11 +132,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
-      await admit()
+      const accountIdentity = await admit()
+      if (accountIdentity) saved = mappings.get(id)
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
         if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
-        saved = { storedId: randomUUID(), fingerprint: '', pending: false }
+        saved = { storedId: randomUUID(), fingerprint: '', pending: false, ...(accountIdentity ? { accountIdentity } : {}) }
         await mappings.put(id, saved)
       }
       const spawnGeneration = deps.piSpawnGeneration?.()

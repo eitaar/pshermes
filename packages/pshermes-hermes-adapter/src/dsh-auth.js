@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { authError } from './central-auth-store.js'
+import { verifyAccountIdentity } from './native-auth.js'
 import { observeSiwcQuotaErrors, siwcQuotaCode, siwcTransportCode } from './siwc-response-observer.js'
 
 export const dshAccessReference = 'PSHERMES_CHATGPT_ACCESS'
@@ -127,8 +128,8 @@ async function observeResponse(response, request) {
 }
 
 /** Private Host integration. Native dsh resolves credentials inside its stream waterfall. */
-export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate }) {
-  if (typeof isAgentLoopRequest !== 'function') throw authError('arguments-invalid')
+export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings }) {
+  if (typeof isAgentLoopRequest !== 'function' || (holdGate !== undefined && !mappings)) throw authError('arguments-invalid')
   const logger = ctx.logger?.('pshermes')
   const credentials = ctx.get('credentials')
   if (!credentials || typeof credentials.resolve !== 'function') throw authError('credentials-unavailable')
@@ -173,6 +174,17 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
       || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
     const hold = await holdGate?.('dsh')
     if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
+    if (managed && mappings) {
+      const saved = mappings.views().find(([id]) => id === options.sessionId)?.[1]
+      const { clientId, subject } = await authority.binding()
+      const accountIdentity = { clientId, subject }
+      verifyAccountIdentity(accountIdentity, saved?.accountIdentity)
+      if (!saved?.accountIdentity) {
+        const cwd = saved?.cwd ?? ctx.get('sessions')?.get(options.sessionId)?.header.cwd
+        if (typeof cwd !== 'string' || !cwd) throw authError('admission-required')
+        await mappings.rememberView(options.sessionId, { ...saved, cwd, accountIdentity })
+      }
+    }
     const credential = managed ? await authority.admit({ signal: options.signal }) : undefined
     const request = { managed, credential, dispatched: false, terminal: false, phase: 'setup' }
     let reported = false

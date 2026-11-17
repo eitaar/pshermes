@@ -44,18 +44,21 @@ for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded H
   } finally { dispose() }
 })
 
-function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate) {
+function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate, views = new Map()) {
   t.mock.method(globalThis, 'fetch', transport)
   let stream, dispose
   const diagnostics = []
   const logger = { warn: (_format, details) => diagnostics.push(details) }
-  const authority = { admit: async () => ({ accessToken: 'fixture-private-access' }) }
-  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) } }
+  const authority = { admit: async () => ({ accessToken: 'fixture-private-access' }),
+    binding: async () => ({ clientId: 'private-client', subject: 'private-subject', registrationId: 'private-registration', generation: 'first' }) }
+  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) },
+    sessions: { get: () => ({ header: { cwd: '/private-workspace' } }) } }
+  const mappings = { views: () => [...views], rememberView: async (id, value) => views.set(id, structuredClone(value)) }
   installDshAuthentication({ get: key => services[key], logger: () => logger,
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() },
-  }, { models: ['fixture-model'], authority, isAgentLoopRequest, holdGate })
+  }, { models: ['fixture-model'], authority, isAgentLoopRequest, holdGate, mappings })
   t.after(() => dispose())
-  return { authority, diagnostics, logger,
+  return { authority, diagnostics, logger, mappings, views, services, dispose,
     stream: (next, options = {}) => stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session', ...options }, next) }
 }
 
@@ -254,4 +257,60 @@ for (const outcome of ['completed', 'completed-cr', 'completed-no-media', 'compl
     assert.deepEqual(result.requests[2].body.input.slice(0, result.requests[1].body.input.length), result.requests[1].body.input)
     assert.deepEqual(result.requests[2].body.input.slice(-2).map(item => item.type), ['function_call', 'function_call_output'])
   }
+})
+
+test('managed dsh requires durable mappings at installation', () => {
+  assert.throws(() => installDshAuthentication({}, { isAgentLoopRequest: () => true, holdGate: async () => null }),
+    { code: 'auth/arguments-invalid' })
+})
+
+for (const legacy of [false, true]) test(`dsh pins account before mint and preserves the seat (${legacy ? 'existing view' : 'new view'})`, async t => {
+  const seat = { cwd: '/private-workspace', modelRoute: { provider: 'openai', model: 'fixture-model' } }
+  const views = new Map(legacy ? [['session', seat]] : [])
+  let f = requestFixture(t, () => assert.fail('unused transport'), undefined, async () => null, views)
+  let current = await f.authority.binding()
+  const identity = { clientId: current.clientId, subject: current.subject }
+  let dispatched = 0, admitted = 0
+  const configure = () => {
+    f.authority.binding = async () => ({ ...current })
+    f.authority.admit = async () => { admitted++; return { accessToken: 'private-access' } }
+  }
+  const turn = () => drain(f.stream(async function* () { dispatched++ }))
+  configure()
+  await turn()
+  assert.deepEqual(views.get('session'), { ...(legacy ? seat : { cwd: seat.cwd }), accountIdentity: identity })
+  current = { ...current, generation: 'second', registrationId: 'private-replacement-registration' }
+  await turn()
+  f.dispose()
+  f = requestFixture(t, () => assert.fail('unused transport'), undefined, async () => null, views)
+  configure()
+  await turn()
+  assert.equal(dispatched, 3)
+  for (const field of ['subject', 'clientId']) {
+    current = { ...current, ...identity, [field]: 'different-private-identity' }
+    await assert.rejects(turn(), error => {
+      assert.equal(error.code, 'auth/account-changed')
+      assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+      const output = JSON.stringify({ error: { ...error, message: error.message, stack: error.stack }, logs: f.diagnostics })
+      for (const secret of [identity.subject, identity.clientId, current[field], current.registrationId, seat.cwd]) assert.equal(output.includes(secret), false)
+      return true
+    })
+    assert.equal(admitted, 3, 'mismatch cannot mint')
+    assert.equal(dispatched, 3, 'mismatch cannot dispatch')
+    assert.deepEqual(views.get('session').accountIdentity, identity)
+  }
+  await drain(f.stream(async function* () { dispatched++ }, { provider: 'other' }))
+  assert.equal(dispatched, 4, 'API-key streams do not consult the pin')
+})
+
+test('dsh TOFU refuses missing cwd and failed persistence before mint', async t => {
+  const f = requestFixture(t, () => assert.fail('unused transport'))
+  f.authority.admit = () => assert.fail('no mint without a durable pin')
+  const turn = () => drain(f.stream(async function* () { assert.fail('no dispatch') }))
+  f.services.sessions.get = () => undefined
+  await assert.rejects(turn(), { code: 'auth/admission-required' })
+  f.services.sessions.get = () => ({ header: { cwd: '/work' } })
+  f.mappings.rememberView = async () => { throw new Error('fixture write failed') }
+  await assert.rejects(turn(), /fixture write failed/)
+  assert.deepEqual([...f.views], [])
 })

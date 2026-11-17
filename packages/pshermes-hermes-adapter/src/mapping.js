@@ -17,6 +17,7 @@ export async function openMappings(ctx, harness = 'hermes') {
   const { z } = await hostModule('zod')
   const spec = defineDomain({ name: `pshermes_${harness}`, version: 1, tables: {
     sessions: domainTable(z.object({ storedId: z.string().min(1), fingerprint: z.string(), pending: z.boolean(), sessionFile: z.string().min(1).optional(),
+      accountIdentity: z.object({ clientId: z.string().min(1), subject: z.string().min(1) }).optional(),
       checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
       abandoned: z.object({ at: z.number(), reason: z.string().max(200),
         checkpoint: z.object({ turn: z.number().int().positive(), text: z.string().max(1_000_000) }).optional(),
@@ -28,6 +29,7 @@ export async function openMappings(ctx, harness = 'hermes') {
       nativeFile: z.object({ path: z.string().min(1), dev: z.string(), ino: z.string() }).nullable(),
     })),
     views: domainTable(z.object({ cwd: z.string().min(1),
+      accountIdentity: z.object({ clientId: z.string().min(1), subject: z.string().min(1) }).optional(),
       modelRoute: z.object({ model: z.string().min(1), provider: z.string().min(1),
         reasoningEffort: z.enum(['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
       }).optional(),

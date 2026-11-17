@@ -39,7 +39,10 @@ function host({ saved = true, info = {}, authentication } = {}) {
 
 test('Hermes refuses central authentication before native start or input mutation', async () => {
   for (const saved of [false, true]) {
-    const h = host({ saved, authentication: { preflight: async () => { throw new Error('auth/login-required') } } })
+    const h = host({ saved, authentication: {
+      binding: async () => ({ clientId: 'fixture-client', subject: 'fixture-subject', registrationId: 'fixture-registration', generation: 'first' }),
+      preflight: async () => { throw new Error('auth/login-required') },
+    } })
     try {
       await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] }), /auth\/login-required/)
       assert.deepEqual(h.requests, [])

@@ -9,6 +9,7 @@ import { appendReferences, omittedNotice } from './session-reference.js'
 import { askHermesClarify, askHermesApproval } from './hermes-questions.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
+import { verifyAccountIdentity } from './native-auth.js'
 
 /**
  * Request methods Hermes lets a non-owning client decline with 4404 without settling anything:
@@ -144,6 +145,18 @@ export function createRuntime(ctx, config, deps, emit) {
   // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
   const authentication = () => deps.managedAuthentication === undefined ? deps.authentication
     : deps.managedAuthentication(config.modelRoute) ? deps.authentication : undefined
+  const admit = async signal => {
+    const authority = authentication()
+    if (!authority) return
+    const saved = mappings.get(sessionId)
+    const { clientId, subject } = await authority.binding()
+    const accountIdentity = { clientId, subject }
+    verifyAccountIdentity(accountIdentity, saved?.accountIdentity)
+    await authority.preflight({ signal })
+    // shortcut: Hermes has a global key_cmd; this pins turn admission, not later mints within the turn.
+    if (saved && !saved.accountIdentity) await mappings.put(sessionId, { ...saved, accountIdentity })
+    return accountIdentity
+  }
   const prepareInput = async request => {
     try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
   }
@@ -255,7 +268,7 @@ export function createRuntime(ctx, config, deps, emit) {
     // The fingerprint therefore covers the projection itself, and nothing is fetched to pad it.
     return gateway.request('session.history', params)
   }
-  const prepare = async gateway => {
+  const prepare = async (gateway, accountIdentity) => {
     nativePreparing ??= (async () => {
       const { events } = await ctx.sessionQuery.readSession(sessionId)
       const saved = mappings?.get(sessionId)
@@ -293,7 +306,8 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes returned no durable session id')
           }
           await mappings.put(sessionId, { storedId: created.stored_session_id,
-            fingerprint: historyFingerprint(await history(gateway)), pending: false })
+            fingerprint: historyFingerprint(await history(gateway)), pending: false,
+            ...(accountIdentity ? { accountIdentity } : {}) })
         }
       }
       if (config.modelRoute?.reasoningEffort !== undefined) {
@@ -338,9 +352,9 @@ export function createRuntime(ctx, config, deps, emit) {
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      if (client && !client.closed && !backend?.exited?.()) await authentication()?.preflight({ signal: request.signal })
+      const accountIdentity = await admit(request.signal)
       const gateway = await start(request.signal)
-      await prepare(gateway)
+      await prepare(gateway, accountIdentity)
       // Built here because expansion is Hermes's own call and needs the live session.
       const dispatched = await dispatchSkillText(gateway, text, request.gestures ?? [])
       const spoken = dispatched?.text ?? kept

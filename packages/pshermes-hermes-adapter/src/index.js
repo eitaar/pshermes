@@ -56,7 +56,9 @@ export async function apply(ctx, config = {}) {
       const models = snapshot.current.chatgptModelsForDsh
       if (models.length) {
         const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
-        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate })
+        const dshMappings = await openMappings(ctx, 'dsh')
+        ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
+        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings })
         ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
       }
     }

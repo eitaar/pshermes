@@ -41,36 +41,81 @@ for (const uncertain of [false, true]) {
   })
 }
 
-test('Pi admission opens central authentication once per admission through the real native wrapper', async () => {
+for (const legacy of [false, true]) test(`Pi pins the admitted account across turns and remounts (${legacy ? 'legacy TOFU' : 'new conversation'})`, async () => {
   const program = `
     import assert from 'node:assert/strict'
     import { mock } from 'node:test'
-    let opens = 0, bindings = 0, resolutions = 0
+    let opens = 0, bindings = 0, resolutions = 0, writes = 0, prompts = 0, mappingReads = 0
+    let current = { generation: 'generation-1', registrationId: 'private-registration', clientId: 'private-client', subject: 'private-subject' }
     mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
       createCentralAuth: async () => {
         opens++
         return {
-          binding: async () => { bindings++; return { generation: 'current', registrationId: 'registration', clientId: 'client', subject: 'subject' } },
+          binding: async () => { bindings++; return { ...current } },
           resolve: async ({ expectedGeneration }) => {
             resolutions++
-            assert.equal(expectedGeneration, 'current')
-            return { generation: 'current', registrationId: 'registration', accessToken: 'fixture-access', epoch: 0, expiresAt: Date.now() + 3600000 }
+            assert.equal(expectedGeneration, current.generation)
+            return { generation: current.generation, registrationId: current.registrationId, accessToken: 'fixture-access', epoch: 0, expiresAt: Date.now() + 3600000 }
           },
         }
       },
     } })
     const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
-    const stopBeforeSpawn = new Error('fixture: admitted; do not spawn Pi')
-    for (let admission = 1; admission <= 2; admission++) {
-      const runtime = createPiRuntime({ sessions: { get: () => ({ header: { cwd: '/work' } }) } },
-        { sessionId: 'pi-test', modelRegistryDir: '/registry', modelRoute: { provider: 'openai', model: 'fixture' }, pi: { centralAuthentication: true } },
-        { mappings: { get: () => ({ storedId: 'native-session' }) }, startPi: async () => { throw stopBeforeSpawn } }, () => {})
-      await assert.rejects(runtime.start(), error => error === stopBeforeSpawn)
-      assert.equal(opens, admission)
-      assert.equal(bindings, admission)
-      assert.equal(resolutions, admission)
-      runtime.dispose()
-    }
+    const identity = { clientId: current.clientId, subject: current.subject }
+    let saved = ${legacy ? "{ storedId: 'native-session', fingerprint: '', pending: false }" : 'undefined'}
+    const mappings = { get: () => { mappingReads++; return saved }, put: async (_id, value) => { writes++; saved = structuredClone(value) } }
+    const ctx = { sessions: { get: () => ({ header: { cwd: '/work' } }) }, sessionQuery: { readSession: async () => ({ events: [] }) } }
+    const config = { sessionId: 'pi-test', modelRegistryDir: '/private-registry', efforts: ['off'],
+      modelRoute: { provider: 'openai', model: 'fixture' }, pi: { centralAuthentication: true } }
+    const deps = { mappings, startPi: async () => ({
+      close() {}, onEvent: () => () => {},
+      request: async type => {
+        if (type === 'get_state') return { sessionId: saved.storedId, model: { provider: 'openai', id: 'fixture' }, thinkingLevel: 'off' }
+        if (type === 'get_entries') return { entries: [], leafId: null }
+        if (type === 'prompt') { prompts++; return { disposition: 'handled' } }
+      },
+    }) }
+    const request = { content: [{ type: 'text', text: 'hello' }] }
+    let runtime = createPiRuntime(ctx, config, deps, () => {})
+    await runtime.start()
+    assert.deepEqual(saved.accountIdentity, identity)
+    await runtime.submit(request)
+    assert.equal(prompts, 1)
+    current.generation = 'generation-2'
+    current.registrationId = 'private-replacement-registration'
+    await runtime.submit(request)
+    assert.equal(prompts, 2, 'same-account re-login stays usable')
+    runtime.dispose()
+    runtime = createPiRuntime(ctx, config, deps, () => {})
+    await runtime.start()
+    current.subject = 'different-private-subject'
+    const before = { resolutions, writes, prompts }
+    await assert.rejects(runtime.submit(request), error => {
+      assert.equal(error.code, 'auth/account-changed')
+      assert.equal(error.notDispatched, true)
+      assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+      const serialized = JSON.stringify({ ...error, message: error.message, stack: error.stack })
+      for (const secret of [identity.subject, current.subject, identity.clientId, current.registrationId, '/private-registry']) assert.equal(serialized.includes(secret), false)
+      return true
+    })
+    assert.deepEqual({ resolutions, writes, prompts }, before, 'mismatch never calls preflight or dispatches')
+    assert.deepEqual(saved.accountIdentity, identity)
+    runtime.dispose()
+    current = { ...current, subject: identity.subject, clientId: 'different-private-client' }
+    runtime = createPiRuntime(ctx, config, deps, () => {})
+    await assert.rejects(runtime.start(), { code: 'auth/account-changed' })
+    assert.equal(resolutions, before.resolutions)
+    runtime.dispose()
+
+    const stop = new Error('stop before native startup')
+    const beforeApiKey = { opens, bindings, resolutions, writes }
+    const readsBeforeApiKey = mappingReads
+    runtime = createPiRuntime(ctx, { ...config, pi: { centralAuthentication: false } },
+      { mappings, startPi: async () => { throw stop } }, () => {})
+    await assert.rejects(runtime.start(), error => error === stop)
+    assert.deepEqual({ opens, bindings, resolutions, writes }, beforeApiKey, 'API-key admission never opens or reads the auth store or writes a pin')
+    assert.equal(mappingReads, readsBeforeApiKey + 1, 'only startup reads the mapping; API-key admit returns without a read')
+    runtime.dispose()
   `
   await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
 })
