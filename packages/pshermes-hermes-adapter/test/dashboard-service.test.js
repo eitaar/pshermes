@@ -499,3 +499,36 @@ test('dashboard registry repair distinguishes rejected validation from committed
   assert.deepEqual(failed, { error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true } })
   assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), repaired)
 })
+
+test('dashboard re-admits the current registration on three sign-ins and refuses a changed identity', async t => {
+  const f = await fixture(t)
+  const request = routes(f.directory, { createAuth: f.createAuth, openBrowser() {} })
+  const login = () => request('login', { consent: true })
+  await login()
+  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
+  const first = await authority.admit()
+  await login(); await login()
+  assert.equal((await f.auth.status()).registrations.length, 1)
+  await request('logout', {})
+  assert.equal((await login()).body.registrations.length, 1)
+  assert.ok((await authority.admit()).registrationId === first.registrationId)
+  const before = await f.auth.status()
+  f.provider.subject = 'other'
+  assert.equal((await login()).status, 409)
+  assert.ok((await f.auth.status()).generation === before.generation)
+})
+
+test('dashboard requires an explicit listed choice when signed out with several accounts', async t => {
+  const f = await fixture(t)
+  const first = await f.login(); await f.login()
+  const request = routes(f.directory, { createAuth: f.createAuth, openBrowser() {} })
+  await request('logout', {})
+  assert.equal((await request('login', { consent: true })).status, 409)
+  for (const registrationId of ['unknown', 'constructor']) {
+    assert.equal((await request('login', { consent: true, registrationId })).status, 409)
+  }
+  const choice = await request('login', { consent: true, registrationId: first.active })
+  assert.equal(choice.status, 200)
+  assert.ok(choice.body.active === first.active)
+  assert.equal(choice.body.registrations.length, 2)
+})

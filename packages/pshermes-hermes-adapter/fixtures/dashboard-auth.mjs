@@ -73,6 +73,8 @@ export async function switchingHost(t) {
   const resolved = t.mock.method(f.auth, 'resolve')
   return { host, preflights, resolve, resolved, current: f.auth.binding, async login(account) {
     f.provider.subject = 'subject-' + account
+    // Provision a distinct identity explicitly; dashboard login now re-admits it.
+    await f.login()
     assert.equal((await request('login', { consent: true })).status, 200)
     return f.auth.binding()
   } }

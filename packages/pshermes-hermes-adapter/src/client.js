@@ -291,6 +291,10 @@ window.__ModuleLoader__.load({
                 ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
                 : '適用できません。実行中の処理が完了してから再試行してください'
               : '操作を完了できませんでした。入力と状態を確認してください')
+            if (path === 'auth/login' && response.status === 409) {
+              if (result.error === 'Choose an account in the dashboard to sign in.') message = '認証の一覧からログインするアカウントを選んでください'
+              if (result.error === 'Sign in with the same account as the selected registration.') message = '選択した登録と同じアカウントでログインしてください'
+            }
             if (path === 'registry' && Array.isArray(result.errors)) message += '\n' + result.errors.join('\n')
           }
           if (result.committed) message += `${message ? '\n' : ''}保存結果: ${result.committed === true ? '変更あり' : `YAML=${result.committed.yaml}, env=${result.committed.env}`}`
@@ -355,14 +359,16 @@ window.__ModuleLoader__.load({
         if (!value || Array.isArray(value) || typeof value !== 'object') { setError('モデル定義は JSON オブジェクトで入力してください'); return }
         return mutate(operation, { ...value, id: modelId })
       }
+      const chooseAccount = state?.auth?.state === 'signed-out' && state.auth.registrations.length > 1
       let content
       if (tab === 'Overview') content = jsxs('div', { children: [
         jsx('p', { children: `Registry: ${loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…'}` }),
         jsx('h3', { children: '未登録のキー' }), jsx('ul', { children: state?.incomplete?.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }),
         jsx('p', { children: `認証: ${loadError ? '未確認' : state?.auth?.state ?? '確認中…'}` }),
-        jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: `${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}` }, item.id)) }),
+        jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: [`${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}`,
+          chooseAccount && button('このアカウントでログイン', () => mutate('auth/login', { consent: true, registrationId: item.id }))] }, item.id)) }),
         jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
-        button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
+        !chooseAccount && button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
         jsx('ul', { children: runtimeLines }), button('レジストリを修復', openRepair),
         source !== null && form('Save registry', [jsx('p', { children: 'models.yml の内容（生のファイル）をそのまま編集します。キーは Providers の専用欄で登録してください' }),
           field('source', 'Registry YAML', source, setSource, 'textarea')], () => mutate('registry', { source })),

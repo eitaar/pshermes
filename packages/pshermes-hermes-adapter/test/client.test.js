@@ -751,3 +751,19 @@ test('dashboard keeps the previous acknowledgement while a new mutation stalls o
   await h.timers.at(-1).fn(); await h.flush()
   assert.doesNotMatch(textOf(h.render()), /保存しました|保存は完了しました/)
 })
+
+test('dashboard renders one account row per registration and offers a signed-out account choice', async t => {
+  const value = overview()
+  const row = n => ({ id: `private-${n}`, label: `ChatGPT ${n}`, connected: false })
+  value.auth.registrations = [row(1)]
+  const h = await dashboardHarness(t, async () => Response.json(value))
+  const rows = () => nodes(h.render()).filter(n => n.type === 'li' && textOf(n).includes('Disconnected'))
+  assert.equal(rows().length, 1)
+  value.auth.registrations.push(row(2)); await h.timers.at(-1).fn(); await h.flush()
+  assert.equal(rows().length, 2)
+  assert.ok(!textOf(h.render()).includes('private-'))
+  const choose = nodes(rows()[1]).find(n => n.type === 'button')
+  assert.ok(choose)
+  await choose.props.onClick()
+  assert.deepEqual(h.calls.find(c => c.options.method === 'POST').body, { consent: true, registrationId: row(2).id })
+})

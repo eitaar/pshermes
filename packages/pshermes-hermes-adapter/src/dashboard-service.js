@@ -58,16 +58,23 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
     path: `/api/pshermes/dashboard/auth/${operation}`, methods: ['POST'], requestBody: 'buffered',
     fetch: request => json(request, async input => {
       if (!input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => operation !== 'login' || key !== 'consent')
-        || (operation === 'login' && input.consent !== true)) {
+        || Object.keys(input).some(key => operation !== 'login' || !['consent', 'registrationId'].includes(key))
+        || (operation === 'login' && (input.consent !== true || (input.registrationId !== undefined && !text(input.registrationId))))) {
         return respond({ error: operation === 'login' ? 'Explicit consent is required' : 'Expected an empty JSON object' }, 400)
       }
       try {
         const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
         const before = await auth.status()
+        const registrations = before.registrations ?? []
+        const needsChoice = !before.active && registrations.length > 1
+        if (operation === 'login' && (input.registrationId !== undefined || needsChoice)
+          && !(needsChoice && registrations.some(row => row.id === input.registrationId))) {
+          return respond({ error: 'Choose an account in the dashboard to sign in.' }, 409)
+        }
         // The transaction checks this generation; a concurrent change is never retried.
         const status = operation === 'login'
-          ? await auth.login({ expectedGeneration: before.generation, onAuthorization: async url => {
+          ? await auth.login({ registrationId: before.active ?? input.registrationId ?? registrations[0]?.id,
+            expectedGeneration: before.generation, onAuthorization: async url => {
             const parsed = new URL(url)
             if (parsed.origin !== 'https://auth.openai.com' || parsed.pathname !== '/api/accounts/authorize'
               || parsed.username || parsed.password) throw authError('provider-invalid')
@@ -79,6 +86,7 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
         if (error?.code === 'auth/adoption-required') {
           return respond({ error: 'Authentication changed in another operation. Reload and try again.' }, 409)
         }
+        if (error?.code === 'auth/identity-mismatch') return respond({ error: 'Sign in with the same account as the selected registration.' }, 409)
         if (error?.code === 'auth/login-busy') return respond({ error: 'A sign-in is already in progress. Try again after it finishes.' }, 409)
         if (error?.code === 'auth/registration-missing') return respond({ error: 'No active registration. Reload the authentication status.' }, 409)
         return respond({ error: 'Authentication operation failed. Please try again.' }, 500)
