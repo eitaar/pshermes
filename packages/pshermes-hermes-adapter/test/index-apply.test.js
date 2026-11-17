@@ -3,17 +3,27 @@ import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 
 const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
-function wiring({ agents, backend = {}, connectGateway = async () => ({ close() {} }) } = {}) {
-  const block = source.match(/  const restartHermesBackend = [\s\S]*?ctx\.provide\('pshermesApplyEngine', applyEngine\)/)?.[0]
+function wiring({ agents, backend = {}, connectGateway = async () => ({ close() {} }), installDashboardService = () => {} } = {}) {
+  const block = source.match(/  const restartHermesBackend = [\s\S]*?(?=  \/\/ The managed route)/)?.[0]
   assert.ok(block, 'index exposes the apply engine through the Host service registry')
   const snapshot = { current: { unsetEnv: { KEY: undefined, REMOVED: undefined }, hermesEnvironment: { KEY: 'stale' } } }
   const options = new Function('ctx', 'snapshot', 'backend', 'connectGateway', 'config', 'randomBytes',
-    'registryDirectory', 'createApplyEngine', `let hermesEnvironment; ${block}; return { ...applyEngine, environment: () => hermesEnvironment }`)(
+    'registryDirectory', 'createApplyEngine', 'installDashboardService', `let hermesEnvironment; ${block}; return { ...applyEngine, environment: () => hermesEnvironment }`)(
     { get: () => agents, logger: () => ({}), provide: name => assert.equal(name, 'pshermesApplyEngine') },
     snapshot, backend, connectGateway, { hermesBinary: 'hermes' }, () => ({ toString: () => 'token' }),
-    '/registry', value => value)
+    '/registry', value => value, installDashboardService)
   return options
 }
+
+test('index installs dashboard routes with the canonical directory, snapshot and apply engine', () => {
+  const calls = []
+  const options = wiring({ installDashboardService: (ctx, input) => calls.push({ ctx, input }) })
+  assert.equal(calls.length, 1)
+  assert.equal(typeof calls[0].ctx.provide, 'function')
+  assert.equal(calls[0].input.directory, '/registry')
+  assert.equal(calls[0].input.snapshot, options.snapshot)
+  assert.equal(calls[0].input.applyEngine.deps, options.deps)
+})
 
 for (const [name, agents, idle] of [
   ['all runtimes idle', { list: () => [{ status: 'idle' }, { status: 'idle' }] }, true],

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { startBackend, discoverBackend } from './backend.js'
 import { createApplyEngine } from './apply-engine.js'
+import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
 import { openMappings } from './mapping.js'
@@ -90,7 +91,10 @@ export async function apply(ctx, config = {}) {
       if (typeof agents?.list !== 'function') return false
       return agents.list().every(agent => agent.status === 'idle')
     } } })
-  if (applyEngine) ctx.provide('pshermesApplyEngine', applyEngine)
+  if (applyEngine) {
+    ctx.provide('pshermesApplyEngine', applyEngine)
+    installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine })
+  }
   // The managed route is a native provider row, so the gateway runs in the user's own home with
   // the ambient environment: no projected home and no scrubbed-environment variant.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate }

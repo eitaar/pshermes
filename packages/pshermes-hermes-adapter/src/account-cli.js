@@ -8,7 +8,7 @@ const publicCodes = new Set(['arguments-invalid', 'consent-required', 'cancelled
   'owner-unknown', 'cutover-required', 'boot-changed', 'store-invalid', 'store-missing', 'unsafe-path',
   'registration-missing', 'identity-mismatch', 'adoption-required', 'provider-invalid', 'operation-failed', 'reauth-required'])
 
-async function openAuthorization(url) {
+export async function openOsBrowser(url) {
   const binary = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe')
     : process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open'
   const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url]
@@ -22,7 +22,7 @@ function display(status) {
 }
 
 export async function runAccountCommand({ operation, directory, registrationId, consent = false }, {
-  createAuth = createCentralAuth, openBrowser = openAuthorization, write = console.log, signal,
+  createAuth = createCentralAuth, openBrowser = openOsBrowser, write = console.log, signal,
 } = {}) {
   try {
     if (!['status', 'login', 'logout'].includes(operation) || typeof directory !== 'string' || !isAbsolute(directory)
