@@ -10,8 +10,12 @@ export function createApplyEngine({ directory, snapshot, deps }) {
     get piGeneration() { return piGeneration },
     async piSpawnVerified(generation) {
       if (applying || !piGeneration || generation !== piGeneration) return
+      const verified = snapshot.current
       const result = await clearPending(directory, 'pi', piPendingGeneration)
-      if (result.cleared) await deps.piSpawnVerified?.()
+      if (result.cleared && !applying && generation === piGeneration) {
+        snapshot.activate('pi', verified)
+        await deps.piSpawnVerified?.()
+      }
     },
     async requestApply() {
       if (applying) return { ok: false, error: 'Configuration apply is already running' }
@@ -33,6 +37,7 @@ export function createApplyEngine({ directory, snapshot, deps }) {
           }
         } catch { /* Failed activation keeps its hold; published Pi files remain usable. */ }
         snapshot.swap(fresh)
+        if (hermes === 'applied') snapshot.activate('hermes', snapshot.current)
         piPendingGeneration = generations.pi
         piGeneration++
         return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }

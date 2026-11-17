@@ -64,6 +64,7 @@ for (const modelRoute of [false, '', 0]) {
   test(`index Hermes mount selects the registry default for modelRoute=${JSON.stringify(modelRoute)}`, async () => {
     const prepared = configuration('A')
     const snapshot = createConfigurationSnapshot(prepared)
+    snapshot.swap(configuration('staged'))
     const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
     // Exercise the actual private mount closure without starting a native runtime.
     const mountSource = source.match(/const mount = (async options => \{[\s\S]*?\n  \})/)
@@ -114,4 +115,57 @@ test('configuration without a matching default returns undefined', () => {
   const prepared = configuration('A')
   prepared.registry.defaults.hermes = 'missing'
   assert.equal(createConfigurationSnapshot(prepared).current.defaultEntryFor('hermes'), undefined)
+})
+
+test('configuration snapshot keeps per-harness Active views distinct from staged publication', () => {
+  const snapshot = createConfigurationSnapshot(configuration('A'))
+  const startup = snapshot.current
+  const fresh = configuration('B')
+  snapshot.swap(fresh)
+  for (const harness of ['hermes', 'pi', 'dsh']) assert.equal(snapshot.activeFor(harness), startup)
+  snapshot.activate('hermes', snapshot.current)
+  assert.equal(snapshot.activeFor('hermes'), snapshot.current)
+  assert.equal(snapshot.activeFor('pi'), startup)
+  assert.equal(snapshot.activeFor('dsh'), startup)
+  snapshot.activate('pi', snapshot.current)
+  assertGeneration(snapshot.activeFor('pi'), fresh)
+})
+
+test('configuration snapshot refuses activation of stale or unpublished snapshots', () => {
+  const snapshot = createConfigurationSnapshot(configuration('A'))
+  const startup = snapshot.current
+  snapshot.swap(configuration('B'))
+  assert.throws(() => snapshot.activate('pi', startup), /published/)
+  assert.throws(() => snapshot.activate('hermes', {}), /published/)
+  assert.equal(snapshot.activeFor('pi'), startup)
+})
+
+test('legacy Active accessors preserve all original values and activation is a no-op', () => {
+  const snapshot = createConfigurationSnapshot(undefined)
+  const startup = snapshot.current
+  for (const harness of ['hermes', 'pi', 'dsh']) {
+    snapshot.activate(harness, startup)
+    assert.equal(snapshot.activeFor(harness), startup)
+    assert.equal(snapshot.activeFor(harness).entriesFor(harness), undefined)
+    assert.deepEqual(snapshot.activeFor(harness).catalogFor(harness), [])
+    assert.equal(snapshot.activeFor(harness).defaultEntryFor(harness), undefined)
+    assert.equal(snapshot.activeFor(harness).needsAuthentication('p', 'm', harness), false)
+  }
+  for (const field of ['piEnvironment', 'hermesEnvironment', 'unsetEnv']) assert.deepEqual(startup[field], {})
+  for (const field of ['piAgentDir', 'centralAuthenticationProvider']) assert.equal(startup[field], undefined)
+})
+
+for (const harness of ['hermes', 'pi']) test(`index ${harness} catalog and default accessors read only Active configuration`, async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  for (const [accessor, method] of [['getCatalog', 'catalogFor'], ['getDefaultEntry', 'defaultEntryFor']]) {
+    const snapshot = createConfigurationSnapshot(configuration('A'))
+    const expression = `() => snapshot.activeFor('${harness}').${method}('${harness}')`
+    assert.ok(source.includes(`${accessor}: ${expression}`), `index wires ${accessor} to the Active ${harness} view`)
+    const read = new Function('snapshot', `return (${expression})`)(snapshot)
+    const before = read()
+    snapshot.swap(configuration('B'))
+    assert.deepEqual(read(), before, 'staged publication cannot alter selection')
+    snapshot.activate(harness, snapshot.current)
+    assert.deepEqual(read(), snapshot.current[method](harness))
+  }
 })

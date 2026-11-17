@@ -7,17 +7,19 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
-  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact, holdGate }) {
+  harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact, holdGate,
+  getCatalog = () => catalog, getDefaultEntry = () => defaultEntry }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
   // The same wire model may reach one harness through several providers, so the provider belongs
   // to the identity: a model alone is only usable when exactly one entry serves it.
-  const routeFor = (model, provider) => catalog.find(entry => entry.model === model
+  const routeFor = (model, provider) => getCatalog().find(entry => entry.model === model
     && (provider === undefined || entry.provider === provider))
-  const ambiguous = model => catalog.filter(entry => entry.model === model).length > 1
+  const ambiguous = model => getCatalog().filter(entry => entry.model === model).length > 1
   const defaultRoute = () => {
-    const selected = defaultEntry === undefined ? undefined : routeFor(defaultEntry.model, defaultEntry.provider)
+    const entry = getDefaultEntry()
+    const selected = entry === undefined ? undefined : routeFor(entry.model, entry.provider)
     // A harness without a configured default keeps whatever its native configuration says.
     return selected === undefined ? undefined
       : { model: selected.model, provider: selected.provider, reasoningEffort: selected.reasoning?.efforts[0]?.id }
@@ -56,11 +58,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     await attach(sessionId, cwd, modelRoute)
     return { sessionId }
   }
-  const models = catalog.map(entry => ({ model: entry.model, harness, provider: entry.provider,
-    reasoning: { efforts: entry.reasoning?.efforts ?? [] } }))
   ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/models`, methods: ['GET'], requestBody: 'buffered',
-    fetch: () => Response.json({ models }, { headers: { 'cache-control': 'no-store' } }),
+    fetch: () => Response.json({ models: getCatalog().map(entry => ({ model: entry.model, harness, provider: entry.provider,
+      reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers: { 'cache-control': 'no-store' } }),
   }), `pshermes-${harness}.models-route`)
   ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/sessions`, methods: ['POST'], requestBody: 'buffered',

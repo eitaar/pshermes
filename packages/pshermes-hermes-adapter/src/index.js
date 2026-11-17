@@ -102,8 +102,8 @@ export async function apply(ctx, config = {}) {
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate }
   const handles = new Map()
   const mount = async options => {
-    const route = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
-    const selected = snapshot.current.entriesFor('hermes')?.find(entry =>
+    const route = options.modelRoute ? options.modelRoute : snapshot.activeFor('hermes').defaultEntryFor('hermes')
+    const selected = snapshot.activeFor('hermes').entriesFor('hermes')?.find(entry =>
       entry.provider === route?.provider && entry.model === route?.model)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
@@ -111,7 +111,7 @@ export async function apply(ctx, config = {}) {
     // provider must stop depending on the ChatGPT admission gate.
     const authenticationDeps = { ...deps, nativeSkillResolution: true, ...(authority === undefined ? {} : {
       authentication: authority,
-      managedAuthentication: route => snapshot.current.needsAuthentication(route?.provider, route?.model, 'hermes') }) }
+      managedAuthentication: route => snapshot.activeFor('hermes').needsAuthentication(route?.provider, route?.model, 'hermes') }) }
     const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
@@ -125,13 +125,13 @@ export async function apply(ctx, config = {}) {
     // An explicit route on the plugin row wins, then the conversation's own durable mapping,
     // then the registry default; with none of those it keeps whatever Hermes defaults to.
     const seat = config.modelRoute ?? storedSeat?.modelRoute
-      ?? snapshot.current.defaultEntryFor('hermes')
+      ?? snapshot.activeFor('hermes').defaultEntryFor('hermes')
     await mount({ ...config, modelRoute: seat })
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
-  await installConversations(ctx, config, { mappings, mount, holdGate, catalog: snapshot.current.catalogFor('hermes'),
-    defaultEntry: snapshot.current.defaultEntryFor('hermes'),
+  await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.activeFor('hermes').catalogFor('hermes'),
+    getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
@@ -149,10 +149,10 @@ export async function apply(ctx, config = {}) {
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
-    catalog: snapshot.current.catalogFor('pi'),
-    defaultEntry: snapshot.current.defaultEntryFor('pi'),
+    getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
+    getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),
     mount: async options => {
-      const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
+      const selected = snapshot.activeFor('pi').entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
         && entry.provider === options.modelRoute?.provider)
       const piOptions = { ...options, efforts: allowedEfforts(selected, 'pi'),
         get pi() { return config.pi },

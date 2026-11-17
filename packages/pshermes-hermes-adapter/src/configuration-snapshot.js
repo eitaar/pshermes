@@ -20,7 +20,18 @@ export function createConfigurationSnapshot(initial) {
       .find(entry => entry.provider === provider && entry.model === model)),
   })
   let current = build(initial)
-  return { get current() { return current }, swap(fresh) { current = build(fresh) } }
+  const active = new Map(['hermes', 'pi', 'dsh'].map(harness => [harness, current]))
+  return {
+    get current() { return current },
+    swap(fresh) { current = build(fresh) },
+    activeFor: harness => active.get(harness),
+    // Publication alone is not activation; callers must verify and clear this runtime's hold.
+    activate(harness, verified) {
+      if (initial === undefined) return
+      if (verified !== current) throw new Error('Activation requires the currently published snapshot')
+      active.set(harness, verified)
+    },
+  }
 }
 
 /** The reasoning levels one eligible model accepts on its own harness. */

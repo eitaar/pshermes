@@ -1666,7 +1666,7 @@ for (const recovery of ['turn-after-fresh-child', 'settings']) test(`Pi restarts
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-pi-generation-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const pi = { environment: { KEY: 'old-credential' } }
-  const engine = createApplyEngine({ directory, snapshot: { swap(fresh) { pi.environment = fresh.environments.pi } }, deps: {
+  const engine = createApplyEngine({ directory, snapshot: { activate() {}, swap(fresh) { pi.environment = fresh.environments.pi } }, deps: {
     isIdle: async () => true,
     prepare: async () => ({ environments: { hermes: {}, pi: { KEY: 'new-credential' } } }),
     publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
@@ -1751,7 +1751,7 @@ test('Pi refuses replacement after unconfirmed startup cleanup until process ter
   t.after(() => rm(directory, { recursive: true, force: true }))
   let terminated = false, confirmations = 0
   const verified = []
-  const engine = createApplyEngine({ directory, snapshot: { swap() {} }, deps: {
+  const engine = createApplyEngine({ directory, snapshot: { activate() {}, swap() {} }, deps: {
     isIdle: async () => true, prepare: async () => ({ environments: { hermes: {} } }),
     publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
   } })

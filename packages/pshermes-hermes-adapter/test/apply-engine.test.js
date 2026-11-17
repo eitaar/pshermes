@@ -15,7 +15,11 @@ async function fixture(t, overrides = {}) {
   for (const harness of ['hermes', 'pi', 'dsh']) await setPending(directory, harness, 'credential')
   const fresh = { environments: { hermes: { KEY: 'fresh' }, pi: { KEY: 'fresh-pi' } } }
   const calls = []
-  const snapshot = { current: { hermesEnvironment: { KEY: 'old' } }, swap(plan) {
+  const activated = []
+  const snapshot = { activate(harness, verified) {
+    assert.equal(verified, this.current)
+    activated.push(harness)
+  }, current: { hermesEnvironment: { KEY: 'old' } }, swap(plan) {
     assert.equal(plan, fresh)
     calls.push('swap')
     this.current = plan
@@ -33,7 +37,7 @@ async function fixture(t, overrides = {}) {
     piSpawnVerified: async () => { calls.push('pi-verified') },
     ...overrides,
   }
-  return { directory, fresh, calls, snapshot, deps, engine: createApplyEngine({ directory, snapshot, deps }) }
+  return { directory, fresh, calls, activated, snapshot, deps, engine: createApplyEngine({ directory, snapshot, deps }) }
 }
 
 test('apply engine refuses while busy without preparing, publishing or touching pending', async t => {
@@ -187,4 +191,35 @@ test('apply engine marks an unexpected post-publication failure as committed', a
   assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'snapshot unavailable', committed: true })
   await f.engine.piSpawnVerified(f.engine.piGeneration)
   assert.equal((await readPending(f.directory)).holds.pi, 'credential')
+})
+
+test('apply engine promotes only runtimes whose captured hold was verified clear', async t => {
+  const f = await fixture(t)
+  await f.engine.piSpawnVerified(0)
+  assert.deepEqual(f.activated, [])
+  await f.engine.requestApply()
+  assert.deepEqual(f.activated, ['hermes'])
+  const previousGeneration = f.engine.piGeneration
+  await setPending(f.directory, 'pi', 'model')
+  await f.engine.piSpawnVerified(previousGeneration)
+  assert.deepEqual(f.activated, ['hermes'], 'a newer hold prevents activation')
+  f.deps.restartHermesBackend = async () => ({ ok: true })
+  await f.engine.requestApply()
+  await f.engine.piSpawnVerified(previousGeneration)
+  assert.deepEqual(f.activated, ['hermes', 'hermes'], 'a stale child cannot activate the newer publication')
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.deepEqual(f.activated, ['hermes', 'hermes', 'pi'])
+})
+
+for (const outcome of ['failed', 'thrown', 'applied-hold-remains']) test(`apply engine does not promote Hermes on ${outcome}`, async t => {
+  const f = await fixture(t)
+  f.deps.restartHermesBackend = async () => {
+    if (outcome === 'thrown') throw new Error('restart failed')
+    if (outcome === 'applied-hold-remains') await setPending(f.directory, 'hermes', 'model')
+    return { ok: outcome !== 'failed' }
+  }
+  await f.engine.requestApply()
+  assert.deepEqual(f.activated, [])
+  await f.engine.piSpawnVerified(f.engine.piGeneration)
+  assert.deepEqual(f.activated, ['pi'], 'independent Pi verification never promotes Hermes or dsh')
 })
