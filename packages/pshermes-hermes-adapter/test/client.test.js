@@ -663,10 +663,11 @@ test('dashboard acknowledges a successful mutation even when its follow-up overv
 })
 
 test('dashboard acknowledges a successful mutation when a newer successful poll supersedes its read', async t => {
-  let finishFollowUp, afterMutation = false, reads = 0
+  let finishFollowUp, afterMutation = false, reads = 0, failing = false
   const h = await dashboardHarness(t, async (_url, options) => {
     if (options?.method === 'POST') { afterMutation = true; return Response.json({ state: 'stored' }) }
     if (afterMutation && ++reads === 1) return new Promise(resolve => { finishFollowUp = resolve })
+    if (failing) return new Response('unavailable', { status: 500 })
     return Response.json({ ...overview(), auth: { state: afterMutation ? 'stored' : 'signed-out', registrations: [] } })
   })
   const mutation = h.click('ChatGPT にログイン')
@@ -675,9 +676,18 @@ test('dashboard acknowledges a successful mutation when a newer successful poll 
   assert.match(textOf(h.render()), /認証: stored/)
   finishFollowUp(Response.json(overview()))
   await mutation
-  assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
+  assert.match(textOf(h.render()), /保存は完了しました/)
+  assert.doesNotMatch(textOf(h.render()), /最新の状態は未確認です/)
   assert.doesNotMatch(textOf(h.render()), /保存しました|認証: signed-out/)
   assert.equal(h.calls.filter(c => c.options.method === 'POST').length, 1)
+  failing = true
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
+  assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+  failing = false
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.match(textOf(h.render()), /Registry: Valid/)
+  assert.doesNotMatch(textOf(h.render()), /保存は完了しました|保存しました|最新の状態は未確認です/)
 })
 
 test('dashboard retains acknowledged operation history through failed polls until the next successful read', async t => {
@@ -718,4 +728,26 @@ test('dashboard transient overview failure keeps provider drafts mounted but dis
   status = 200
   await h.timers.at(-1).fn(); await h.flush()
   assert.equal(nodes(h.render()).find(n => n.props?.name === 'id').props.value, 'typed-provider')
+})
+
+test('dashboard keeps the previous acknowledgement while a new mutation stalls or returns unreadable JSON', async t => {
+  let mutations = 0, finishSecond
+  const h = await dashboardHarness(t, async (_url, options) => {
+    if (options?.method !== 'POST') return Response.json(overview())
+    if (++mutations === 1) return Response.json({ state: 'stored' })
+    return new Promise(resolve => { finishSecond = resolve })
+  })
+  await h.click('ChatGPT にログイン')
+  assert.match(textOf(h.render()), /保存しました/)
+  const second = h.click('ログアウト')
+  await h.flush()
+  assert.match(textOf(h.render()), /保存しました/, 'starting an operation is not an accepted overview read')
+  finishSecond(new Response('<html>unreadable</html>', { status: 200 }))
+  await second
+  assert.match(textOf(h.render()), /保存しました/, 'the previous acknowledged outcome survives an unconfirmed new operation')
+  assert.match(textOf(h.render()), /サーバーの応答を確認できませんでした。変更が保存されたか不明です/)
+  assert.equal(h.calls.filter(c => c.url.endsWith('/overview')).length, 2, 'no successful overview intervened')
+  assert.equal(mutations, 2, 'neither operation was retried')
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.doesNotMatch(textOf(h.render()), /保存しました|保存は完了しました/)
 })

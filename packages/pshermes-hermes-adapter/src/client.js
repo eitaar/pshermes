@@ -274,7 +274,7 @@ window.__ModuleLoader__.load({
       }, [])
       const mutate = async (path, body, providerId) => {
         if (submitting.current) return
-        submitting.current = true; setBusy(path); setError(''); setNotice(null)
+        submitting.current = true; setBusy(path); setError('')
         try {
           const response = await request(path, body)
           let result
@@ -303,7 +303,7 @@ window.__ModuleLoader__.load({
                 : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
           }
           if (response.ok) setNotice({ message, confirmed: !!latest })
-          else setError(message)
+          else { setNotice(null); setError(message) }
         } catch {
           setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてください（自動再試行しません）')
         } finally { submitting.current = false; setBusy('') }
@@ -400,7 +400,7 @@ window.__ModuleLoader__.load({
           jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt ? `最終取得成功: ${observedAt}` : 'まだ状態を取得できていません'}` }),
           error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
           notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children:
-            `${notice.confirmed && !loadError ? '保存しました。' : '保存は完了しました。'}${notice.message ? `\n${notice.message}\n` : ''}${notice.confirmed && !loadError
+            `${notice.confirmed && !loadError ? '保存しました。' : '保存は完了しました。'}${notice.message ? `\n${notice.message}\n` : ''}${state && !loadError
               ? 'Runtimes で適用状態を確認してください。' : '最新の状態は未確認です。再読み込みして確認してください。'}` }),
           busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), loadError !== 'この画面にアクセスできません' && content,
         ] })
