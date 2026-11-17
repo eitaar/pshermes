@@ -56,9 +56,12 @@ async function atomicWrite(directory, name, content) {
   } finally { await rm(file, { force: true }) }
 }
 
-async function storeProviderSecret(directory, secretEnv, value) {
+function validateProviderSecret(secretEnv, value) {
   if (!envKey(secretEnv) || missing(value) || /[\r\n\x00]/.test(value)
     || (value.includes('"') && value.includes("'"))) defect('secret', 'expected a nonempty single-line dotenv credential')
+}
+
+async function storeProviderSecret(directory, secretEnv, value) {
   const source = await read(directory, '.env', true)
   environment(source, 'adjacent .env')
   const lines = source.split(/\r?\n/).filter(line => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1] !== secretEnv)
@@ -69,9 +72,10 @@ async function storeProviderSecret(directory, secretEnv, value) {
   await atomicWrite(directory, '.env', output)
 }
 
-async function raiseCredentialHolds(directory, entries, providerIds) {
+async function raiseCredentialHolds(directory, entries, affectedKeys, addedProviderId) {
   for (const [harness, models] of Object.entries(entries)) {
-    if (models.some(entry => providerIds.includes(entry.providerId))) await setPending(directory, harness, 'credential')
+    if (models.some(entry => affectedKeys.includes(entry.definition.apiKeyEnv)
+      || entry.providerId === addedProviderId)) await setPending(directory, harness, 'credential')
   }
 }
 
@@ -91,32 +95,46 @@ export async function addProvider(directory, provider) {
     await atomicWrite(directory, 'models.yml', String(document))
   } catch (error) { return failure(error, 'provider') }
 
-  let env = false
+  let env = false, attempted = false, complete = definition.auth === 'chatgpt'
   if (hasSecret) {
-    try { await storeProviderSecret(directory, definition.apiKeyEnv, secret); env = true } catch {
+    try {
+      validateProviderSecret(definition.apiKeyEnv, secret)
+      attempted = true
+      await storeProviderSecret(directory, definition.apiKeyEnv, secret)
+      env = complete = true
+    } catch {
       // The YAML-first registration stays available for a secret-only retry.
     }
+  } else if (!complete) {
+    try { complete = !missing(environment(await read(directory, '.env', true), 'adjacent .env')[definition.apiKeyEnv]) } catch {
+      // An unreadable credential cannot establish registration completeness.
+    }
   }
-  try { await raiseCredentialHolds(directory, entries, [id]) } catch (error) {
+  try { await raiseCredentialHolds(directory, entries, attempted ? [definition.apiKeyEnv] : [], id) } catch (error) {
     return { ...failure(error, 'pending'), committed: { yaml: true, env } }
   }
-  return { ok: true, incomplete: !env && definition.auth !== 'chatgpt'
-    ? { providerId: id, secretEnv: definition.apiKeyEnv } : false }
+  return { ok: true, incomplete: complete ? false : { providerId: id, secretEnv: definition.apiKeyEnv },
+    ...(hasSecret && !env ? { committed: { yaml: true, env: false } } : {}) }
 }
 
 export async function writeProviderSecret(directory, secretEnv, value) {
-  let entries, providerIds
+  let entries
   try {
     const registry = parseRegistryDocument(await read(directory, 'models.yml')).toJS({ maxAliasCount: 0 })
     entries = validateDashboardDraft(registry, {})
-    providerIds = Object.entries(registry.providers).filter(([, provider]) => provider.apiKeyEnv === secretEnv).map(([id]) => id)
-    if (!envKey(secretEnv) || !providerIds.length) defect('secret', 'expected a registered provider credential key')
-    await storeProviderSecret(directory, secretEnv, value)
+    if (!envKey(secretEnv) || !Object.values(registry.providers).some(provider => provider.apiKeyEnv === secretEnv)) {
+      defect('secret', 'expected a registered provider credential key')
+    }
+    validateProviderSecret(secretEnv, value)
   } catch (error) { return failure(error, 'secret') }
-  try { await raiseCredentialHolds(directory, entries, providerIds) } catch (error) {
-    return { ...failure(error, 'pending'), committed: { yaml: false, env: true } }
+  let writeFailure
+  try { await storeProviderSecret(directory, secretEnv, value) } catch (error) { writeFailure = failure(error, 'secret') }
+  // A failed write cannot confirm commit; env:false still requires holds for uncertain live values.
+  const committed = { yaml: false, env: !writeFailure }
+  try { await raiseCredentialHolds(directory, entries, [secretEnv]) } catch (error) {
+    return { ...failure(error, 'pending'), committed }
   }
-  return { ok: true }
+  return writeFailure ? { ...writeFailure, committed } : { ok: true }
 }
 
 export async function readDashboardState(directory) {

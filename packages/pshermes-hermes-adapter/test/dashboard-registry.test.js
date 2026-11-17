@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Document } from 'yaml'
-import { mkdtemp, readFile, writeFile, rm, mkdir, readdir, symlink } from 'node:fs/promises'
+import fs, { mkdtemp, readFile, writeFile, rm, mkdir, readdir, symlink } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addProvider, writeProviderSecret, readDashboardState } from '../src/dashboard-registry.js'
@@ -52,6 +53,15 @@ async function fixture(t, draft = registry()) {
   return directory
 }
 const source = (directory, name) => readFile(join(directory, name), 'utf8')
+function failSecretRename(t, directory) {
+  const rename = fs.rename
+  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === join(directory, '.env')) throw new Error('forced secret replacement failure')
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+}
 
 // A credential edit to the second provider must not hold runtimes using only example.
 function referencedRegistry() {
@@ -77,6 +87,60 @@ test('addProvider with secret writes YAML then env, without returning the secret
   assert(!JSON.stringify({ result, state, yaml }).includes(secret))
   assert(!Object.hasOwn(state.registry.providers.second, 'secret'))
   assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+})
+
+test('addProvider rotates a shared key even when the new provider has no model references', async t => {
+  const directory = await fixture(t, referencedRegistry())
+  await writeFile(join(directory, '.env'), `${await source(directory, '.env')}SECOND_KEY='old'\n`)
+  const result = await addProvider(directory, { ...provider, id: 'third', secret })
+  assert.deepEqual(result, { ok: true, incomplete: false })
+  assert.equal(environment(await source(directory, '.env'), 'test').SECOND_KEY, secret)
+  const state = await readDashboardState(directory)
+  assert.deepEqual(state.incomplete, [])
+  assert.deepEqual(state.pending.holds, { pi: 'credential', hermes: 'credential', dsh: 'none' })
+})
+
+test('addProvider reuses a populated shared key without a secret write or rotation holds', async t => {
+  const directory = await fixture(t, referencedRegistry())
+  const before = `${await source(directory, '.env')}SECOND_KEY='existing'\n`
+  await writeFile(join(directory, '.env'), before)
+  assert.deepEqual(await addProvider(directory, { ...provider, id: 'third' }), { ok: true, incomplete: false })
+  assert.equal(await source(directory, '.env'), before)
+  const state = await readDashboardState(directory)
+  assert.deepEqual(state.incomplete, [])
+  assert.deepEqual(state.pending.holds, noHolds)
+})
+
+test('addProvider failed shared-key write still holds every referencing harness', async t => {
+  const directory = await fixture(t, referencedRegistry())
+  const before = `${await source(directory, '.env')}SECOND_KEY='old'\n`
+  await writeFile(join(directory, '.env'), before)
+  failSecretRename(t, directory)
+  assert.deepEqual(await addProvider(directory, { ...provider, id: 'third', secret }), {
+    ok: true, incomplete: { providerId: 'third', secretEnv: 'SECOND_KEY' }, committed: { yaml: true, env: false },
+  })
+  assert(parseRegistryDocument(await source(directory, 'models.yml')).toJS().providers.third)
+  assert.equal(await source(directory, '.env'), before)
+  const state = await readDashboardState(directory)
+  assert.deepEqual(state.incomplete, [])
+  assert.deepEqual(state.pending.holds, { pi: 'credential', hermes: 'credential', dsh: 'none' })
+  assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+})
+
+test('writeProviderSecret failed shared-key write still holds every referencing harness', async t => {
+  const draft = referencedRegistry()
+  draft.providers.third = { ...draft.providers.second }
+  const directory = await fixture(t, draft)
+  const before = `${await source(directory, '.env')}SECOND_KEY='old'\n`
+  await writeFile(join(directory, '.env'), before)
+  failSecretRename(t, directory)
+  const result = await writeProviderSecret(directory, 'SECOND_KEY', secret)
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.committed, { yaml: false, env: false })
+  assert.equal(await source(directory, '.env'), before)
+  assert.deepEqual((await readDashboardState(directory)).incomplete, [])
+  assert(!JSON.stringify(result).includes(secret))
+  assert.deepEqual((await readPending(directory)).holds, { pi: 'credential', hermes: 'credential', dsh: 'none' })
 })
 
 test('addProvider without secret retains YAML, leaves env untouched, and writeProviderSecret repairs incomplete', async t => {
@@ -137,7 +201,7 @@ test('addProvider env write failure retains the committed provider as incomplete
   const directory = await fixture(t)
   await rm(join(directory, '.env'))
   await mkdir(join(directory, '.env'))
-  assert.deepEqual(await addProvider(directory, { ...provider, secret }), { ok: true, incomplete })
+  assert.deepEqual(await addProvider(directory, { ...provider, secret }), { ok: true, incomplete, committed: { yaml: true, env: false } })
   assert(parseRegistryDocument(await source(directory, 'models.yml')).toJS().providers.second)
   assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
 })
@@ -149,7 +213,7 @@ test('incomplete addProvider still raises referencing holds after an absent or f
     const directory = await fixture(t, draft)
     const before = await source(directory, '.env')
     const result = await addProvider(directory, supplied ? { ...provider, secret: `${secret}\n` } : provider)
-    assert.deepEqual(result, { ok: true, incomplete })
+    assert.deepEqual(result, { ok: true, incomplete, ...(supplied ? { committed: { yaml: true, env: false } } : {}) })
     assert(!JSON.stringify(result).includes(secret))
     assert.equal(await source(directory, '.env'), before)
     assert.deepEqual((await readPending(directory)).holds, { pi: 'credential', hermes: 'credential', dsh: 'none' })
@@ -207,6 +271,8 @@ test('writeProviderSecret rejects invalid values and unknown keys without return
     try {
       const result = await writeProviderSecret(directory, key, value)
       assert.equal(result.ok, false)
+      assert.equal(result.committed, undefined)
+      assert.deepEqual((await readPending(directory)).holds, noHolds)
       assert(!JSON.stringify(result).includes(secret))
     } catch (error) {
       assert(!error.message.includes(secret))
