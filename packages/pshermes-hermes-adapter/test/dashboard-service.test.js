@@ -43,11 +43,12 @@ async function fixture(t) {
   let sequence = 0
   const authorization = 'https://auth.openai.com/api/accounts/authorize?code_challenge=fixture-verifier'
   const provider = {
-    async login({ onRegistration, onAuthorization }) {
-      const clientId = 'oaiapp_fixture_' + ++sequence
+    subject: 'subject-1',
+    async login({ registration, onRegistration, onAuthorization }) {
+      const clientId = registration?.clientId ?? 'oaiapp_fixture_' + ++sequence
       await onRegistration(clientId)
       await onAuthorization?.(authorization)
-      return { clientId, issuer: 'https://auth.openai.com', subject: 'subject-1', email: 'owner@example.test',
+      return { clientId, issuer: 'https://auth.openai.com', subject: provider.subject, email: 'owner@example.test',
         tokens: { accessToken: 'access-secret', refreshToken: 'refresh-secret', idToken: 'id-secret',
           expiresAt: now + 3600000, scopes: ['openid', 'chatgpt.tokens.use.direct'], earliestRefreshAt: null } }
     },
@@ -60,7 +61,7 @@ async function fixture(t) {
     assert.equal(options.directory, join(directory, '.pshermes-auth'))
     return auth
   }
-  const login = async () => auth.login({ expectedGeneration: (await auth.status()).generation })
+  const login = async registrationId => auth.login({ registrationId, expectedGeneration: (await auth.status()).generation })
   return { directory, auth, createAuth, login, provider, authorization, expire: () => { now += 3590000 } }
 }
 
@@ -129,7 +130,7 @@ for (const operation of ['login', 'logout']) test(`dashboard ${operation} genera
   const result = await request(operation, operation === 'login' ? { consent: true } : {})
   assert.equal(result.status, 409)
   redacted(result.body, true)
-  assert.match(result.body.error, /reload/i)
+  assert.deepEqual(result.body, { error: 'Authentication changed in another operation. Reload and try again.' })
   assert.equal(calls, 1)
   assert.equal((await f.auth.status()).state, 'stored')
 })
@@ -157,7 +158,8 @@ for (const method of ['admit', 'preflight']) test(`native ${method} rebinds gene
   const f = await fixture(t)
   const first = await f.login()
   const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  const second = await f.login()
+  const second = await f.login(first.active)
+  assert.equal(second.active, first.active)
   assert.notEqual(first.generation, second.generation)
   const result = await authority[method]()
   assert.equal(result.generation, second.generation)
@@ -171,7 +173,7 @@ test('native admission does not mutate previously issued credentials or cancel a
   const first = await f.login()
   const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
   const inFlight = await authority.admit()
-  const second = await f.login()
+  const second = await f.login(first.active)
   assert.equal((await authority.admit()).generation, second.generation)
   assert.equal(inFlight.generation, first.generation)
 })
@@ -192,7 +194,8 @@ for (const code of ['adoption-required', 'refresh-uncertain', 'login-required', 
     const authority = await initializeHostAuthentication('unused', { createAuth: async () => {
       opens++
       return {
-        status: async () => ({ state: 'stored', generation: String(++reads), active: 'fixture' }),
+        status: async () => ({ state: 'stored', generation: String(reads), active: 'fixture' }),
+        binding: async () => ({ generation: String(++reads), registrationId: 'fixture', clientId: 'fixture-client', subject: 'fixture-subject' }),
         resolve: async ({ expectedGeneration }) => {
           resolves++
           assert.equal(expectedGeneration, String(reads))
@@ -213,4 +216,73 @@ test('native admission after logout fails login-required, not adoption-required'
   const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
   await f.auth.logout({ expectedGeneration: signed.generation })
   await assert.rejects(authority.admit(), { code: 'auth/login-required' })
+})
+
+for (const [operation, code, message] of [
+  ['login', 'login-busy', 'A sign-in is already in progress. Try again after it finishes.'],
+  ['logout', 'registration-missing', 'No active registration. Reload the authentication status.'],
+]) test(`dashboard ${code} returns only the fixed allowlisted conflict body`, async () => {
+  const request = routes('unused', { createAuth: async () => ({
+    status: async () => ({ generation: 'private-generation' }),
+    [operation]: async () => { throw Object.assign(authError(code), { message: 'private-account-diagnostic' }) },
+  }) })
+  const result = await request(operation, operation === 'login' ? { consent: true } : {})
+  assert.equal(result.status, 409)
+  redacted(result.body, true)
+  assert.deepEqual(result.body, { error: message })
+})
+
+test('central binding is an exact private identity snapshot and performs no writes or lock acquisition', async t => {
+  const f = await fixture(t)
+  await assert.rejects(f.auth.binding(), { code: 'auth/login-required' })
+  const signed = await f.login()
+  const before = await fs.readFile(join(f.directory, '.pshermes-auth', 'state.json'), 'utf8')
+  for (const method of ['mkdir', 'writeFile', 'rename', 'open']) {
+    t.mock.method(fs, method, () => assert.fail(`binding must not call ${method}`))
+  }
+  const binding = await f.auth.binding()
+  assert.deepEqual(Object.keys(binding).sort(), ['clientId', 'generation', 'registrationId', 'subject'])
+  assert.deepEqual(binding, { generation: signed.generation, registrationId: signed.active,
+    clientId: 'oaiapp_fixture_1', subject: 'subject-1' })
+  assert.equal(await fs.readFile(join(f.directory, '.pshermes-auth', 'state.json'), 'utf8'), before)
+  assert.deepEqual((await fs.readdir(join(f.directory, '.pshermes-auth'))).sort(), ['state.json'])
+})
+
+for (const subject of ['subject-1', 'subject-2']) test(`native refuses new client with ${subject === 'subject-1' ? 'same' : 'different'} provider subject without retry`, async t => {
+  const f = await fixture(t)
+  await f.login()
+  const admitted = await f.auth.binding()
+  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
+  await authority.admit()
+  f.provider.subject = subject
+  await f.login()
+  const current = await f.auth.binding()
+  assert.notEqual(current.clientId, admitted.clientId)
+  assert.equal(current.subject === admitted.subject, subject === 'subject-1')
+  const resolve = t.mock.method(f.auth, 'resolve')
+  for (const method of ['admit', 'preflight']) {
+    await assert.rejects(authority[method](), error => {
+      assert.equal(error.code, 'auth/account-changed')
+      assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+      for (const value of [admitted.subject, admitted.clientId, admitted.registrationId,
+        current.subject, current.clientId, current.registrationId, f.directory]) assert(!error.message.includes(value))
+      return true
+    })
+  }
+  assert.equal(resolve.mock.callCount(), 2, 'one failed resolution per call, no replacement credential request')
+})
+
+test('native refuses a changed subject even when clientId is unchanged', async () => {
+  const original = { generation: 'first', registrationId: 'registration-a', clientId: 'same-client', subject: 'subject-a' }
+  let current = original
+  let resolves = 0
+  const authority = await initializeHostAuthentication('unused', { createAuth: async () => ({
+    binding: async () => ({ ...current }),
+    status: async () => ({ generation: current.generation, active: current.registrationId, state: 'stored' }),
+    resolve: async () => { resolves++; throw authError('adoption-required') },
+  }) })
+  current = { ...original, generation: 'second', subject: 'subject-b' }
+  await assert.rejects(authority.admit(), { code: 'auth/account-changed',
+    message: 'The signed-in account changed. Start an explicit new session to continue.' })
+  assert.equal(resolves, 1)
 })

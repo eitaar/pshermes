@@ -3,26 +3,25 @@ import { authError } from './central-auth-store.js'
 import { createCentralAuth } from './central-auth.js'
 import { createCredentialAuthority } from './central-request.js'
 
-/**
- * The credential boundary for every managed harness. What a caller is admitted under is
- * the account the auth store currently holds; nothing else about who is asking is
- * checked, because pshermes no longer keeps a record of who owned what when.
- */
+/** Native authorities may adopt a new generation only under their original verified identity. */
 async function open(directory, { createAuth = createCentralAuth } = {}) {
   const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
-  const bind = async () => {
-    const status = await auth.status()
-    if (status.state !== 'stored') throw authError(status.state === 'signed-out' ? 'login-required' : status.state)
-    return createCredentialAuthority({ binding: { generation: status.generation, registrationId: status.active }, auth })
-  }
-  let authority = await bind()
+  const admitted = Object.freeze(await auth.binding())
+  const bind = ({ generation, registrationId }) => createCredentialAuthority({ binding: { generation, registrationId }, auth })
+  let authority = bind(admitted)
   const resolve = async (method, options) => {
     try { return await authority[method](options) }
     catch (error) {
       if (error?.code !== 'auth/adoption-required') throw error
-      const replacement = await bind()
+      const current = await auth.binding()
+      if (current.clientId !== admitted.clientId || current.subject !== admitted.subject) {
+        throw Object.assign(authError('account-changed'), {
+          message: 'The signed-in account changed. Start an explicit new session to continue.',
+        })
+      }
+      const replacement = bind(current)
       authority = replacement
-      // Only the next resolution adopts the new account; issued credentials stay untouched.
+      // Issued credentials stay untouched; this retry can only adopt the same identity.
       return replacement[method](options)
     }
   }

@@ -4,6 +4,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { PassThrough, Writable } from 'node:stream'
 import { connectPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
@@ -38,6 +40,40 @@ for (const uncertain of [false, true]) {
     }
   })
 }
+
+test('Pi admission opens central authentication once per admission through the real native wrapper', async () => {
+  const program = `
+    import assert from 'node:assert/strict'
+    import { mock } from 'node:test'
+    let opens = 0, bindings = 0, resolutions = 0
+    mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
+      createCentralAuth: async () => {
+        opens++
+        return {
+          binding: async () => { bindings++; return { generation: 'current', registrationId: 'registration', clientId: 'client', subject: 'subject' } },
+          resolve: async ({ expectedGeneration }) => {
+            resolutions++
+            assert.equal(expectedGeneration, 'current')
+            return { generation: 'current', registrationId: 'registration', accessToken: 'fixture-access', epoch: 0, expiresAt: Date.now() + 3600000 }
+          },
+        }
+      },
+    } })
+    const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
+    const stopBeforeSpawn = new Error('fixture: admitted; do not spawn Pi')
+    for (let admission = 1; admission <= 2; admission++) {
+      const runtime = createPiRuntime({ sessions: { get: () => ({ header: { cwd: '/work' } }) } },
+        { sessionId: 'pi-test', modelRegistryDir: '/registry', modelRoute: { provider: 'openai', model: 'fixture' }, pi: { centralAuthentication: true } },
+        { mappings: { get: () => ({ storedId: 'native-session' }) }, startPi: async () => { throw stopBeforeSpawn } }, () => {})
+      await assert.rejects(runtime.start(), error => error === stopBeforeSpawn)
+      assert.equal(opens, admission)
+      assert.equal(bindings, admission)
+      assert.equal(resolutions, admission)
+      runtime.dispose()
+    }
+  `
+  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
+})
 
 const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
