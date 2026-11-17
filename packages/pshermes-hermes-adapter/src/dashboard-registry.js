@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto'
+import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { environment, parseRegistryDocument, validateRegistryDraft } from './model-configuration.js'
+import { defect, envKey } from './model-registry.js'
+import { readPending, setPending } from './pending-holds.js'
+
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const missing = value => typeof value !== 'string' || !value.trim()
+const failure = (error, location) => ({ ok: false, error: error.message?.startsWith('Model configuration: ')
+  ? error.message : `Model configuration: ${location}: could not update configuration` })
+
+async function read(directory, name, optional = false) {
+  try {
+    const file = join(directory, name)
+    const info = await lstat(file)
+    if (!info.isFile() || info.isSymbolicLink()) defect(name, 'expected regular file, not symlink')
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return ''
+    defect(name, 'cannot read regular configuration file')
+  }
+}
+
+function validateDashboardDraft(registry, secrets) {
+  const draft = structuredClone(registry)
+  const available = Object.assign(Object.create(null), secrets)
+  // Q51 permits incomplete YAML-first registrations; startup validation must still reject them.
+  for (const provider of Object.values(draft?.providers ?? {})) {
+    if (provider?.enabled !== false && envKey(provider?.apiKeyEnv) && missing(available[provider.apiKeyEnv])) {
+      available[provider.apiKeyEnv] = 'dashboard-missing-credential'
+    }
+  }
+  return validateRegistryDraft(draft, available)
+}
+
+async function atomicWrite(directory, name, content) {
+  if (await realpath(directory) !== resolve(directory)) defect(name, 'symlinked target directory is not supported')
+  const file = join(directory, `.pshermes-${randomUUID()}.tmp`)
+  const handle = await open(file, 'wx', 0o600)
+  try {
+    try {
+      if (process.platform === 'win32') {
+        const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+        const { stdout } = await promisify(execFile)(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
+        const sid = stdout.match(/S-1-[0-9-]+/)?.[0]
+        if (!sid) defect(name, 'cannot resolve current Windows user')
+        await promisify(execFile)(join(system32, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', `*${sid}:(F)`], { windowsHide: true })
+      }
+      await handle.writeFile(content, 'utf8')
+      await handle.sync()
+    } finally { await handle.close() }
+    await rename(file, join(directory, name))
+  } finally { await rm(file, { force: true }) }
+}
+
+async function storeProviderSecret(directory, secretEnv, value) {
+  if (!envKey(secretEnv) || missing(value) || /[\r\n\x00]/.test(value)
+    || (value.includes('"') && value.includes("'"))) defect('secret', 'expected a nonempty single-line dotenv credential')
+  const source = await read(directory, '.env', true)
+  environment(source, 'adjacent .env')
+  const lines = source.split(/\r?\n/).filter(line => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1] !== secretEnv)
+  while (lines.at(-1) === '') lines.pop()
+  lines.push(`${secretEnv}=${value.includes("'") ? '"' + value + '"' : "'" + value + "'"}`)
+  const output = `${lines.join('\n')}\n`
+  if (environment(output, 'adjacent .env')[secretEnv] !== value) defect('secret', 'dotenv roundtrip failed')
+  await atomicWrite(directory, '.env', output)
+}
+
+async function raiseCredentialHolds(directory, entries, providerIds) {
+  for (const [harness, models] of Object.entries(entries)) {
+    if (models.some(entry => providerIds.includes(entry.providerId))) await setPending(directory, harness, 'credential')
+  }
+}
+
+export async function addProvider(directory, provider) {
+  let id, definition, secret, hasSecret, entries
+  try {
+    if (!record(provider)) defect('provider', 'expected provider definition')
+    ;({ id, secret, ...definition } = provider)
+    hasSecret = Object.hasOwn(provider, 'secret')
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(id)
+      || ['__proto__', 'prototype', 'constructor'].includes(id)) defect('provider', 'provider IDs must be lowercase names')
+    if (definition.auth === 'chatgpt' && hasSecret) defect('provider', 'ChatGPT credentials come from the sign-in flow, not an API key')
+    const document = parseRegistryDocument(await read(directory, 'models.yml'))
+    if (document.hasIn(['providers', id])) defect('provider', 'duplicate provider ID')
+    document.setIn(['providers', id], definition)
+    entries = validateDashboardDraft(document.toJS({ maxAliasCount: 0 }), {})
+    await atomicWrite(directory, 'models.yml', String(document))
+  } catch (error) { return failure(error, 'provider') }
+
+  let env = false
+  if (hasSecret) {
+    try { await storeProviderSecret(directory, definition.apiKeyEnv, secret); env = true } catch {
+      // The YAML-first registration stays available for a secret-only retry.
+    }
+  }
+  try { await raiseCredentialHolds(directory, entries, [id]) } catch (error) {
+    return { ...failure(error, 'pending'), committed: { yaml: true, env } }
+  }
+  return { ok: true, incomplete: !env && definition.auth !== 'chatgpt'
+    ? { providerId: id, secretEnv: definition.apiKeyEnv } : false }
+}
+
+export async function writeProviderSecret(directory, secretEnv, value) {
+  let entries, providerIds
+  try {
+    const registry = parseRegistryDocument(await read(directory, 'models.yml')).toJS({ maxAliasCount: 0 })
+    entries = validateDashboardDraft(registry, {})
+    providerIds = Object.entries(registry.providers).filter(([, provider]) => provider.apiKeyEnv === secretEnv).map(([id]) => id)
+    if (!envKey(secretEnv) || !providerIds.length) defect('secret', 'expected a registered provider credential key')
+    await storeProviderSecret(directory, secretEnv, value)
+  } catch (error) { return failure(error, 'secret') }
+  try { await raiseCredentialHolds(directory, entries, providerIds) } catch (error) {
+    return { ...failure(error, 'pending'), committed: { yaml: false, env: true } }
+  }
+  return { ok: true }
+}
+
+export async function readDashboardState(directory) {
+  const pending = await readPending(directory)
+  try {
+    const registry = parseRegistryDocument(await read(directory, 'models.yml')).toJS({ maxAliasCount: 0 })
+    const secrets = environment(await read(directory, '.env', true), 'adjacent .env')
+    validateDashboardDraft(registry, secrets)
+    const incomplete = Object.entries(registry.providers)
+      .filter(([, provider]) => provider.enabled !== false && provider.auth !== 'chatgpt' && missing(secrets[provider.apiKeyEnv]))
+      .map(([providerId, provider]) => ({ providerId, secretEnv: provider.apiKeyEnv }))
+    return { valid: true, registry, incomplete, pending }
+  } catch {
+    return { valid: false, registry: null, incomplete: [], pending }
+  }
+}
