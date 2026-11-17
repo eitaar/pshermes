@@ -182,20 +182,18 @@ export function createRuntime(ctx, config, deps, emit) {
     // A caller arriving mid-startup must wait for the whole start, including the capability
     // advertisement, or it could prepare a session before the request handler is installed.
     if (connecting) return connecting
+    if (client && !client.closed && !backend?.exited?.()) {
+      const warm = client
+      admittedAccountIdentity = await admit(signal)
+      if (warm === client && !warm.closed && !backend?.exited?.()) return warm
+      return start(signal)
+    }
     if (deps.applyEngine?.applying) {
-      // A warm catalog uses its existing socket, never a reconnect during publication.
-      if (client && !client.closed && !backend?.exited?.()) {
-        const warm = client
-        admittedAccountIdentity = await admit(signal)
-        return warm
-      }
       await deps.applyEngine.waitForApply()
       return start(signal)
     }
     connecting = withRuntimeWork(deps.applyEngine, async () => {
       admittedAccountIdentity = await admit(signal)
-      // Warm commands and compaction need the same gate as a cold connection.
-      if (client && !client.closed && !backend?.exited?.()) return client
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -560,7 +558,7 @@ export function createRuntime(ctx, config, deps, emit) {
      * As with Pi, compaction rewrites native history, so the fingerprint is taken from a
      * verified read afterwards. A refusal keeps the view needing reconciliation.
      */
-    compact: () => withRuntimeWork(deps.applyEngine, async () => {
+    async compact() {
       await assertPendingAdmission(deps, 'hermes')
       const saved = mappings?.get(sessionId)
       if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
@@ -581,10 +579,10 @@ export function createRuntime(ctx, config, deps, emit) {
         const result = await connected.request('session.compress', { session_id: nativeSessionId })
         // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
         const fingerprint = historyFingerprint(await history(connected))
-        await mappings.update(sessionId, current => ({ ...current, fingerprint, pending: false }))
+        await mappings.update(sessionId, current => ({ ...current, fingerprint }))
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
-    }),
+    },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
     discard: () => withRuntimeWork(deps.applyEngine, async () => {
       const saved = mappings?.get(sessionId)
@@ -616,7 +614,7 @@ export function createRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     }, { wait: true }),
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
-    setModel: selection => withRuntimeWork(deps.applyEngine, async () => {
+    async setModel(selection) {
       await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       const model = selection?.model
@@ -700,8 +698,8 @@ export function createRuntime(ctx, config, deps, emit) {
         if (saved) await mappings.update(sessionId, current => ({ ...current, fingerprint: after.fingerprint }))
         return { ...config.modelRoute }
       } finally { running = false }
-    }),
-    setReasoning: effort => withRuntimeWork(deps.applyEngine, async () => {
+    },
+    async setReasoning(effort) {
       await assertPendingAdmission(deps, 'hermes')
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -723,7 +721,7 @@ export function createRuntime(ctx, config, deps, emit) {
         config.modelRoute = modelRoute
         return { reasoningEffort: effort }
       } finally { running = false }
-    }),
+    },
     /** The Hermes slash catalog for this conversation, minus its skill commands. */
     async listCommands() {
       if (disposed) return []

@@ -1,20 +1,9 @@
+import { applyWiring as wiring } from '../fixtures/apply-lease.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 
 const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
-function wiring({ agents, backend = {}, connectGateway = async () => ({ close() {} }), installDashboardService = () => {} } = {}) {
-  const block = source.match(/  const restartHermesBackend = [\s\S]*?(?=  \/\/ The managed route)/)?.[0]
-  assert.ok(block, 'index exposes the apply engine through the Host service registry')
-  const snapshot = { current: { unsetEnv: { KEY: undefined, REMOVED: undefined }, hermesEnvironment: { KEY: 'stale' } } }
-  const options = new Function('ctx', 'snapshot', 'backend', 'connectGateway', 'config', 'randomBytes',
-    'registryDirectory', 'createApplyEngine', 'installDashboardService', `let hermesEnvironment; ${block}; return { ...applyEngine, environment: () => hermesEnvironment }`)(
-    { get: () => agents, logger: () => ({}), provide: name => assert.equal(name, 'pshermesApplyEngine') },
-    snapshot, backend, connectGateway, { hermesBinary: 'hermes' }, () => ({ toString: () => 'token' }),
-    '/registry', value => value, installDashboardService)
-  return options
-}
-
 test('index installs dashboard routes with the canonical directory, snapshot and apply engine', () => {
   const calls = []
   const options = wiring({ installDashboardService: (ctx, input) => calls.push({ ctx, input }) })
@@ -72,4 +61,9 @@ test('index mounted Pi options read environment at spawn time rather than mount 
     { sessionId: 'pi' }, undefined, () => [], config)
   config.pi = { environment: { KEY: 'fresh' } }
   assert.deepEqual(options.pi.environment, { KEY: 'fresh' })
+})
+
+for (const name of ['mappings', 'piMappings']) test(`index apply refuses unknown native outcome in ${name} without a live agent`, async () => {
+  const applied = wiring({ agents: { list: () => [] }, [name]: { entries: () => [['view', { pending: true }]] } })
+  assert.equal(await applied.deps.isIdle(), false)
 })

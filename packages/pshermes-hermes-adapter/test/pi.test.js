@@ -2167,3 +2167,16 @@ for (const failure of [false, true]) test(`apply lease: startup blocks apply and
   assert.equal(f.restarts(), 0)
   assert.equal((await f.engine.requestApply()).ok, true)
 })
+
+for (const op of ['setModel', 'setReasoning', 'compact']) test(`direct Pi ${op} does not lease the async hold check`, async t => {
+  const f = await applyFixture(t); f.release()
+  const gate = Promise.withResolvers()
+  const h = host(undefined, { applyEngine: f.engine, holdGate: () => gate.promise })
+  t.after(() => h.runtime.dispose())
+  await h.runtime.start()
+  const operation = h.runtime[op](op === 'setModel' ? { model: 'other', provider: 'river', efforts: ['off'] } : 'off')
+  const apply = await f.engine.requestApply()
+  gate.resolve(); await operation
+  assert.equal(apply.ok, true)
+  assert.equal(f.restarts(), 1)
+})

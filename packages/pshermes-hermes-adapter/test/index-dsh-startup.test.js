@@ -23,7 +23,7 @@ async function start(t, directory, overrides = {}) {
     sessions: { get: () => ({ header: { cwd: 'fixture' } }) } }
   const ctx = { get: key => services[key], provide: (key, value) => { services[key] = value },
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => disposers.push(setup()), logger: () => ({ warn() {} }) }
-  const mappings = queuedMappings({ views: () => [], rememberView: async () => {} })
+  const mappings = queuedMappings({ entries: () => [], views: () => [], rememberView: async () => {} })
   mappings.close = () => {}
   const dependencies = { ...engine, ...pending, createConfigurationSnapshot, prepareModelConfiguration,
     openStartupLock: async () => ({ acquire() {}, release() {} }),

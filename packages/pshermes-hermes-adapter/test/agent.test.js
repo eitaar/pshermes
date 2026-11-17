@@ -1,4 +1,5 @@
-import { applyFixture } from '../fixtures/apply-lease.mjs'
+import { createApplyEngine } from '../src/apply-engine.js'
+import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -1479,4 +1480,50 @@ test('apply lease: Hermes admission during preparation cannot reach the native g
   assert.deepEqual(beforeRestart, [])
   assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
   assert.equal(f.restarts(), 1)
+})
+
+
+test('post-dispatch checkpoint failure blocks preparation and publication until verified idle discard', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-native-pending-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const shared = state()
+  let prepares = 0, publishes = 0, h
+  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [h.agent] }, mappings: { entries: () => [...shared.mapping] } })
+  const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  // Same failure as the checkpoint regression: prompt.submit has already reached the gateway.
+  h = await host(shared, { applyEngine: engine, lazyStart: true, mappings: {
+    get: id => shared.mapping.get(id), async put(id, value) {
+      if (value.checkpoint) throw new Error('checkpoint disk full')
+      shared.mapping.set(id, structuredClone(value))
+    },
+  } })
+  h.agent.followup(message('stream'))
+  await tick(); h.delta('partial'); await h.agent.whenIdle()
+  assert.equal(h.agent.status, 'idle')
+  assert.ok(shared.requests.some(r => r.method === 'prompt.submit'))
+  assert.equal(shared.mapping.get(sessionId).pending, true)
+  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /checkpoint disk full/)
+  const blocked = async () => {
+    const result = await engine.requestApply()
+    assert.deepEqual([prepares, publishes], [0, 0])
+    assert.equal(result.ok, false)
+  }
+  try { await blocked() } finally { await h.dispose() }
+  const recovery = { resumeBusy: true, lazyStart: true, applyEngine: engine }
+  h = await host(shared, recovery)
+  try {
+    await assert.rejects(h.discard(), /not idle/)
+    await blocked()
+  } finally { await h.dispose() }
+  h = await host(shared, { ...recovery, resumeBusy: false })
+  try {
+    await blocked()
+    assert.deepEqual(await h.discard(), { discarded: true })
+    assert.equal(shared.mapping.get(sessionId).pending, false)
+    assert.equal((await engine.requestApply()).ok, true)
+    assert.deepEqual([prepares, publishes], [1, 1])
+  } finally { await h.dispose() }
 })

@@ -307,7 +307,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
      * read afterwards rather than assumed unchanged. A refusal leaves the view needing
      * reconciliation instead of being rebaselined blind.
      */
-    compact: () => withRuntimeWork(deps.applyEngine, async () => {
+    async compact() {
       await assertPendingAdmission(deps, 'pi')
       const saved = mappings.get(id)
       if (saved?.pending || recoveryRequired) throw new Error('Pi has an unknown-outcome turn; recovery required before compaction')
@@ -326,10 +326,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
         }
         const result = await client.request('compact')
         const fingerprint = await history()
-        await mappings.update(id, current => ({ ...current, fingerprint, pending: false }))
+        await mappings.update(id, current => ({ ...current, fingerprint }))
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
-    }),
+    },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
     discard: () => withRuntimeWork(deps.applyEngine, async () => {
       const saved = mappings.get(id)
@@ -356,7 +356,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     }, { wait: true }),
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
-    setModel: selection => withRuntimeWork(deps.applyEngine, async () => {
+    async setModel(selection) {
       await assertPendingAdmission(deps, 'pi')
       // A route the previous attempt could not open must not be refused by that attempt's flag.
       const routeNow = route()
@@ -446,8 +446,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
         }
         return { ...modelRoute }
       } finally { running = false }
-    }),
-    setReasoning: effort => withRuntimeWork(deps.applyEngine, async () => {
+    },
+    async setReasoning(effort) {
       await assertPendingAdmission(deps, 'pi')
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       effort ??= allowed()[0]
@@ -473,7 +473,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         }
         return { reasoningEffort: effort }
       } finally { running = false }
-    }),
+    },
     submit: request => withRuntimeWork(deps.applyEngine, async () => {
       if (request.signal?.aborted) return
       await assertPendingAdmission(deps, 'pi')

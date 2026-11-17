@@ -78,6 +78,8 @@ export async function apply(ctx, config = {}) {
   await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
+  const piMappings = await openMappings(ctx, 'pi')
+  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
   let hermesEnvironment = { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }
   const backend = shareBackend(central
     ? (...args) => startBackend(...args, hermesEnvironment) : startBackend, discoverBackend)
@@ -96,7 +98,10 @@ export async function apply(ctx, config = {}) {
     deps: { restartHermesBackend, isIdle: async () => {
       const agents = ctx.get('agents')
       if (typeof agents?.list !== 'function') return false
+      // A lost adapter promise (or a disposed view) does not establish native settlement.
       return agents.list().every(agent => agent.status === 'idle')
+        && !mappings.entries().some(([, row]) => row.pending)
+        && !piMappings.entries().some(([, row]) => row.pending)
     } } })
   if (applyEngine) {
     ctx.provide('pshermesApplyEngine', applyEngine)
@@ -148,8 +153,6 @@ export async function apply(ctx, config = {}) {
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
-  const piMappings = await openMappings(ctx, 'pi')
-  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
   const changeStore = await openChangeStore(ctx)
   ctx.effect(() => () => changeStore.close(), 'pshermes-pi.changes')
   const changes = createPiChanges({ store: changeStore,

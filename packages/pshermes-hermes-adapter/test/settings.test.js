@@ -338,7 +338,7 @@ for (const unreadable of [false, true]) test(`hermes direct submit refuses ${unr
   assert.deepEqual(calls, ['hermes'])
 })
 
-for (const op of ['setModel', 'setReasoning', 'compact', 'runCommand']) test(`apply lease: direct Hermes ${op} protects the async hold check`, async t => {
+for (const op of ['setModel', 'setReasoning', 'compact', 'runCommand']) test(`apply lease: direct Hermes ${op} ${op === 'runCommand' ? 'protects' : 'does not lease'} the async hold check`, async t => {
   const f = await applyFixture(t); f.release()
   const barrier = Promise.withResolvers()
   const h = host({ applyEngine: f.engine, holdGate: () => barrier.promise, modelRoute: { model: 'old', provider: 'river' },
@@ -347,7 +347,7 @@ for (const op of ['setModel', 'setReasoning', 'compact', 'runCommand']) test(`ap
   const operation = h.runtime[op](op === 'setModel' ? { model: 'new', provider: 'river' } : op === 'setReasoning' ? 'off' : 'status')
   const apply = await f.engine.requestApply()
   barrier.resolve(); await operation
-  assert.equal(apply.ok, false); assert.equal(f.restarts(), 0)
+  assert.equal(apply.ok, op !== 'runCommand'); assert.equal(f.restarts(), op === 'runCommand' ? 0 : 1)
   assert.equal((await f.engine.requestApply()).ok, true)
 })
 
@@ -403,4 +403,28 @@ test('apply lease: aborted Hermes startup before a client exists cannot leak act
   assert.deepEqual(h.lifecycle, [])
   assert.equal(apply.ok, false)
   assert.equal((await f.engine.requestApply()).ok, true)
+})
+
+for (const op of ['readSettings', 'listCommands']) test(`warm Hermes ${op} neither vetoes nor waits for apply`, async t => {
+  const f = await applyFixture(t)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let pause = false
+  const h = host({ applyEngine: f.engine, saved: false, info: { model: 'warm' }, authentication: {
+    binding: async () => ({}), preflight: async () => { if (pause) { entered.resolve(); await release.promise } },
+  } })
+  t.after(() => h.runtime.dispose())
+  await h.runtime.listCommands()
+  pause = true
+  const inspection = h.runtime[op]()
+  await entered.promise
+  const apply = f.engine.requestApply()
+  // If inspection vetoes apply there will be no prepare signal.
+  const preparing = await Promise.race([apply.then(() => false), f.entered.then(() => true)])
+  release.resolve(); await inspection
+  const duringApply = await h.runtime[op]()
+  f.release()
+  assert.equal((await apply).ok, true)
+  assert.equal(preparing, true)
+  assert.ok(op === 'readSettings' ? duringApply.status === 'ready' : duringApply.length)
+  assert.deepEqual(h.lifecycle, ['startBackend', 'connectGateway'])
 })
