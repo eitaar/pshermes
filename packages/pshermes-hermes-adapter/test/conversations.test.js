@@ -437,6 +437,7 @@ async function appliedCatalog(t, harness, { failed = false, kind = 'model', conc
       [{ id: model, model, provider: 'river', reasoning: { high: 'high' } }]])),
     registry: { providers: {}, defaults: { hermes: model, pi: model, dsh: model }, runtimes: { pi: {} } },
     environments: { hermes: {}, pi: {} },
+    writes: [{ file: join(directory, 'dsh.yml'), content: model }],
   })
   const snapshot = createConfigurationSnapshot(configuration('old'))
   const fresh = configuration('new')

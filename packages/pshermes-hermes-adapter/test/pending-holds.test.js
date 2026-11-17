@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { admissionHoldMessage, clearPending, readPending, setPending } from '../src/pending-holds.js'
+import { admissionHoldMessage, clearPending, readPending, setPending, stageDshActivation } from '../src/pending-holds.js'
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-pending-'))
@@ -103,5 +103,32 @@ test('malformed pending generations fail closed', async t => {
   for (const generations of [null, [], 'bad', { pi: -1 }, { pi: 0.5 }, { pi: '1' }]) {
     await writeFile(join(directory, '.pshermes-pending.json'), JSON.stringify({ version: 1, holds: {}, generations }))
     await assert.rejects(readPending(directory), /invalid pending generation/)
+  }
+})
+
+test('dsh activation evidence survives raises and other-runtime clears; only its conditional clear consumes it', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'dsh', 'model')
+  const activation = { generation: 1, fingerprint: 'a'.repeat(64) }
+  await stageDshActivation(directory, activation.generation, activation.fingerprint)
+  await Promise.all([setPending(directory, 'dsh', 'credential'), clearPending(directory, 'pi', 0), clearPending(directory, 'hermes', 0)])
+  assert.deepEqual((await readPending(directory)).dshActivation, activation)
+  assert.deepEqual(await clearPending(directory, 'dsh', activation.generation), { cleared: false })
+  assert.equal((await readPending(directory)).holds.dsh, 'model')
+  assert.deepEqual((await readPending(directory)).dshActivation, activation)
+  await stageDshActivation(directory, 2, activation.fingerprint)
+  assert.deepEqual(await clearPending(directory, 'dsh', 2), { cleared: true })
+  assert.equal((await readPending(directory)).dshActivation, undefined)
+  assert.equal(JSON.parse(await readFile(join(directory, '.pshermes-pending.json'), 'utf8')).dshActivation, undefined)
+})
+
+test('malformed optional dsh activation evidence fails closed without a schema version change', async t => {
+  const directory = await fixture(t)
+  for (const dshActivation of [null, [], 'bad', {}, { generation: -1, fingerprint: 'a'.repeat(64) },
+    { generation: 0.5, fingerprint: 'a'.repeat(64) }, { generation: '1', fingerprint: 'a'.repeat(64) },
+    { generation: 1, fingerprint: 'bad' }, { generation: 1, fingerprint: 7 }]) {
+    await writeFile(join(directory, '.pshermes-pending.json'), JSON.stringify({ version: 1, holds: { dsh: 'model' }, dshActivation }))
+    await assert.rejects(readPending(directory), /invalid dsh activation evidence/)
+    await assert.rejects(clearPending(directory, 'dsh', 0), /invalid dsh activation evidence/)
   }
 })

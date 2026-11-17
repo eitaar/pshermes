@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { stringify } from 'yaml'
+import * as engine from '../src/apply-engine.js'
+import * as pending from '../src/pending-holds.js'
+import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
+import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
+import { installDshAuthentication } from '../src/dsh-auth.js'
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
+
+// Exercise the complete installed entry with Host services substituted, as in index-apply.test.js.
+const source = (await readFile(new URL('../src/index.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
+const body = source.slice(source.indexOf('export async function apply('), source.indexOf('\n/**\n * The seat'))
+  .replace('export async function apply', 'async function apply')
+async function start(t, directory, overrides = {}) {
+  let stream, frozenModels
+  const disposers = []
+  t.after(async () => { for (const dispose of disposers.reverse()) await dispose?.() })
+  const services = { credentials: { resolve: async () => undefined }, agents: { list: () => [], get: () => ({ status: 'running' }) },
+    sessions: { get: () => ({ header: { cwd: 'fixture' } }) } }
+  const ctx = { get: key => services[key], provide: (key, value) => { services[key] = value },
+    on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => disposers.push(setup()), logger: () => ({ warn() {} }) }
+  const mappings = queuedMappings({ views: () => [], rememberView: async () => {} })
+  mappings.close = () => {}
+  const dependencies = { ...engine, ...pending, createConfigurationSnapshot, prepareModelConfiguration,
+    openStartupLock: async () => ({ acquire() {}, release() {} }),
+    initializeHostAuthentication: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
+      binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),
+    hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
+    installDshAuthentication: (ctx, options) => { frozenModels = options.models; installDshAuthentication(ctx, options) },
+    guardDshAdmission: () => () => {}, registerHermesModelRoutes: async () => {},
+    shareBackend: () => ({ dispose() {} }), startBackend() {}, discoverBackend() {}, connectGateway() {},
+    installDashboardService() {}, installConversations: async () => ({ release() {} }),
+    openChangeStore: async () => ({ close() {} }), createPiChanges: () => ({}), createPiDeletion: () => ({}),
+    ...overrides }
+  await new Function(...Object.keys(dependencies), `${body}; return apply`)(...Object.values(dependencies))(ctx,
+    directory === undefined ? {} : { modelRegistryDir: directory })
+  return { frozenModels, async stream() {
+    let dispatched = false
+    for await (const _ of stream({ provider: 'openai', model: frozenModels[0], sessionId: 'session' }, async function* () { dispatched = true })) {}
+    return dispatched
+  } }
+}
+async function fixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-dsh-startup-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const pi = join(directory, 'pi'), hermes = join(directory, 'hermes'), dsh = join(directory, 'dsh.yml')
+  await mkdir(pi); await mkdir(hermes)
+  const registry = { version: 1,
+    providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' },
+      openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
+    models: { basic: { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } },
+      sol: { provider: 'openai', model: 'sol', exclude: ['pi', 'hermes'], capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
+    defaults: { pi: 'basic', hermes: 'basic', dsh: 'sol' },
+    runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }
+  const save = () => writeFile(join(directory, 'models.yml'), stringify(registry))
+  await save()
+  await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
+  await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
+  await pending.setPending(directory, 'dsh', 'model')
+  const snapshot = createConfigurationSnapshot(await prepareModelConfiguration(directory))
+  const applyEngine = engine.createApplyEngine({ directory, snapshot, deps: { isIdle: async () => true,
+    restartHermesBackend: async () => ({ ok: true }) } })
+  assert.equal((await applyEngine.requestApply()).ok, true)
+  return { directory, registry, save, dsh, applyEngine }
+}
+
+test('index dsh startup clears the staged hold after installation and managed streams resume', async t => {
+  const f = await fixture(t)
+  assert.ok((await pending.readPending(f.directory)).dshActivation, 'apply persists its dsh activation evidence')
+  let installations = 0
+  const host = await start(t, f.directory, { installConversations: async () => {
+    installations++
+    assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model', 'hold remains throughout installation')
+    return {}
+  } })
+  assert.equal(installations, 2)
+  assert.deepEqual(host.frozenModels, ['sol'])
+  assert.equal(Object.isFrozen(host.frozenModels), true)
+  const after = await pending.readPending(f.directory)
+  assert.equal(after.holds.dsh, 'none')
+  assert.equal(after.dshActivation, undefined, 'activation evidence is consumed atomically with the clear')
+  assert.equal(await host.stream(), true)
+})
+
+for (const timing of ['before startup', 'during installation']) test(`index dsh startup preserves a newer identical-projection hold ${timing}`, async t => {
+  const f = await fixture(t)
+  const staged = (await pending.readPending(f.directory)).dshActivation
+  assert.ok(staged, 'generation must be associated with publication, not sampled at restart')
+  if (timing === 'before startup') await pending.setPending(f.directory, 'dsh', 'credential')
+  let edited = false
+  const host = await start(t, f.directory, { installConversations: async () => {
+    if (timing === 'during installation' && !edited) { edited = true; await pending.setPending(f.directory, 'dsh', 'credential') }
+    return {}
+  } })
+  const after = await pending.readPending(f.directory)
+  assert.equal(after.generations.dsh, staged.generation + 1)
+  assert.equal(after.holds.dsh, 'model')
+  assert.deepEqual(after.dshActivation, staged)
+  await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
+})
+
+test('index dsh startup does not clear a different configuration republished while Host was down', async t => {
+  const f = await fixture(t)
+  const staged = (await pending.readPending(f.directory)).dshActivation
+  assert.ok(staged, 'apply records the identity before a subsequent startup can republish')
+  f.registry.models.sol.model = 'different'
+  await f.save()
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const host = await start(t, f.directory)
+  assert.deepEqual(host.frozenModels, ['different'])
+  assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
+  assert.deepEqual((await pending.readPending(f.directory)).dshActivation, staged)
+  await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
+})
+
+test('index dsh startup refuses corrupt pending state before exposing managed services', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.directory, '.pshermes-pending.json'), '{')
+  await assert.rejects(start(t, f.directory, { installDashboardService: () => assert.fail('must not expose services') }), /pending: invalid JSON/)
+})
+
+test('index legacy startup does not read or clear pending state', async t => {
+  const unexpected = () => assert.fail('legacy startup must not touch canonical configuration')
+  await start(t, undefined, { prepareModelConfiguration: unexpected, readPending: unexpected, clearPending: unexpected })
+})
+
+test('index dsh startup preserves old pending files without activation evidence', async t => {
+  const f = await fixture(t)
+  const state = await pending.readPending(f.directory)
+  delete state.dshActivation
+  await writeFile(join(f.directory, '.pshermes-pending.json'), JSON.stringify(state))
+  const host = await start(t, f.directory)
+  assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
+  await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
+})
+
+for (const failure of ['preflight mismatch', 'unreadable registry', 'installation', 'clear']) test(`index dsh startup fails closed on ${failure}`, async t => {
+  const f = await fixture(t)
+  const overrides = {}
+  if (failure === 'preflight mismatch') await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: sol', 'model: other'))
+  if (failure === 'unreadable registry') await rm(join(f.directory, 'models.yml'))
+  if (failure === 'installation') overrides.installConversations = async () => { throw new Error('installation failed') }
+  if (failure === 'clear') overrides.clearPending = async () => { throw new Error('clear failed') }
+  await assert.rejects(start(t, f.directory, overrides), {
+    'preflight mismatch': /native files differ/, 'unreadable registry': /registry: cannot read/,
+    installation: /installation failed/, clear: /clear failed|could not clear dsh activation/,
+  }[failure])
+  assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
+})

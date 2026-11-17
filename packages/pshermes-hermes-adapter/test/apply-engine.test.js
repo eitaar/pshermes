@@ -13,7 +13,8 @@ async function fixture(t, overrides = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-apply-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   for (const harness of ['hermes', 'pi', 'dsh']) await setPending(directory, harness, 'credential')
-  const fresh = { environments: { hermes: { KEY: 'fresh' }, pi: { KEY: 'fresh-pi' } } }
+  const fresh = { environments: { hermes: { KEY: 'fresh' }, pi: { KEY: 'fresh-pi' } },
+    writes: [{ file: join(directory, 'dsh.yml'), content: 'staged configuration' }] }
   const calls = []
   const activated = []
   const snapshot = { activate(harness, verified) {
@@ -222,4 +223,15 @@ for (const outcome of ['failed', 'thrown', 'applied-hold-remains']) test(`apply 
   assert.deepEqual(f.activated, [])
   await f.engine.piSpawnVerified(f.engine.piGeneration)
   assert.deepEqual(f.activated, ['pi'], 'independent Pi verification never promotes Hermes or dsh')
+})
+
+test('apply engine reports a committed failure when staging dsh evidence fails after publication', async t => {
+  const f = await fixture(t)
+  f.deps.publish = async () => { await writeFile(join(f.directory, '.pshermes-pending.json'), '{') }
+  assert.deepEqual(await f.engine.requestApply(), {
+    ok: false, committed: true, error: 'Model configuration: pending: could not stage dsh activation',
+  })
+  assert.deepEqual(f.calls, ['prepare'], 'no restart or snapshot activation after a failed stage')
+  assert.equal(f.engine.piGeneration, 0)
+  await assert.rejects(readPending(f.directory), /invalid JSON/)
 })

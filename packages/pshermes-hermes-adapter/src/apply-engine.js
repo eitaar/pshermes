@@ -1,5 +1,11 @@
+import { createHash } from 'node:crypto'
 import { prepareModelConfiguration, publishModelConfiguration } from './model-configuration.js'
-import { clearPending, readPending } from './pending-holds.js'
+import { clearPending, readPending, stageDshActivation } from './pending-holds.js'
+
+/** Hash exact publication bytes and their targets, not a second model projection. */
+export function publishedConfigurationIdentity(writes) {
+  return createHash('sha256').update(JSON.stringify(writes.map(({ file, content }) => [file, content]))).digest('hex')
+}
 
 /** Publish once; only verified runtime activation earns release of its captured hold. */
 export function createApplyEngine({ directory, snapshot, deps }) {
@@ -28,6 +34,7 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         const fresh = await (deps.prepare ?? prepareModelConfiguration)(directory)
         await (deps.publish ?? publishModelConfiguration)(fresh)
         committed = true
+        await stageDshActivation(directory, generations.dsh, publishedConfigurationIdentity(fresh.writes))
         let hermes = 'failed'
         try {
           const result = await deps.restartHermesBackend(fresh.environments.hermes)

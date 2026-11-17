@@ -35,7 +35,15 @@ export async function readPending(directory) {
   if (!Object.values(generations).every(value => Number.isSafeInteger(value) && value >= 0)) {
     defect('pending', 'invalid pending generations')
   }
-  return { version: 1, holds, generations }
+  const activation = parsed.dshActivation
+  if (activation !== undefined && (activation === null || typeof activation !== 'object' || Array.isArray(activation)
+    || !Number.isSafeInteger(activation.generation) || activation.generation < 0
+    || typeof activation.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(activation.fingerprint))) {
+    defect('pending', 'invalid dsh activation evidence')
+  }
+  return { version: 1, holds, generations, ...(activation === undefined ? {} : {
+    dshActivation: { generation: activation.generation, fingerprint: activation.fingerprint },
+  }) }
 }
 
 async function writePending(directory, pending) {
@@ -72,6 +80,17 @@ export async function setPending(directory, harness, kind) {
   })
 }
 
+/** Associate the published bytes with the generation captured before apply preflight. */
+export async function stageDshActivation(directory, generation, fingerprint) {
+  try {
+    await serialized(directory, async () => {
+      const pending = await readPending(directory)
+      pending.dshActivation = { generation, fingerprint }
+      await writePending(directory, pending)
+    })
+  } catch { defect('pending', 'could not stage dsh activation') }
+}
+
 /** Clears only after verified activation of the runtime's own configuration. */
 export async function clearPending(directory, harness, expectedGeneration) {
   if (!harnesses.includes(harness)) defect('pending', 'invalid runtime')
@@ -79,6 +98,7 @@ export async function clearPending(directory, harness, expectedGeneration) {
     const pending = await readPending(directory)
     if (expectedGeneration !== undefined && pending.generations[harness] !== expectedGeneration) return { cleared: false }
     pending.holds[harness] = 'none'
+    if (harness === 'dsh') delete pending.dshActivation
     await writePending(directory, pending)
     return { cleared: true }
   })

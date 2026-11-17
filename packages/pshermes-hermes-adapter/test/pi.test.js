@@ -1668,7 +1668,8 @@ for (const recovery of ['turn-after-fresh-child', 'settings']) test(`Pi restarts
   const pi = { environment: { KEY: 'old-credential' } }
   const engine = createApplyEngine({ directory, snapshot: { activate() {}, swap(fresh) { pi.environment = fresh.environments.pi } }, deps: {
     isIdle: async () => true,
-    prepare: async () => ({ environments: { hermes: {}, pi: { KEY: 'new-credential' } } }),
+    prepare: async () => ({ environments: { hermes: {}, pi: { KEY: 'new-credential' } },
+      writes: [{ file: join(directory, 'dsh.yml'), content: 'staged configuration' }] }),
     publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
   } })
   const spawned = [], used = [], verified = []
@@ -1752,7 +1753,8 @@ test('Pi refuses replacement after unconfirmed startup cleanup until process ter
   let terminated = false, confirmations = 0
   const verified = []
   const engine = createApplyEngine({ directory, snapshot: { activate() {}, swap() {} }, deps: {
-    isIdle: async () => true, prepare: async () => ({ environments: { hermes: {} } }),
+    isIdle: async () => true, prepare: async () => ({ environments: { hermes: {} },
+      writes: [{ file: join(directory, 'dsh.yml'), content: 'staged configuration' }] }),
     publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
   } })
   const options = { piSpawnGeneration: () => engine.piGeneration,

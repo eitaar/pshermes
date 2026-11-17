@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { startBackend, discoverBackend } from './backend.js'
-import { createApplyEngine } from './apply-engine.js'
+import { createApplyEngine, publishedConfigurationIdentity } from './apply-engine.js'
 import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
@@ -20,7 +20,7 @@ import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
-import { readPending, admissionHoldMessage } from './pending-holds.js'
+import { readPending, clearPending, admissionHoldMessage } from './pending-holds.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -45,12 +45,17 @@ export async function apply(ctx, config = {}) {
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
   let authority
+  const dshActivation = registryDirectory === undefined ? undefined : (await readPending(registryDirectory)).dshActivation
+  let dshActivationVerified = false
   const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
   const snapshot = createConfigurationSnapshot(central)
   if (central) {
     if (central.writes.some(output => output.content !== output.before)) {
       throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
     }
+    // These on-disk bytes also produced the snapshot's construction-frozen dsh model list.
+    dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
+      central.writes.map(({ file, before }) => ({ file, content: before })))
     if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
       authority = await initializeHostAuthentication(registryDirectory)
       const models = snapshot.current.chatgptModelsForDsh
@@ -178,6 +183,11 @@ export async function apply(ctx, config = {}) {
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
     mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
   }))
+  if (dshActivationVerified) {
+    // Installation succeeded; a later edit still wins inside the serialized conditional clear.
+    try { await clearPending(registryDirectory, 'dsh', dshActivation.generation) }
+    catch { throw new Error('Model configuration: pending: could not clear dsh activation') }
+  }
 }
 
 /**
