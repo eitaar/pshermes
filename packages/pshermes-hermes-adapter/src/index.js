@@ -102,11 +102,12 @@ export async function apply(ctx, config = {}) {
   const applyEngine = registryDirectory === undefined ? undefined : createApplyEngine({ directory: registryDirectory, snapshot,
     deps: { restartHermesBackend, isIdle: async () => {
       const agents = ctx.get('agents')
-      if (typeof agents?.list !== 'function') return false
+      if (typeof agents?.list !== 'function' || !agents.list().every(agent => agent.status === 'idle')) return false
       // A lost adapter promise (or a disposed view) does not establish native settlement.
-      return agents.list().every(agent => agent.status === 'idle')
-        && !mappings.entries().some(([id, row]) => row.pending && !inheritedHermes.has(id))
-        && !piMappings.entries().some(([id, row]) => row.pending && !isInheritedPiWorkOnly(id, row, inheritedPi, pendingChildren))
+      try {
+        return !mappings.entries().some(([id, row]) => row.pending && !inheritedHermes.has(id))
+          && !piMappings.entries().some(([id, row]) => row.pending && !isInheritedPiWorkOnly(id, row, inheritedPi, pendingChildren))
+      } catch { return false }
     } } })
   if (applyEngine) {
     ctx.provide('pshermesApplyEngine', applyEngine)

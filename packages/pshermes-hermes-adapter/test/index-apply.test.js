@@ -1,3 +1,4 @@
+import { createApplyEngine } from '../src/apply-engine.js'
 import { applyWiring as wiring } from '../fixtures/apply-lease.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -68,4 +69,15 @@ for (const name of ['mappings', 'piMappings']) test(`index apply refuses unknown
   const applied = wiring({ agents: { list: () => [] }, [name]: { entries: () => rows } })
   rows.push(['view', { pending: true }])
   assert.equal(await applied.deps.isIdle(), false)
+})
+
+for (const name of ['mappings', 'piMappings']) test(`index apply reports busy for unreadable ${name}`, async t => {
+  const table = { entries: () => [] }
+  const options = wiring({ agents: { list: () => [] }, [name]: table })
+  table.entries = () => { throw new Error('Cannot read /private/config/mappings.json') }
+  const prepare = t.mock.fn(), publish = t.mock.fn()
+  const engine = createApplyEngine({ ...options, deps: { ...options.deps, prepare, publish } })
+  assert.deepEqual(await engine.requestApply(), { ok: false, error: 'Managed runtimes must be idle before applying configuration' })
+  assert.equal(prepare.mock.callCount(), 0)
+  assert.equal(publish.mock.callCount(), 0)
 })
