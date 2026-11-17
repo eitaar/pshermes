@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { lstat, readFile } from 'node:fs/promises'
 import { createCentralAuth } from './central-auth.js'
 import { authError } from './central-auth-store.js'
 import { openOsBrowser } from './account-cli.js'
@@ -11,6 +12,28 @@ const text = value => typeof value === 'string' && value.trim().length > 0
 const modelFields = ['id', 'provider', 'model', 'name', 'capabilities', 'exclude', 'native']
 const modelInput = input => shape(input, modelFields) && text(input.id) && text(input.provider)
   && text(input.model) && shape(input.capabilities, ['input', 'contextWindow', 'maxTokens', 'reasoning'])
+
+const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
+const runtimes = ['hermes', 'pi', 'dsh']
+function registryDisplay(registry) {
+  if (!registry) return null
+  return {
+    providers: Object.fromEntries(Object.entries(registry.providers).map(([id, provider]) => [id, {
+      ...pick(provider, ['baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled']),
+      ...(provider.native ? { native: pick(provider.native, runtimes) } : {}),
+    }])),
+    models: Object.fromEntries(Object.entries(registry.models).map(([id, model]) => [id, {
+      ...pick(model, ['provider', 'model', 'name', 'exclude']),
+      capabilities: pick(model.capabilities, ['input', 'contextWindow', 'maxTokens', 'reasoning']),
+      ...(model.native ? { native: Object.fromEntries(runtimes.filter(h => model.native[h]).map(h => [h, {
+        ...pick(model.native[h], ['model']),
+        ...(model.native[h].reasoning ? { reasoning: pick(model.native[h].reasoning,
+          ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) } : {}),
+      }])) } : {}),
+    }])),
+    defaults: pick(registry.defaults, runtimes),
+  }
+}
 
 function display(status) {
   return { generation: status.generation, active: status.active, state: status.state,
@@ -79,7 +102,7 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
     ['overview', 'GET', null, async () => {
       const state = await readDashboardState(directory)
       const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
-      return respond({ registryValid: state.valid, incomplete: state.incomplete,
+      return respond({ registryValid: state.valid, registry: registryDisplay(state.registry), incomplete: state.incomplete,
         auth: display(await auth.status()), pending: state.pending.holds })
     }],
     ['providers', 'POST', input => shape(input, ['id', 'baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native', 'secret'])
@@ -108,13 +131,25 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
     ['defaults', 'POST', input => shape(input, ['harness', 'id']) && ['hermes', 'pi', 'dsh'].includes(input.harness)
       && typeof input.id === 'string', async input => resultResponse(await setRuntimeDefault(directory, input.harness, input.id))],
     ['registry', 'POST', input => shape(input, ['source']) && typeof input.source === 'string',
-      async input => resultResponse(await saveRegistry(directory, input.source))],
+      async input => {
+        const result = await saveRegistry(directory, input.source)
+        return result.ok ? resultResponse(result) : respond({ error: 'Registry repair failed.', errors: result.errors }, 400)
+      }],
     ['apply', 'POST', input => shape(input, []), async () => resultResponse(await applyEngine.requestApply(), true)],
   ]
   // dsh's Fetch seam is exact-path and GET/HEAD/POST only; IDs travel in JSON, never route templates.
   for (const [path, method, valid, handle] of routes) ctx.effect(() => ctx.connection.fetch.register({
-    path: `/api/pshermes/dashboard/${path}`, methods: [method], requestBody: 'buffered',
+    path: `/api/pshermes/dashboard/${path}`, methods: path === 'registry' ? ['GET', 'POST'] : [method], requestBody: 'buffered',
     async fetch(request) {
+      if (path === 'registry' && request.method === 'GET') {
+        // Owner-only repair exception: raw source may contain hand-pasted secrets; never return it on any other route.
+        try {
+          const file = join(directory, 'models.yml')
+          const info = await lstat(file)
+          if (!info.isFile() || info.isSymbolicLink()) throw new Error('Not a regular file')
+          return respond({ source: await readFile(file, 'utf8') })
+        } catch { return respond({ error: 'Cannot read registry file. Please try again.' }, 500) }
+      }
       try {
         if (method === 'GET') return await handle()
         return await json(request, input => valid(input) ? handle(input) : respond({ error: 'Invalid request fields' }, 400))

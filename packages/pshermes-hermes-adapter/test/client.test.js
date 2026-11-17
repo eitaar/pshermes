@@ -29,12 +29,12 @@ async function load(harness = {}, fetch) {
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
     window: { __ModuleLoader__: { load: value => { entry = value } } },
-    fetch, AbortSignal, console, CSS: { escape: value => value },
+    fetch, AbortSignal, AbortController, setTimeout: harness.setTimeout ?? setTimeout, clearTimeout, console, CSS: { escape: value => value },
     document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { append() {} } },
   })
   const plugin = entry.factory(name => {
     if (!(name in runtime)) throw new Error(`Unexpected module ${name}`)
-    return name === 'react' ? { ...React, useState: initial => [
+    return name === 'react' ? harness.react ?? { ...React, useState: initial => [
       initial?.sessionId ? { sessionId: harness.settingsSessionId ?? initial.sessionId, value: harness.settings ?? null } : initial,
       () => {},
     ] } : runtime[name]
@@ -97,6 +97,7 @@ test('brand mark and name replace the shell fallbacks through the public brand s
     'sidebar.brand.mark:pshermes-hermes-brand', 'sidebar.brand.name:pshermes-hermes-harness',
     'conversation.session.header.actions:pshermes-owner', 'conversation.input.left:pshermes-settings',
     'sidebar.footer.action:pshermes-hermes-harness-rail',
+    'main:pshermes-dashboard', 'sidebar.panellist:pshermes-dashboard',
   ])
   assert.equal(h.renderMark().props.src, '/api/pshermes/hermes/brand.svg')
   assert.deepEqual(h.renderMark().props.width, 16)
@@ -517,3 +518,84 @@ for (const [answer, ok, pattern] of [[{ selected: { model: 'luna', provider: 'no
     h.dispose()
   })
 }
+
+const overview = () => ({ registryValid: true, incomplete: [{ providerId: 'new', secretEnv: 'NEW_KEY' }],
+  auth: { state: 'signed-out', active: null, registrations: [] }, pending: { hermes: 'model', pi: 'credential', dsh: 'model' },
+  registry: { providers: { new: { baseUrl: 'https://example.invalid', api: 'openai-completions', apiKeyEnv: 'NEW_KEY' } },
+    models: { 'new/basic': { provider: 'new', model: 'basic', capabilities: { input: ['text'], contextWindow: 1000, maxTokens: 100, reasoning: [] } } },
+    defaults: { hermes: 'new/basic', pi: 'new/basic', dsh: 'new/basic' } } })
+const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)]
+const textOf = tree => !tree || typeof tree === 'boolean' ? '' : typeof tree !== 'object' ? String(tree)
+  : [tree.props?.children].flat(Infinity).map(textOf).join(' ')
+async function dashboardHarness(t, respond = async () => Response.json(overview())) {
+  const states = [], refs = [], effects = [], cleanups = [], calls = [], timers = []
+  let cursor = 0, mounted = false
+  const react = {
+    useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], value => { states[i] = typeof value === 'function' ? value(states[i]) : value }] },
+    useRef(initial) { const i = cursor++; return refs[i] ??= { current: initial } },
+    useEffect(effect) { cursor++; if (!mounted) effects.push(effect) },
+  }
+  const h = await load({ react, setTimeout: (fn, delay) => { timers.push({ fn, delay }); return 0 } }, async (url, options) => {
+    calls.push({ url, options, body: options?.body && JSON.parse(options.body) })
+    return respond(url, options)
+  })
+  const panel = h.registrations.get('main:pshermes-dashboard')
+  assert.ok(panel, 'keyed main dashboard registered')
+  const render = () => { cursor = 0; const tree = panel.component({}); mounted = true; return tree }
+  render()
+  for (const effect of effects) cleanups.push(effect())
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)) }
+  await flush()
+  t.after(() => cleanups.forEach(cleanup => cleanup?.()))
+  const click = async label => {
+    const button = nodes(render()).find(n => n.type === 'button' && textOf(n) === label)
+    assert.ok(button, label); await button.props.onClick(); await flush()
+  }
+  return { ...h, render, click, calls, timers, flush }
+}
+
+test('dashboard registers a sized brand icon and keyed main, polls overview without raw source', async t => {
+  const h = await dashboardHarness(t)
+  const icon = h.registrations.get('sidebar.panellist:pshermes-dashboard')
+  assert.equal(icon.label(), 'pshermes')
+  assert.equal(icon.component({ size: 22 }).props.src, '/api/pshermes/hermes/brand.svg')
+  assert.equal(icon.component({ size: 22 }).props.width, 22)
+  assert.match(textOf(h.render()), /Registry: Valid.*new.*NEW_KEY.*signed-out.*hermes.*model.*pi.*credential.*dsh/s)
+  assert.equal(h.timers[0].delay, 5000)
+  await h.timers[0].fn(); await h.flush()
+  assert.equal(h.calls.length, 2)
+  for (const call of h.calls) { assert.equal(call.url, '/api/pshermes/dashboard/overview'); assert.equal(call.options.cache, 'no-store'); assert.ok(call.options.signal) }
+})
+
+test('dashboard login shows browser progress, posts consent once, and conflicts never retry', async t => {
+  let finish
+  const h = await dashboardHarness(t, async url => url.endsWith('/auth/login') ? new Promise(resolve => { finish = resolve }) : Response.json(overview()))
+  const pending = h.click('ChatGPT にログイン')
+  assert.match(textOf(h.render()), /ブラウザで認証を完了してください/)
+  finish(Response.json({ error: 'Authentication changed in another operation. Reload and try again.' }, { status: 409 }))
+  await pending
+  const call = h.calls.find(call => call.url.endsWith('/auth/login'))
+  assert.deepEqual(call.body, { consent: true }); assert.equal(call.options.method, 'POST')
+  assert.match(textOf(h.render()), /認証状態.*再読み込み.*再試行/)
+  assert.ok(nodes(h.render()).some(n => n.props?.role === 'alert'))
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.equal(h.calls.filter(call => call.url.endsWith('/auth/login')).length, 1)
+})
+
+test('dashboard apply distinguishes hold-remains, failed, pending Host restart and active', async t => {
+  let hermes = 'applied-hold-remains'
+  const h = await dashboardHarness(t, async url => Response.json(url.endsWith('/apply')
+    ? { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
+    : { ...overview(), pending: { hermes: hermes === 'applied' ? 'none' : 'model', pi: 'model', dsh: 'none' } }))
+  await h.click('Runtimes'); await h.click('Apply')
+  assert.match(textOf(h.render()), /適用は完了しましたが保留が残っています。次回の適用で解消されます/)
+  assert.match(textOf(h.render()), /次回Host再起動時に適用されます/)
+  assert.doesNotMatch(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active|Failed/)
+  hermes = 'failed'; await h.click('Apply')
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Failed/)
+  assert.match(textOf(h.render()), /Failed.*この画面.*再読み込み/s)
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/apply')).body, {})
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh')), /Pending/)
+  hermes = 'applied'; await h.click('Apply')
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active/)
+})

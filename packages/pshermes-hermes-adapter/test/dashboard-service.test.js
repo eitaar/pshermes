@@ -19,7 +19,7 @@ const base = dashboard + 'auth/'
 function routes(directory, deps) {
   const registered = new Map()
   const ctx = { effect: fn => fn(), connection: { fetch: { register(route) {
-    assert.deepEqual(route.methods, [routeMethods[route.path.slice(dashboard.length)]])
+    assert.deepEqual(route.methods, route.path.endsWith('/registry') ? ['GET', 'POST'] : [routeMethods[route.path.slice(dashboard.length)]])
     assert.equal(route.requestBody, 'buffered')
     registered.set(route.path, route)
   } } } }
@@ -307,7 +307,16 @@ const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'a
 // Fixed per-position allowlists: new fields at any depth fail, even if not named like a credential.
 function allowlistedData(body) {
   const schemas = {
-    '': ['error', 'ok', 'incomplete', 'committed', 'perRuntime', 'registryValid', 'auth', 'pending'],
+    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending'],
+    registry: ['providers', 'models', 'defaults'],
+    'registry.providers.*': ['baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native'],
+    'registry.providers.*.native': ['hermes', 'pi', 'dsh'],
+    'registry.models.*': ['provider', 'model', 'name', 'capabilities', 'exclude', 'native'],
+    'registry.models.*.capabilities': ['input', 'contextWindow', 'maxTokens', 'reasoning'],
+    'registry.models.*.native': ['hermes', 'pi', 'dsh'],
+    'registry.models.*.native.*': ['model', 'reasoning'],
+    'registry.models.*.native.*.reasoning': ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    'registry.defaults': ['hermes', 'pi', 'dsh'],
     incomplete: ['providerId', 'secretEnv'], 'incomplete[]': ['providerId', 'secretEnv'],
     committed: ['yaml', 'env'], perRuntime: ['hermes', 'pi', 'dsh'], pending: ['hermes', 'pi', 'dsh'],
     auth: ['generation', 'active', 'state', 'registrations'],
@@ -316,6 +325,11 @@ function allowlistedData(body) {
   const visit = (value, path) => {
     if (Array.isArray(value)) return value.forEach(item => visit(item, path + '[]'))
     if (!value || typeof value !== 'object') return
+    if (path === 'registry.providers' || path === 'registry.models') {
+      for (const item of Object.values(value)) visit(item, path + '.*')
+      return
+    }
+    if (/^registry\.models\.\*\.native\.(hermes|pi|dsh)$/.test(path)) path = 'registry.models.*.native.*'
     assert(schemas[path], `unexpected object at ${path}`)
     for (const key of Object.keys(value)) {
       assert(schemas[path].includes(key), `unexpected response field ${path}.${key}`)
@@ -341,7 +355,7 @@ async function dataFixture(t) {
   const registered = new Map()
   installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) {
     assert.equal(route.requestBody, 'buffered')
-    assert.deepEqual(route.methods, [routeMethods[route.path.slice(dashboard.length)]])
+    assert.deepEqual(route.methods, route.path.endsWith('/registry') ? ['GET', 'POST'] : [routeMethods[route.path.slice(dashboard.length)]])
     registered.set(route.path, route)
   } } } }, { directory: f.directory, applyEngine }, { createAuth: f.createAuth, openBrowser: async () => {} })
   assert.deepEqual([...registered.keys()].sort(), Object.keys(routeMethods).map(path => dashboard + path).sort())
@@ -365,12 +379,16 @@ test('dashboard overview reads current registry, incomplete credentials, holds a
   const f = await dataFixture(t)
   const first = await f.request('overview')
   assert.equal(first.registryValid, true)
+  const { providers, models, defaults } = dataRegistry()
+  assert.deepEqual(first.registry, { providers, models, defaults })
   assert.equal(first.auth.state, 'stored')
   assert.deepEqual(first.pending, { hermes: 'none', pi: 'none', dsh: 'none' })
   await f.request('providers', providerDefinition)
   assert.deepEqual((await f.request('overview')).incomplete, [{ providerId: 'second', secretEnv: 'SECOND_KEY' }])
   await fs.writeFile(join(f.directory, 'models.yml'), '{')
-  assert.equal((await f.request('overview')).registryValid, false)
+  const invalid = await f.request('overview')
+  assert.equal(invalid.registryValid, false)
+  assert.equal(invalid.registry, null)
 })
 
 test('dashboard provider and secret routes persist credentials without readback and resolve provider IDs', async t => {
@@ -486,4 +504,34 @@ test('dashboard response allowlist rejects future unnamed fields at every object
     { auth: { future: 'harmless' } }, { auth: { registrations: [{ future: 'harmless' }] } }]) {
     assert.throws(() => allowlistedData(body), /unexpected response field/)
   }
+})
+
+test('dashboard raw registry is an explicit owner repair exception, never leaked by other routes', async t => {
+  const f = await dataFixture(t)
+  const readSource = async (status = 200) => {
+    const response = await f.registered.get(dashboard + 'registry').fetch(new Request('http://localhost' + dashboard + 'registry'))
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const body = await response.json()
+    assert.deepEqual(Object.keys(body), status === 200 ? ['source'] : ['error'])
+    return body
+  }
+  assert.deepEqual(await readSource(), { source: JSON.stringify(dataRegistry()) })
+  const inline = 'inline-secret-owner-file-only'
+  const source = JSON.stringify({ ...dataRegistry(), apiKey: inline })
+  await fs.writeFile(join(f.directory, 'models.yml'), source)
+  // Explicit exception: only this owner-only GET returns the raw invalid file verbatim.
+  assert.deepEqual(await readSource(), { source })
+  const responses = [await f.request('overview'), await f.request('providers', providerDefinition, 400),
+    await f.request('providers/secret', { providerId: 'example', value: plantedKey }, 400),
+    await f.request('models', { id: 'example/new', ...modelDefinition }, 400),
+    await f.request('models/update', { id: 'example/basic', ...modelDefinition }, 400),
+    await f.request('models/remove', { id: 'example/basic' }, 400),
+    await f.request('defaults', { harness: 'pi', id: 'example/basic' }, 400),
+    await f.request('registry', { source }, 400), await f.request('apply'),
+    await f.request('auth/login', { consent: true }), await f.request('auth/logout')]
+  for (const body of responses) for (const value of [inline, plantedKey, plantedToken]) assert(!JSON.stringify(body).includes(value))
+  assert.ok(responses[7].errors.length)
+  await fs.rm(join(f.directory, 'models.yml'))
+  assert.deepEqual(await readSource(500), { error: 'Cannot read registry file. Please try again.' })
 })

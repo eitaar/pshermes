@@ -218,6 +218,175 @@ window.__ModuleLoader__.load({
         ] })
     }
 
+    function DashboardPanel() {
+      const [tab, setTab] = React.useState('Overview')
+      const [state, setState] = React.useState(null)
+      const [loadError, setLoadError] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [notice, setNotice] = React.useState('')
+      const [busy, setBusy] = React.useState('')
+      const [results, setResults] = React.useState({})
+      const [provider, setProvider] = React.useState({ id: '', baseUrl: '', api: 'openai-completions', apiKeyEnv: '' })
+      const [secret, setSecret] = React.useState({ providerId: '', value: '' })
+      const [modelId, setModelId] = React.useState('')
+      const [definition, setDefinition] = React.useState('{\n  "provider": "", "model": "",\n  "capabilities": { "input": ["text"], "contextWindow": 64000, "maxTokens": 4096, "reasoning": [] }\n}')
+      const [defaults, setDefaults] = React.useState({})
+      const [source, setSource] = React.useState(null)
+      const lifetime = React.useRef(null)
+      const submitting = React.useRef(false)
+      const revision = React.useRef(0)
+      const accessError = status => status === 401 || status === 403 ? 'この画面にアクセスできません' : ''
+      const request = (path, body) => fetch(`/api/pshermes/dashboard/${path}`, {
+        cache: 'no-store', signal: AbortSignal.any([lifetime.current.signal, AbortSignal.timeout(path === 'auth/login' ? 600_000 : 60_000)]),
+        ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      })
+      const refresh = async () => {
+        const current = ++revision.current
+        try {
+          const response = await request('overview')
+          if (!response.ok) throw new Error(accessError(response.status) || 'ダッシュボードを取得できませんでした')
+          const value = await response.json()
+          if (!lifetime.current.signal.aborted && current === revision.current) { setState(value); setLoadError('') }
+          return value
+        } catch (cause) {
+          if (!lifetime.current.signal.aborted && current === revision.current) setLoadError(cause.message === 'この画面にアクセスできません'
+            ? cause.message : 'ダッシュボードを取得できませんでした。再読み込みしてください')
+          return null
+        }
+      }
+      React.useEffect(() => {
+        const controller = new AbortController()
+        lifetime.current = controller
+        let timer
+        const poll = async () => {
+          await refresh()
+          if (!controller.signal.aborted) timer = setTimeout(poll, 5000)
+        }
+        void poll()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [])
+      const mutate = async (path, body, providerId) => {
+        if (submitting.current) return
+        submitting.current = true; setBusy(path); setError(''); setNotice('')
+        try {
+          const response = await request(path, body)
+          const result = await response.json().catch(() => ({}))
+          if (result.perRuntime) setResults(result.perRuntime)
+          let message = ''
+          if (!response.ok) {
+            message = accessError(response.status) || (result.committed
+              ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
+              : response.status === 409 ? path.startsWith('auth/')
+                ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
+                : '適用できません。実行中の処理が完了してから再試行してください'
+              : '操作を完了できませんでした。入力と状態を確認してください')
+            if (path === 'registry' && Array.isArray(result.errors)) message += '\n' + result.errors.join('\n')
+          }
+          if (result.committed) message += `${message ? '\n' : ''}保存結果: ${result.committed === true ? '変更あり' : `YAML=${result.committed.yaml}, env=${result.committed.env}`}`
+          const latest = await refresh()
+          if (providerId && (result.incomplete || result.committed?.env === false)) {
+            message += `${message ? '\n' : ''}${!latest?.registryValid
+              ? 'プロバイダは登録されましたが、キーの状態を確認できませんでした。ダッシュボードを再読み込みしてください'
+              : latest.incomplete.some(item => item.providerId === providerId)
+                ? 'プロバイダは登録されましたが、キーは登録されていません'
+                : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
+          }
+          if (response.ok) setNotice(message || '保存しました。Runtimes で適用状態を確認してください')
+          else setError(message)
+        } catch {
+          setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてください（自動再試行しません）')
+        } finally { submitting.current = false; setBusy('') }
+      }
+      const openRepair = async () => {
+        if (submitting.current) return
+        submitting.current = true; setBusy('registry-read'); setError('')
+        try {
+          const response = await request('registry')
+          if (!response.ok) { setError(accessError(response.status) || 'レジストリを読み込めませんでした。再試行してください'); return }
+          // Only the explicit raw-file repair editor may display source; never copy it into a secret field.
+          setSource((await response.json()).source)
+        } catch { setError('レジストリを読み込めませんでした。再試行してください') }
+        finally { submitting.current = false; setBusy('') }
+      }
+      const field = (name, label, value, onChange, type = 'text') => jsxs('label', { style: { display: 'grid', gap: '4px' }, children: [label,
+        jsx(type === 'textarea' ? 'textarea' : 'input', { name, 'aria-label': label, type: type === 'textarea' ? undefined : type,
+          value, required: true, autoComplete: 'off', spellCheck: false, rows: type === 'textarea' ? 8 : undefined,
+          onChange: event => onChange(event.target.value), style: { color: 'inherit', background: 'var(--dsw-alias-bg-base)', padding: '6px', border: '1px solid currentColor', borderRadius: '4px' } }),
+      ] }, name)
+      const button = (label, onClick) => jsx('button', { type: 'button', disabled: !!busy, onClick, children: label })
+      const form = (label, fields, submit) => jsxs('form', { 'aria-label': label,
+        onSubmit: event => { event.preventDefault(); return submit() }, style: { display: 'grid', gap: '10px', margin: '16px 0' },
+        children: [jsx('fieldset', { disabled: !!busy, style: { display: 'grid', gap: '10px' }, children: [jsx('legend', { children: label }), ...fields,
+          jsx('button', { type: 'submit', children: label })] })] })
+      const runtimeLines = ['hermes', 'pi', 'dsh'].map(harness => {
+        const hold = state?.pending?.[harness]
+        const applied = results[harness]
+        const status = applied === 'applied-hold-remains' ? 'Applied — Hold remains'
+          : applied === 'failed' ? 'Failed' : applied === 'pending-host-restart' || hold && hold !== 'none' ? 'Pending'
+            : hold === 'none' && ['applied', 'applied-at-next-spawn'].includes(applied) ? 'Active' : '未確認'
+        return jsxs('li', { 'data-runtime': harness, children: [
+          `${harness}: ${status} · hold: ${hold ?? '未確認'}`,
+          hold === 'credential' && ' — キー変更の適用待ちです。ダッシュボードで適用してください',
+          hold === 'model' && ' — モデル構成の適用待ちです',
+          applied === 'applied-hold-remains' && ' — 適用は完了しましたが保留が残っています。次回の適用で解消されます',
+          applied === 'applied-at-next-spawn' && ' — 次回の子プロセス起動時に適用されます',
+          harness === 'dsh' && (hold && hold !== 'none' || applied === 'pending-host-restart') && ' — 次回Host再起動時に適用されます',
+        ] }, harness)
+      })
+      const submitModel = operation => {
+        let value
+        try { value = JSON.parse(definition) } catch { setError('モデル定義は JSON オブジェクトで入力してください'); return }
+        if (!value || Array.isArray(value) || typeof value !== 'object') { setError('モデル定義は JSON オブジェクトで入力してください'); return }
+        return mutate(operation, { ...value, id: modelId })
+      }
+      let content
+      if (tab === 'Overview') content = jsxs('div', { children: [
+        jsx('p', { children: `Registry: ${state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…'}` }),
+        jsx('h3', { children: '未登録のキー' }), jsx('ul', { children: state?.incomplete?.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }),
+        jsx('p', { children: `認証: ${state?.auth?.state ?? '確認中…'}` }),
+        jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: `${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}` }, item.id)) }),
+        jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
+        button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
+        jsx('ul', { children: runtimeLines }), button('レジストリを修復', openRepair),
+        source !== null && form('Save registry', [jsx('p', { children: 'models.yml の内容（生のファイル）をそのまま編集します。キーは Providers の専用欄で登録してください' }),
+          field('source', 'Registry YAML', source, setSource, 'textarea')], () => mutate('registry', { source })),
+      ] })
+      if (tab === 'Providers') content = jsxs('div', { children: [
+        form('Add provider', Object.keys(provider).map(key => field(key, key, provider[key], value => setProvider(current => ({ ...current, [key]: value })))),
+          () => mutate('providers', provider, provider.id)),
+        form('Save secret', [field('providerId', 'Provider ID', secret.providerId, value => setSecret(current => ({ ...current, providerId: value }))),
+          field('value', 'API key（書き込み専用）', secret.value, value => setSecret(current => ({ ...current, value })), 'password')], () => {
+          const body = secret; setSecret(current => ({ ...current, value: '' })); return mutate('providers/secret', body, body.providerId)
+        }),
+      ] })
+      if (tab === 'Models') content = jsxs('div', { children: [
+        jsx('ul', { children: Object.entries(state?.registry?.models ?? {}).map(([id, model]) => jsx('li', { children:
+          button(id, () => { setModelId(id); setDefinition(JSON.stringify(model, null, 2)) }) }, id)) }),
+        field('modelId', 'Canonical model ID', modelId, setModelId), field('definition', 'Model definition (JSON)', definition, setDefinition, 'textarea'),
+        form('Add model', [], () => submitModel('models')), form('Update model', [], () => submitModel('models/update')),
+        form('Remove model', [], () => mutate('models/remove', { id: modelId })),
+        ...['hermes', 'pi', 'dsh'].map(harness => form(`Default ${harness}`, [jsxs('label', { children: [`${harness} default`,
+          jsx('select', { name: `default-${harness}`, value: defaults[harness] ?? state?.registry?.defaults?.[harness] ?? '',
+            onChange: event => setDefaults(current => ({ ...current, [harness]: event.target.value })), children:
+              Object.entries(state?.registry?.models ?? {}).filter(([, model]) => !model.exclude?.includes(harness)
+                && state.registry.providers[model.provider]?.enabled !== false).map(([id]) => jsx('option', { value: id, children: id }, id)) }),
+        ] })], () => mutate('defaults', { harness, id: defaults[harness] ?? state?.registry?.defaults?.[harness] ?? '' }))),
+      ] })
+      if (tab === 'Runtimes') content = jsxs('div', { children: [jsx('ul', { children: runtimeLines }),
+        jsx('p', { children: 'Failed はこの画面で観測した結果のみです。再読み込み後は保留状態のみ確認できます。保留なしでも未観測の適用は未確認です' }),
+        button('Apply', () => mutate('apply', {})),
+      ] })
+      return jsxs('section', { 'aria-label': 'pshermes dashboard', 'data-pshermes-dashboard': '',
+        style: { padding: '24px', overflow: 'auto', height: '100%', color: 'var(--dsw-alias-label-primary)', maxWidth: '960px', margin: '0 auto' }, children: [
+          jsx('h1', { children: 'pshermes' }), jsx('nav', { 'aria-label': 'Dashboard tabs', children: ['Overview', 'Providers', 'Models', 'Runtimes'].map(name =>
+            jsx('button', { type: 'button', 'aria-pressed': tab === name, onClick: () => setTab(name), children: name }, name)) }),
+          jsx('h2', { children: tab }), loadError && jsx('p', { role: 'alert', children: loadError }),
+          error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
+          notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children: notice }),
+          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), content,
+        ] })
+    }
+
     exports.inject = ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'modelDirectories']
     exports.apply = ctx => {
       // An owned conversation has no native dsh Agent, so dsh's own model selection cannot run on
@@ -392,6 +561,10 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'pshermes-hermes-harness-rail', inject: () => ({ onStart }),
       }, props => (props.wide ? null : jsx(HermesHarness, { ...props, rail: true }))))
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'pshermes-dashboard' }, DashboardPanel))
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist', id: 'pshermes-dashboard', order: 1, label: () => 'pshermes',
+      }, HermesMark))
     }
     return exports
   },
