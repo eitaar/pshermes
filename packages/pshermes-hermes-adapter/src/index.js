@@ -8,7 +8,7 @@ import { openMappings } from './mapping.js'
 import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
-import { createPiRuntime } from './pi-runtime.js'
+import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
@@ -84,6 +84,7 @@ export async function apply(ctx, config = {}) {
   const backend = shareBackend(central
     ? (...args) => startBackend(...args, hermesEnvironment) : startBackend, discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
+  const pendingChildren = new Map()
   const restartHermesBackend = async freshEnvironment => {
     hermesEnvironment = { ...snapshot.current.unsetEnv, ...freshEnvironment }
     try {
@@ -97,7 +98,7 @@ export async function apply(ctx, config = {}) {
   // Snapshot before exposing apply or mounting either harness; a remount is not a new Host lifetime.
   const pendingAtStartup = table => new Set(table.entries().filter(([, row]) => row.pending).map(([id]) => id))
   const inheritedHermes = pendingAtStartup(mappings)
-  const inheritedPi = pendingAtStartup(piMappings)
+  const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
   const applyEngine = registryDirectory === undefined ? undefined : createApplyEngine({ directory: registryDirectory, snapshot,
     deps: { restartHermesBackend, isIdle: async () => {
       const agents = ctx.get('agents')
@@ -105,7 +106,7 @@ export async function apply(ctx, config = {}) {
       // A lost adapter promise (or a disposed view) does not establish native settlement.
       return agents.list().every(agent => agent.status === 'idle')
         && !mappings.entries().some(([id, row]) => row.pending && !inheritedHermes.has(id))
-        && !piMappings.entries().some(([id, row]) => row.pending && !inheritedPi.has(id))
+        && !piMappings.entries().some(([id, row]) => row.pending && !isInheritedPiWorkOnly(id, row, inheritedPi, pendingChildren))
     } } })
   if (applyEngine) {
     ctx.provide('pshermesApplyEngine', applyEngine)
@@ -168,7 +169,6 @@ export async function apply(ctx, config = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  const pendingChildren = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
     getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
     getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),

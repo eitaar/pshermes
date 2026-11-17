@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stringify } from 'yaml'
 import * as engine from '../src/apply-engine.js'
+import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import * as pending from '../src/pending-holds.js'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
@@ -25,7 +26,7 @@ async function start(t, directory, overrides = {}) {
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => disposers.push(setup()), logger: () => ({ warn() {} }) }
   const mappings = queuedMappings({ entries: () => [], views: () => [], rememberView: async () => {} })
   mappings.close = () => {}
-  const dependencies = { ...engine, ...pending, createConfigurationSnapshot, prepareModelConfiguration,
+  const dependencies = { ...engine, ...pending, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
     openStartupLock: async () => ({ acquire() {}, release() {} }),
     initializeHostAuthentication: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
       binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),

@@ -40,6 +40,12 @@ const content = message => (Array.isArray(message.content) ? message.content : [
   .filter(part => part.type === 'text' || part.type === 'thinking')
   .map(part => ({ type: part.type === 'thinking' ? 'reasoning' : 'text', text: part.text ?? part.thinking ?? '' }))
 
+/** A startup-pending row is exempt only while no child of this Host is associated with it. */
+export function isInheritedPiWorkOnly(id, row, inheritedPending, pendingChildren) {
+  if (!row?.pending || !inheritedPending?.has(id) || pendingChildren.has(row.storedId)) return false
+  try { return inheritedPending.get(id)() === false } catch { return false }
+}
+
 /** A warm child per Pi conversation. Unknown outcomes are never replayed. */
 export function createPiRuntime(ctx, config, deps, emit) {
   const id = config.sessionId
@@ -64,6 +70,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   const closeDialogs = () => { for (const id of dialogs.keys()) removeDialog(id) }
   let client
+  // Mount may replace the live getter, never add an exemption not captured at startup.
+  if (deps.inheritedPending?.has(id)) deps.inheritedPending.set(id, () => Boolean(client))
   let opening
   let unresolvedCleanup
   let childGeneration
@@ -345,7 +353,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         // Explicit recovery must not reuse a failed startup or its closed child.
         await opening?.catch(() => {})
         // Only skip an unreachable predecessor. A failed recovery may already own a child of this Host.
-        const inheritedOnly = saved?.pending && deps.inheritedPending?.has(id) && !pendingChildren.has(saved.storedId) && !client
+        const inheritedOnly = isInheritedPiWorkOnly(id, saved, deps.inheritedPending, pendingChildren)
         if (!inheritedOnly && (saved?.pending || client)) {
           const retire = saved?.pending ? pendingChildren.get(saved.storedId) : client.closeAndWait?.bind(client)
           if (!retire) throw refuse('The previous Pi child exit cannot be verified; recovery is required')

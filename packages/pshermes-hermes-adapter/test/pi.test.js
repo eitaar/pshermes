@@ -2233,11 +2233,10 @@ test('Pi discard keeps unknown outcome if original process evidence is missing o
 
 
 for (const inherited of [true, false]) test(`Pi discard without exit evidence: ${inherited ? 'inherited' : 'current'} pending row`, async t => {
-  const inheritedPending = new Set()
+  const inheritedPending = new Map(inherited ? [['session-pshermes-pi-test', () => false]] : [])
   const h = host(undefined, { inheritedPending })
   t.after(() => h.runtime.dispose())
   h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
-  if (inherited) inheritedPending.add(h.id)
   await assert.rejects(h.submit(), /unknown/)
   if (!inherited) {
     await assert.rejects(h.runtime.discard(), /previous Pi child exit cannot be verified/)
@@ -2252,19 +2251,90 @@ for (const inherited of [true, false]) test(`Pi discard without exit evidence: $
   assert.equal(h.mappings.get(h.id).storedId, 'native-id')
 })
 
+async function inheritedRecovery(t, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'pi-recovery-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const id = 'session-pshermes-pi-test'
+  const row = { storedId: 'native-id', fingerprint: '', pending: true }
+  const shared = { events: [], native: [], mappings: new Map([[id, row]]), views: new Map() }
+  const pendingChildren = new Map()
+  const { inheritedPi: inheritedPending, deps: { isIdle } } = applyWiring({ agents: { list: () => [] },
+    piMappings: { entries: () => [...shared.mappings] }, pendingChildren })
+  let prepares = 0, publishes = 0
+  const applyEngine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  const mount = () => {
+    const h = host(shared, { ...options, applyEngine, inheritedPending, pendingChildren })
+    t.after(() => h.runtime.dispose())
+    return h
+  }
+  return { h: mount(), mount, inheritedPending, async checkApply(ok) {
+    const before = [prepares, publishes]
+    const result = await applyEngine.requestApply()
+    assert.deepEqual([prepares - before[0], publishes - before[1]], ok ? [1, 1] : [0, 0])
+    assert.equal(result.ok, ok)
+  } }
+}
+
 test('inherited Pi discard retry must retire a child started by this Host', async t => {
-  const inheritedPending = new Set()
-  const options = { inheritedPending, wrongModel: true, closeAndWait: () => { throw new Error('not retired') } }
-  const h = host(undefined, options)
-  t.after(() => h.runtime.dispose())
-  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
-  inheritedPending.add(h.id)
+  const { h, mount, inheritedPending, checkApply } = await inheritedRecovery(t, {
+    wrongModel: true, closeAndWait: () => { throw new Error('not retired') },
+  })
   await assert.rejects(h.runtime.discard(), /identity, selected model or idle state/)
   assert.equal(inheritedPending.has(h.id), true, 'failed recovery does not consume the exemption')
+  await checkApply(false) // After the discard lease is released: idle must still see the child.
   h.runtime.dispose()
-  const remount = host(h.shared, { inheritedPending, pendingChildren: h.pendingChildren })
-  t.after(() => remount.runtime.dispose())
+  await checkApply(false)
+  const remount = mount()
+  await checkApply(false)
   await assert.rejects(remount.runtime.discard(), /previous Pi child exit could not be verified/)
   assert.equal(remount.starts(), 0)
   assert.equal(h.mappings.get(h.id).pending, true)
+})
+
+test('inherited Pi recovery with undefined verifier blocks apply after remount', async t => {
+  const { h, mount, checkApply } = await inheritedRecovery(t, { wrongModel: true })
+  h.client.closeAndWait = undefined
+  await assert.rejects(h.runtime.discard(), /identity, selected model or idle state/)
+  assert.equal(h.pendingChildren.has('native-id'), true)
+  assert.equal(h.pendingChildren.get('native-id'), undefined)
+  h.runtime.dispose(); mount()
+  await checkApply(false)
+})
+
+test('inherited Pi recovery failure before acquiring a child does not block apply', async t => {
+  const { h, checkApply } = await inheritedRecovery(t, { startFailure: new Error('not spawned') })
+  await assert.rejects(h.runtime.discard(), /not spawned/)
+  assert.equal(h.pendingChildren.size, 0)
+  await checkApply(true)
+})
+
+test('inherited Pi recovery predicate observes an inspection client without a retirement entry', async t => {
+  const { h, checkApply } = await inheritedRecovery(t)
+  // start normally refuses a pending row; isolate the independent live-client check.
+  await h.mappings.update(h.id, row => ({ ...row, pending: false }))
+  await h.runtime.listCommands()
+  await h.mappings.update(h.id, row => ({ ...row, pending: true }))
+  assert.equal(h.pendingChildren.size, 0)
+  await checkApply(false)
+})
+
+test('inherited Pi recovery releases the getter only on commit; next unknown turn blocks apply', async t => {
+  const { h, inheritedPending, checkApply } = await inheritedRecovery(t, { promptFailure: true })
+  await h.runtime.discard()
+  assert.equal(inheritedPending.has(h.id), false)
+  await assert.rejects(h.submit(), /lost prompt response/)
+  assert.equal(h.mappings.get(h.id).pending, true)
+  await checkApply(false)
+})
+
+
+test('inherited Pi recovery blocks apply when the live-client getter throws', async t => {
+  const { h, inheritedPending, checkApply } = await inheritedRecovery(t)
+  inheritedPending.set(h.id, () => { throw new Error('client state unavailable') })
+  await checkApply(false)
+  await assert.rejects(h.runtime.discard(), /previous Pi child exit cannot be verified/)
+  assert.equal(h.starts(), 0)
 })
