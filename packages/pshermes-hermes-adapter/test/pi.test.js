@@ -1,4 +1,4 @@
-import { applyFixture } from '../fixtures/apply-lease.mjs'
+import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -130,6 +130,7 @@ for (const legacy of [false, true]) test(`Pi pins the admitted account across tu
 
 const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
+  const pendingChildren = options.pendingChildren ?? new Map()
   const id = 'session-pshermes-pi-test'
   const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
     efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}) }
@@ -203,11 +204,11 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
+    mappings, pendingChildren, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
     piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
-  return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
+  return { runtime, shared, frames, requests, mappings, id, emit, client, pendingChildren, starts: () => starts,
     ui: request => callbacks.onUI(request),
     submit: (signal) => runtime.submit({ requestId: 'r1', content: [{ type: 'text', text: 'hello' }], signal }),
     delta: text => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }),
@@ -755,7 +756,7 @@ test('Pi discard keeps an unknown prefix, closes the turn and re-allows the same
   const crashed = structuredClone(shared)
   first.runtime.dispose()
   await run
-  const second = host(crashed)
+  const second = host(crashed, { pendingChildren: first.pendingChildren })
   try {
     assert.equal((await second.runtime.readSettings()).recoveryRequired, true)
     await assert.rejects(second.runtime.setReasoning('high'), /recovery/)
@@ -809,7 +810,7 @@ test('Pi discard reconnects after a live child loss without replay and preserves
 })
 
 test('Pi discard recovers after a rejected normal startup without sending a prompt', async () => {
-  const h = host()
+  const h = host(undefined, { pendingChildren: new Map([['native-id', async () => {}]]) })
   h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
   try {
     await assert.rejects(h.runtime.listCommands(), /Previous Pi outcome is unknown/)
@@ -858,7 +859,7 @@ test('Pi discard never fabricates tool evidence, and refuses a call that only an
   const crashed = structuredClone(shared)
   first.runtime.dispose()
   await run
-  const second = host(crashed)
+  const second = host(crashed, { pendingChildren: first.pendingChildren })
   try {
     // Pi records tool calls only at settlement, so a crash mid-tool leaves no local evidence.
     await second.runtime.discard()
@@ -883,7 +884,7 @@ test('Pi discard refuses a call that only an assistant message advertised', { sk
     { seq: 902, type: 'assistant/message', data: { turn: 1, step: 1,
       message: { id: 'm', role: 'assistant', content: [{ type: 'tool-call', id: 'pi:1:never', name: 'read', arguments: '{}' }] } } })
   advertised.mappings.set(first.id, { ...advertised.mappings.get(first.id), pending: true, abandoned: undefined })
-  const third = host(advertised)
+  const third = host(advertised, { pendingChildren: first.pendingChildren })
   try {
     await assert.rejects(third.runtime.discard(), /never recorded as started|reconciliation/)
     assert.equal(advertised.events.filter(event => event.type === 'tool/result').length, 0)
@@ -2028,6 +2029,7 @@ test('pi pending hold leaves settings, command catalog and discard available', a
   await h.runtime.start()
   assert.equal((await h.runtime.readSettings()).status, 'ready')
   assert.ok((await h.runtime.listCommands()).length > 0)
+  h.pendingChildren.set(h.mappings.get(h.id).storedId, h.client.closeAndWait.bind(h.client))
   await h.mappings.update(h.id, current => ({ ...current, pending: true }))
   assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
   assert.deepEqual(await h.runtime.discard(), { discarded: true })
@@ -2147,6 +2149,7 @@ test('apply lease: Pi discard waits even through failed apply then recovers', as
   const h = host(undefined, { applyEngine: f.engine })
   t.after(() => h.runtime.dispose())
   await h.runtime.start()
+  h.pendingChildren.set(h.mappings.get(h.id).storedId, h.client.closeAndWait.bind(h.client))
   await h.mappings.update(h.id, current => ({ ...current, pending: true }))
   const apply = f.engine.requestApply(); await f.entered
   const discard = h.runtime.discard(); await tick()
@@ -2179,4 +2182,50 @@ for (const op of ['setModel', 'setReasoning', 'compact']) test(`direct Pi ${op} 
   gate.resolve(); await operation
   assert.equal(apply.ok, true)
   assert.equal(f.restarts(), 1)
+})
+
+
+for (const remount of [false, true]) test(`Pi discard waits for original process retirement (${remount ? 'remount' : 'same mount'})`, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pi-exit-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  let prepares = 0, publishes = 0, first
+  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [] }, piMappings: { entries: () => [...first.shared.mappings] } })
+  const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  const exit = Promise.withResolvers()
+  let waits = 0
+  first = host(undefined, { applyEngine: engine, promptFailure: true, closeAndWait: () => { waits++; return exit.promise } })
+  await assert.rejects(first.submit(), /lost prompt response/)
+  assert.equal(first.client.closed, true)
+  if (remount) first.runtime.dispose()
+  const h = remount ? host(first.shared, { applyEngine: engine, pendingChildren: first.pendingChildren }) : first
+  t.after(() => h.runtime.dispose())
+  const starts = h.starts()
+  const discard = h.runtime.discard()
+  await tick()
+  try {
+    assert.equal(h.starts(), starts, 'must not spawn a replacement on a closed pipe')
+    assert.equal(waits, 1)
+    assert.equal(h.mappings.get(h.id).pending, true)
+    assert.equal((await engine.requestApply()).ok, false)
+    assert.deepEqual([prepares, publishes], [0, 0])
+  } finally { exit.resolve(); await discard }
+  assert.equal((await engine.requestApply()).ok, true)
+  assert.deepEqual([prepares, publishes], [1, 1])
+})
+
+test('Pi discard keeps unknown outcome if original process evidence is missing or unverified', async () => {
+  const first = host(undefined, { promptFailure: true, closeAndWait: async () => { throw new Error('not confirmed') } })
+  await assert.rejects(first.submit(), /lost prompt response/)
+  first.runtime.dispose()
+  for (const pendingChildren of [first.pendingChildren, new Map()]) {
+    const h = host(first.shared, { pendingChildren })
+    try {
+      await assert.rejects(h.runtime.discard(), /previous Pi child|Pi child exit/i)
+      assert.equal(h.starts(), 0)
+      assert.equal(h.mappings.get(h.id).pending, true)
+    } finally { h.runtime.dispose() }
+  }
 })

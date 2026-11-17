@@ -1,3 +1,4 @@
+import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
 import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
@@ -5,7 +6,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
 import { mountAgent } from '../src/agent.js'
 import { historyFingerprint } from '../src/mapping.js'
@@ -1526,4 +1527,46 @@ test('post-dispatch checkpoint failure blocks preparation and publication until 
     assert.equal((await engine.requestApply()).ok, true)
     assert.deepEqual([prepares, publishes], [1, 1])
   } finally { await h.dispose() }
+})
+
+
+test('configured Hermes seat can discard its first unknown turn through the owned view route', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'seat-recovery-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const shared = state(), views = new Map(), routes = new Map()
+  const mappings = { entries: () => [...shared.mapping], get: id => shared.mapping.get(id),
+    views: () => [...views], rememberView: async (id, view) => views.set(id, view),
+    put: async (id, value) => {
+      if (value.checkpoint) throw new Error('checkpoint disk full')
+      shared.mapping.set(id, structuredClone(value))
+    } }
+  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [h.agent] }, mappings })
+  let prepares = 0, publishes = 0, h
+  const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  const ctx = { connection: { fetch: { register: route => routes.set(route.path, route) } }, effect: setup => setup() }
+  const modelRoute = { model: 'fixture', provider: 'river' }, config = { sessionId, modelRoute }
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  const direct = source.match(/  if \(typeof config.sessionId[^]*?(?=  \/\/ Which model)/)[0]
+  const mount = async options => h = await host(shared, { mappings, nativeInfo: modelRoute, lazyStart: true, applyEngine: engine }, options)
+  await new Function('config', 'mappings', 'mount', `return (async () => {${direct}})()`)(config, mappings, mount)
+  t.after(h.dispose)
+  await installConversations(ctx, config, { mappings, mount, discard: id => id === h.agent.id && h.discard() })
+  h.agent.followup(message('first prompt')); await tick(); h.delta('partial'); await h.agent.whenIdle()
+  assert.equal(mappings.get(sessionId).pending, true)
+  assert.equal((await engine.requestApply()).ok, false)
+  assert.deepEqual([prepares, publishes], [0, 0])
+  const path = '/api/pshermes/hermes/discard'
+  const post = id => routes.get(path).fetch(new Request(`http://localhost${path}`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: id }) }))
+  assert.equal((await post('not-owned')).status, 404)
+  const recovered = await post(sessionId)
+  assert.equal(recovered.status, 200)
+  assert.deepEqual(await recovered.json(), { discarded: true })
+  assert.deepEqual(views.get(sessionId), { cwd: h.agent.session.header.cwd, modelRoute })
+  assert.equal(mappings.get(sessionId).pending, false)
+  assert.equal((await engine.requestApply()).ok, true)
+  assert.deepEqual([prepares, publishes], [1, 1])
 })

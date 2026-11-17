@@ -45,6 +45,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const id = config.sessionId
   const session = ctx.sessions.get(id)
   const mappings = deps.mappings
+  // Only this Host can attest to the process behind a pending native session, including on remount.
+  const pendingChildren = deps.pendingChildren ?? new Map()
   // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
   const refuse = message => Object.assign(new Error(message), { notDispatched: true })
   const prepareInput = async request => {
@@ -218,6 +220,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         // The observed system prompt is display evidence, never a gate on the turn.
         onContext: report => { observedContext = report },
       })
+      if (recovering && saved.pending) pendingChildren.set(saved.storedId, client.closeAndWait?.bind(client))
       if (disposed) { client.close(); throw new Error('Pi adapter disposed') }
       state = await client.request('get_state')
       verifyState(state)
@@ -240,6 +243,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
     opening = withRuntimeWork(deps.applyEngine, () => open().catch(error => {
       if (error.code === 'pi/cleanup-unconfirmed') {
         unresolvedCleanup = { confirmStopped: error.confirmStopped }
+        const saved = mappings.get(id)
+        if (recovering && saved?.pending) pendingChildren.set(saved.storedId, error.confirmStopped)
         error = refuse('The previous Pi child could not be confirmed stopped; no prompt sent')
       }
       if (configurationChanged) opening = undefined
@@ -271,7 +276,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       : request.method === 'confirm' ? { confirmed: input.confirmed } : { value: input.value }) })
   }
   return {
-    start, respondUI,
+    start: () => start(), respondUI,
     async prepareDeletion() {
       if (running) throw new Error('Pi work must be inactive before deletion')
       disposed = true
@@ -339,7 +344,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       try {
         // Explicit recovery must not reuse a failed startup or its closed child.
         await opening?.catch(() => {})
-        client?.close()
+        if (saved?.pending || client) {
+          const retire = saved?.pending ? pendingChildren.get(saved.storedId) : client.closeAndWait?.bind(client)
+          if (!retire) throw refuse('The previous Pi child exit cannot be verified; recovery is required')
+          try { await retire() } catch { throw refuse('The previous Pi child exit could not be verified; retry recovery') }
+        }
         client = undefined
         opening = undefined
         await start(true)
@@ -351,6 +360,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           return { ...rest, fingerprint, pending: false,
             abandoned: { at, reason: 'abandoned by user', ...(checkpoint ? { checkpoint } : {}) } }
         })
+        pendingChildren.delete(saved.storedId)
         recoveryRequired = false
         return { discarded: true }
       } finally { running = false }
@@ -681,6 +691,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
             })
             void (async () => {
               await mappings.update(id, current => ({ ...current, pending: true }))
+              pendingChildren.set(state.sessionId, client.closeAndWait?.bind(client))
               if (disposed || terminal) return
               if (request.signal?.aborted || stopRequested) {
                 await mappings.update(id, current => ({ ...current, pending: false })); resolve(); return
@@ -726,6 +737,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           acceptedSteers.length = 0
           closeDialogs()
           stopEvents?.()
+          if (state && !mappings.get(id)?.pending) pendingChildren.delete(state.sessionId)
           rejectActive = undefined
           onOutput = undefined
           request.signal?.removeEventListener('abort', abort)

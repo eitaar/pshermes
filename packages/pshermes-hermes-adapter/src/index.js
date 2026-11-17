@@ -141,7 +141,10 @@ export async function apply(ctx, config = {}) {
     // then the registry default; with none of those it keeps whatever Hermes defaults to.
     const seat = config.modelRoute ?? storedSeat?.modelRoute
       ?? snapshot.activeFor('hermes').defaultEntryFor('hermes')
-    await mount({ ...config, modelRoute: seat })
+    const handle = await mount({ ...config, modelRoute: seat })
+    // Direct mounts need the same durable ownership row as published conversations for recovery.
+    if (!storedSeat) await mappings.rememberView(config.sessionId, { cwd: handle.agent.session.header.cwd,
+      ...(seat ? { modelRoute: seat } : {}) })
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
@@ -161,6 +164,7 @@ export async function apply(ctx, config = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
+  const pendingChildren = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
     getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
     getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),
@@ -171,7 +175,7 @@ export async function apply(ctx, config = {}) {
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine,
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren,
           piSpawnGeneration: () => applyEngine?.piGeneration, piSpawnVerified: generation => applyEngine?.piSpawnVerified(generation) })
       piHandles.set(options.sessionId, handle)
       return handle
