@@ -649,3 +649,73 @@ test('dashboard failed overview refresh suppresses stale success and distinguish
   assert.match(textOf(neverLoaded.render()), /最新の状態は未確認です/)
   assert.doesNotMatch(textOf(neverLoaded.render()), /最終取得成功:/)
 })
+
+test('dashboard acknowledges a successful mutation even when its follow-up overview fails', async t => {
+  let failing = false
+  const h = await dashboardHarness(t, async (_url, options) => {
+    if (options?.method === 'POST') { failing = true; return Response.json({ state: 'stored' }) }
+    return failing ? new Response('unavailable', { status: 500 }) : Response.json(overview())
+  })
+  await h.click('ChatGPT にログイン')
+  assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
+  assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+  assert.equal(h.calls.filter(c => c.options.method === 'POST').length, 1)
+})
+
+test('dashboard acknowledges a successful mutation when a newer successful poll supersedes its read', async t => {
+  let finishFollowUp, afterMutation = false, reads = 0
+  const h = await dashboardHarness(t, async (_url, options) => {
+    if (options?.method === 'POST') { afterMutation = true; return Response.json({ state: 'stored' }) }
+    if (afterMutation && ++reads === 1) return new Promise(resolve => { finishFollowUp = resolve })
+    return Response.json({ ...overview(), auth: { state: afterMutation ? 'stored' : 'signed-out', registrations: [] } })
+  })
+  const mutation = h.click('ChatGPT にログイン')
+  await h.flush()
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.match(textOf(h.render()), /認証: stored/)
+  finishFollowUp(Response.json(overview()))
+  await mutation
+  assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
+  assert.doesNotMatch(textOf(h.render()), /保存しました|認証: signed-out/)
+  assert.equal(h.calls.filter(c => c.options.method === 'POST').length, 1)
+})
+
+test('dashboard retains acknowledged operation history through failed polls until the next successful read', async t => {
+  let failing = false
+  const h = await dashboardHarness(t, async (_url, options) => options?.method === 'POST' ? Response.json({ state: 'stored' })
+    : failing ? new Response('unavailable', { status: 500 }) : Response.json(overview()))
+  await h.click('ChatGPT にログイン')
+  assert.match(textOf(h.render()), /保存しました/)
+  failing = true
+  for (let i = 0; i < 2; i++) {
+    await h.timers.at(-1).fn(); await h.flush()
+    assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
+    assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+  }
+  failing = false
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.match(textOf(h.render()), /Registry: Valid/)
+  assert.doesNotMatch(textOf(h.render()), /保存は完了しました|保存しました|最新の状態は未確認です/)
+})
+
+test('dashboard transient overview failure keeps provider drafts mounted but disables submission', async t => {
+  let status = 200
+  const h = await dashboardHarness(t, async () => status === 200 ? Response.json(overview()) : new Response('unavailable', { status }))
+  await h.click('Providers')
+  nodes(h.render()).find(n => n.props?.name === 'id').props.onChange({ target: { value: 'typed-provider' } })
+  nodes(h.render()).find(n => n.props?.name === 'baseUrl').props.onChange({ target: { value: 'https://typed.invalid/v1' } })
+  status = 500
+  await h.timers.at(-1).fn(); await h.flush()
+  const form = nodes(h.render()).find(n => n.type === 'form' && n.props['aria-label'] === 'Add provider')
+  assert.ok(form, 'the same provider form remains in the rendered tab during transient failure')
+  assert.equal(nodes(form).find(n => n.props?.name === 'id').props.value, 'typed-provider')
+  assert.equal(nodes(form).find(n => n.props?.name === 'baseUrl').props.value, 'https://typed.invalid/v1')
+  assert.equal(nodes(form).find(n => n.type === 'button' && n.props.type === 'submit').props.disabled, true)
+  status = 403
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.match(textOf(h.render()), /この画面にアクセスできません/)
+  assert.equal(nodes(h.render()).some(n => n.type === 'form'), false)
+  status = 200
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.equal(nodes(h.render()).find(n => n.props?.name === 'id').props.value, 'typed-provider')
+})

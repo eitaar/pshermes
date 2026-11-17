@@ -224,7 +224,7 @@ window.__ModuleLoader__.load({
       const [observedAt, setObservedAt] = React.useState(null)
       const [loadError, setLoadError] = React.useState('')
       const [error, setError] = React.useState('')
-      const [notice, setNotice] = React.useState('')
+      const [notice, setNotice] = React.useState(null)
       const [busy, setBusy] = React.useState('')
       const [results, setResults] = React.useState({})
       const [provider, setProvider] = React.useState({ id: '', baseUrl: '', api: 'openai-completions', apiKeyEnv: '' })
@@ -248,13 +248,13 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(accessError(response.status) || 'ダッシュボードを取得できませんでした')
           const value = await response.json()
           if (!lifetime.current.signal.aborted && current === revision.current) {
-            setState(value); setObservedAt(new Date().toISOString()); setLoadError('')
+            setState(value); setObservedAt(new Date().toISOString()); setLoadError(''); setNotice(null)
             return value
           }
           return null
         } catch (cause) {
           if (!lifetime.current.signal.aborted && current === revision.current) {
-            setState(null); setNotice('')
+            setState(null); setNotice(previous => previous && { ...previous, confirmed: false })
             setLoadError(cause.message === 'この画面にアクセスできません'
               ? cause.message : 'ダッシュボードを取得できませんでした。再読み込みしてください')
           }
@@ -274,7 +274,7 @@ window.__ModuleLoader__.load({
       }, [])
       const mutate = async (path, body, providerId) => {
         if (submitting.current) return
-        submitting.current = true; setBusy(path); setError(''); setNotice('')
+        submitting.current = true; setBusy(path); setError(''); setNotice(null)
         try {
           const response = await request(path, body)
           let result
@@ -302,7 +302,7 @@ window.__ModuleLoader__.load({
                 ? 'プロバイダは登録されましたが、キーは登録されていません'
                 : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
           }
-          if (response.ok && latest) setNotice(message || '保存しました。Runtimes で適用状態を確認してください')
+          if (response.ok) setNotice({ message, confirmed: !!latest })
           else setError(message)
         } catch {
           setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてください（自動再試行しません）')
@@ -329,12 +329,12 @@ window.__ModuleLoader__.load({
           value, required: true, autoComplete: 'off', spellCheck: false, rows: type === 'textarea' ? 8 : undefined,
           onChange: event => onChange(event.target.value), style: { color: 'inherit', background: 'var(--dsw-alias-bg-base)', padding: '6px', border: '1px solid currentColor', borderRadius: '4px' } }),
       ] }, name)
-      const button = (label, onClick) => jsx('button', { type: 'button', disabled: !!busy, onClick, children: label })
+      const button = (label, onClick) => jsx('button', { type: 'button', disabled: !!busy || !!loadError, onClick, children: label })
       const form = (label, fields, submit) => jsxs('form', { 'aria-label': label,
         onSubmit: event => { event.preventDefault(); return submit() }, style: { display: 'grid', gap: '10px', margin: '16px 0' },
         children: [jsx('fieldset', { disabled: !!busy, style: { display: 'grid', gap: '10px' }, children: [jsx('legend', { children: label }), ...fields,
-          jsx('button', { type: 'submit', children: label })] })] })
-      const runtimeLines = ['hermes', 'pi', 'dsh'].map(harness => {
+          jsx('button', { type: 'submit', disabled: !!loadError, children: label })] })] })
+      const runtimeLines = loadError ? [] : ['hermes', 'pi', 'dsh'].map(harness => {
         const hold = state?.pending?.[harness]
         const applied = results[harness]
         const status = applied === 'applied-hold-remains' ? 'Applied — Hold remains'
@@ -357,9 +357,9 @@ window.__ModuleLoader__.load({
       }
       let content
       if (tab === 'Overview') content = jsxs('div', { children: [
-        jsx('p', { children: `Registry: ${state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…'}` }),
+        jsx('p', { children: `Registry: ${loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…'}` }),
         jsx('h3', { children: '未登録のキー' }), jsx('ul', { children: state?.incomplete?.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }),
-        jsx('p', { children: `認証: ${state?.auth?.state ?? '確認中…'}` }),
+        jsx('p', { children: `認証: ${loadError ? '未確認' : state?.auth?.state ?? '確認中…'}` }),
         jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: `${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}` }, item.id)) }),
         jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
         button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
@@ -399,8 +399,10 @@ window.__ModuleLoader__.load({
           jsx('h2', { children: tab }), loadError && jsx('p', { role: 'alert', children: loadError }),
           jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt ? `最終取得成功: ${observedAt}` : 'まだ状態を取得できていません'}` }),
           error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
-          !loadError && notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children: notice }),
-          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), !loadError && content,
+          notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children:
+            `${notice.confirmed && !loadError ? '保存しました。' : '保存は完了しました。'}${notice.message ? `\n${notice.message}\n` : ''}${notice.confirmed && !loadError
+              ? 'Runtimes で適用状態を確認してください。' : '最新の状態は未確認です。再読み込みして確認してください。'}` }),
+          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), loadError !== 'この画面にアクセスできません' && content,
         ] })
     }
 
