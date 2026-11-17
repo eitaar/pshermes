@@ -61,6 +61,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const closeDialogs = () => { for (const id of dialogs.keys()) removeDialog(id) }
   let client
   let opening
+  let unresolvedCleanup
   let childGeneration
   const staleChild = () => childGeneration !== deps.piSpawnGeneration?.()
   let status = 'not-started'
@@ -88,10 +89,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const allowed = () => config.efforts ?? []
   // The managed credential is selected per route, so a provider switch must re-evaluate it.
   // `route` can be overridden while a switch is being validated, before it is persisted.
-  const centralAuthentication = (candidate = route()) => config.pi?.centralAuthentication === true
-    || (config.pi?.centralAuthenticationProvider === 'openai' && candidate?.provider === 'openai')
-  const admit = async signal => {
-    if (!centralAuthentication()) return
+  const centralAuthentication = (candidate = route(), pi = config.pi) => pi?.centralAuthentication === true
+    || (pi?.centralAuthenticationProvider === 'openai' && candidate?.provider === 'openai')
+  const admit = async (signal, managed = centralAuthentication()) => {
+    if (!managed) return
     try {
       const saved = mappings.get(id)
       const authority = await openNativeAuthentication(registryDirectory, saved?.accountIdentity)
@@ -131,13 +132,20 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   const start = (recovering = false) => {
     if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
-    if (opening && (status === 'starting' || !staleChild())) return opening
+    if (opening && (status === 'starting' || (!staleChild() && !unresolvedCleanup))) return opening
     const previous = opening
     if (previous && (steerable || mappings.get(id)?.pending || recoveryRequired)) {
       return Promise.reject(refuse('Pi configuration changed; recovery is required before restarting'))
     }
     status = 'starting'
+    let configurationChanged = false
     opening = (async () => {
+      // A failed spawn may still own a live child even though it never returned a client.
+      if (unresolvedCleanup) {
+        try { await unresolvedCleanup.confirmStopped() }
+        catch { throw refuse('The previous Pi child could not be confirmed stopped; no prompt sent') }
+        unresolvedCleanup = undefined
+      }
       if (previous) {
         await previous.catch(() => {})
         // A closed RPC pipe is not proof that the old credential can no longer be used.
@@ -150,7 +158,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
-      const accountIdentity = await admit()
+      const spawnGeneration = deps.piSpawnGeneration?.()
+      const pi = config.pi
+      const environment = { ...pi?.environment }
+      const managed = centralAuthentication(route(), pi)
+      const accountIdentity = await admit(undefined, managed)
       if (accountIdentity) saved = mappings.get(id)
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
@@ -158,11 +170,14 @@ export function createPiRuntime(ctx, config, deps, emit) {
         saved = { storedId: randomUUID(), fingerprint: '', pending: false, ...(accountIdentity ? { accountIdentity } : {}) }
         await mappings.put(id, saved)
       }
-      const spawnGeneration = deps.piSpawnGeneration?.()
+      if (spawnGeneration !== deps.piSpawnGeneration?.() || managed !== centralAuthentication()) {
+        configurationChanged = true
+        throw refuse('Pi configuration changed during startup; retry on the current configuration')
+      }
       childGeneration = spawnGeneration
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
-        modelRoute: route(), ...config.pi, centralAuthentication: centralAuthentication(),
-        environment: { ...config.pi?.environment,
+        modelRoute: route(), ...pi, centralAuthentication: managed,
+        environment: { ...environment,
           ...(registryDirectory ? { PSHERMES_MODEL_CONFIG_DIR: registryDirectory } : {}),
           ...(accountIdentity ? { PSHERMES_PI_EXPECTED_IDENTITY: JSON.stringify({
             clientId: accountIdentity.clientId, subject: accountIdentity.subject }) } : {}) },
@@ -218,6 +233,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       admissionFailed = false
       return client
     })().catch(error => {
+      if (error.code === 'pi/cleanup-unconfirmed') {
+        unresolvedCleanup = { confirmStopped: error.confirmStopped }
+        error = refuse('The previous Pi child could not be confirmed stopped; no prompt sent')
+      }
+      if (configurationChanged) opening = undefined
       status = 'unavailable'
       startFailure = replyable(error)
       client?.close()
@@ -264,7 +284,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const saved = mappings.get(id)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
       if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
-      if (!disposed && !running && (!opening || (status !== 'starting' && staleChild()))) void start().catch(() => {})
+      if (!disposed && !running && (!opening || (status !== 'starting' && (staleChild() || unresolvedCleanup)))) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
         observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication() ? { startFailure } : {}),

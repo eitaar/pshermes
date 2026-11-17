@@ -2,6 +2,39 @@ import { test } from 'node:test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
+test('Pi startup preserves an exit verifier when authentication and child cleanup both fail', async () => {
+  const program = `
+    import assert from 'node:assert/strict'
+    import { mock } from 'node:test'
+    import { EventEmitter } from 'node:events'
+    import { PassThrough, Writable } from 'node:stream'
+    const child = new EventEmitter()
+    child.pid = 12345
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.stdin = new Writable({ write(_chunk, _encoding, done) { done() } })
+    child.kill = () => false
+    mock.module('node:child_process', { namedExports: { spawn() {
+      setImmediate(() => child.emit('message', { type: 'pshermes/siwc-failed', pid: child.pid, reason: 'init-refused' }))
+      return child
+    } } })
+    // Shorten only the exit-verification deadline; the fake child deliberately does not exit.
+    const setTimer = globalThis.setTimeout
+    globalThis.setTimeout = (fn, ms, ...args) => setTimer(fn, ms === 5000 ? 10 : ms, ...args)
+    const { startPi } = await import(${JSON.stringify(new URL('../src/pi-rpc.js', import.meta.url).href)})
+    let failure
+    await assert.rejects(startPi({ cwd: '.', cliPath: ${JSON.stringify(new URL('./pi-auth-extension.test.js', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'))},
+      agentDir: '/private-agent', centralAuthentication: true, sessionId: 'fixture-session', modelRoute: { provider: 'openai', model: 'fixture' } }),
+      error => { failure = error; return true })
+    assert.equal(failure.code, 'pi/cleanup-unconfirmed')
+    assert.equal(typeof failure.confirmStopped, 'function')
+    await assert.rejects(failure.confirmStopped(), /exit could not be confirmed/)
+    child.emit('exit', 0)
+    await failure.confirmStopped()
+  `
+  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
+})
+
 for (const scenario of ['mismatch', 'missing', 'malformed', 'partial', 'refresh-mismatch', 'same-account']) {
   test(`Pi child authentication ${scenario} is bound to the expected conversation identity`, async () => {
     const program = `

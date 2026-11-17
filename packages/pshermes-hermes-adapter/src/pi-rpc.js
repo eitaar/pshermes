@@ -48,7 +48,11 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
     return client
   } catch (error) {
     try { await client.closeAndWait() }
-    catch (cleanup) { throw new AggregateError([error, cleanup], 'Pi admission and child cleanup failed') }
+    catch (cleanup) {
+      throw Object.assign(new AggregateError([error, cleanup], 'Pi admission and child cleanup failed'), {
+        code: 'pi/cleanup-unconfirmed', confirmStopped: () => client.closeAndWait(),
+      })
+    }
     throw error
   }
 }

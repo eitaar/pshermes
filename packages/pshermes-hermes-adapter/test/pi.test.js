@@ -1746,6 +1746,111 @@ test('Pi refuses a generation change during admission without leaving a pending 
   } finally { h.runtime.dispose() }
 })
 
+test('Pi refuses replacement after unconfirmed startup cleanup until process termination is verified', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-pi-cleanup-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  let terminated = false, confirmations = 0
+  const verified = []
+  const engine = createApplyEngine({ directory, snapshot: { swap() {} }, deps: {
+    isIdle: async () => true, prepare: async () => ({ environments: { hermes: {} } }),
+    publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
+  } })
+  const options = { piSpawnGeneration: () => engine.piGeneration,
+    piSpawnVerified: async generation => { verified.push(generation); await engine.piSpawnVerified(generation) },
+    startFailure: Object.assign(new AggregateError([new Error('private admission'), new Error('private cleanup')],
+      'Pi admission and child cleanup failed'), { code: 'pi/cleanup-unconfirmed', confirmStopped: async () => {
+      confirmations++
+      if (!terminated) throw new Error('private process state')
+    } }),
+  }
+  const h = host(undefined, options)
+  try {
+    await assert.rejects(h.runtime.start(), error => {
+      assert.equal(error.message, 'The previous Pi child could not be confirmed stopped; no prompt sent')
+      assert.equal(error.notDispatched, true)
+      assert.equal(JSON.stringify({ ...error, message: error.message, stack: error.stack }).includes('private'), false)
+      return true
+    })
+    options.startFailure = undefined
+    await setPending(directory, 'pi', 'credential')
+    assert.equal((await engine.requestApply()).ok, true)
+    await h.runtime.readSettings()
+    await assert.rejects(h.runtime.start(), error => {
+      assert.equal(error.message, 'The previous Pi child could not be confirmed stopped; no prompt sent')
+      assert.equal(error.notDispatched, true)
+      return true
+    })
+    assert.equal(h.starts(), 1, 'missing returned client is not proof of child exit')
+    assert.deepEqual(verified, [])
+    assert.equal((await readPending(directory)).holds.pi, 'credential')
+    terminated = true
+    await h.runtime.readSettings()
+    await h.runtime.start()
+    assert.ok(confirmations >= 2)
+    assert.equal(h.starts(), 2)
+    assert.deepEqual(verified, [engine.piGeneration])
+    assert.equal((await readPending(directory)).holds.pi, 'none')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi startup recovers through settings when apply switches API-key admission to managed authentication', async () => {
+  const program = `
+    import assert from 'node:assert/strict'
+    import { mock } from 'node:test'
+    import { queuedMappings } from ${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)}
+    const identity = { clientId: 'private-client', subject: 'private-subject' }
+    const binding = { ...identity, generation: 'auth-generation', registrationId: 'private-registration' }
+    mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
+      createCentralAuth: async () => ({ binding: async () => binding,
+        resolve: async () => ({ generation: binding.generation, registrationId: binding.registrationId,
+          accessToken: 'private-token', epoch: 0, expiresAt: Date.now() + 3600000 }) }),
+    } })
+    const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
+    const { authError } = await import(${JSON.stringify(new URL('../src/central-auth-store.js', import.meta.url).href)})
+    let generation = 0, saved
+    let pi = { centralAuthentication: false, environment: { KEY: 'old-private-token' } }
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(), spawned = [], verified = []
+    const mappings = queuedMappings({ get: () => saved, put: async (_id, value) => { saved = structuredClone(value) } })
+    const runtime = createPiRuntime({ sessions: { get: () => ({ header: { cwd: '/private-work' } }) },
+      sessionQuery: { readSession: async () => { entered.resolve(); await release.promise; return { events: [] } } } },
+      { sessionId: 'fixture-session', modelRegistryDir: '/private-registry', efforts: ['off'],
+        modelRoute: { provider: 'openai', model: 'fixture' }, get pi() { return pi } },
+      { mappings, piSpawnGeneration: () => generation, piSpawnVerified: async value => verified.push(value),
+        startPi: async args => {
+          spawned.push(args)
+          if (args.centralAuthentication && !args.environment.PSHERMES_PI_EXPECTED_IDENTITY) throw authError('account-changed')
+          return { close() {}, request: async type => {
+            if (type === 'get_state') return { sessionId: saved.storedId, model: { provider: 'openai', id: 'fixture' }, thinkingLevel: 'off' }
+            if (type === 'get_entries') return { entries: [], leafId: null }
+          } }
+        } }, () => {})
+    try {
+      const opening = runtime.start()
+      await entered.promise
+      pi = { centralAuthentication: true, environment: { CURRENT: 'managed' } }
+      generation++
+      release.resolve()
+      let refusal
+      await assert.rejects(opening, error => { refusal = error; return true })
+      await runtime.readSettings()
+      await runtime.start()
+      assert.equal((await runtime.readSettings()).status, 'ready', 'settings must retry rather than retain a rejected current-generation opening')
+      assert.equal(refusal.message, 'Pi configuration changed during startup; retry on the current configuration')
+      assert.equal(spawned.length, 1, 'the incoherent attempt must be refused before spawning')
+      assert.equal(spawned[0].centralAuthentication, true)
+      assert.deepEqual(JSON.parse(spawned[0].environment.PSHERMES_PI_EXPECTED_IDENTITY), identity)
+      assert.equal(spawned[0].environment.CURRENT, 'managed')
+      assert.equal(spawned[0].environment.KEY, undefined)
+      assert.deepEqual(saved.accountIdentity, identity)
+      assert.deepEqual(verified, [generation])
+      for (const secret of [...Object.values(identity), binding.registrationId, 'private-token', '/private-registry']) {
+        assert.equal(JSON.stringify({ message: refusal.message, stack: refusal.stack }).includes(secret), false)
+      }
+    } finally { release.resolve(); runtime.dispose() }
+  `
+  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
+})
+
 test('Pi keeps an unchanged-generation warm child for ordinary turns', async () => {
   const verified = []
   const h = host(undefined, { piSpawnGeneration: () => 1,
