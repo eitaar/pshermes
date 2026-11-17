@@ -365,6 +365,7 @@ window.__ModuleLoader__.load({
         jsx('p', { children: `Registry: ${loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…'}` }),
         jsx('h3', { children: '未登録のキー' }), jsx('ul', { children: state?.incomplete?.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }),
         jsx('p', { children: `認証: ${loadError ? '未確認' : state?.auth?.state ?? '確認中…'}` }),
+        state?.auth?.state === 'signed-out' && jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),
         jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: [`${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}`,
           chooseAccount && button('このアカウントでログイン', () => mutate('auth/login', { consent: true, registrationId: item.id }))] }, item.id)) }),
         jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
@@ -543,7 +544,10 @@ window.__ModuleLoader__.load({
       // dsh reuses any blank Session in the workspace, and an owned Hermes/Pi conversation stays
       // blank until its first turn, so a new dsh conversation must not adopt it.
       const startFresh = async workspaceId => {
-        const sessionId = await ctx.sessions.create({ workspaceId })
+        const sessionId = await ctx.sessions.create({ workspaceId }).catch(error => {
+          if (error?.rpcError?.code === 'auth/login-required') throw new Error(error.rpcError.message)
+          throw error
+        })
         ctx.uiWorkspace.openSession(sessionId)
         return sessionId
       }

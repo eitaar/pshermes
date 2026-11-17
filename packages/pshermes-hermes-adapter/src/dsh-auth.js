@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { hostModule } from './host-modules.js'
 import { authError } from './central-auth-store.js'
 import { conversationAdmission, verifyAccountIdentity } from './native-auth.js'
 import { observeSiwcQuotaErrors, siwcQuotaCode, siwcTransportCode } from './siwc-response-observer.js'
@@ -7,7 +8,7 @@ export const dshAccessReference = 'PSHERMES_CHATGPT_ACCESS'
 const endpoint = 'https://api.openai.com/v1/responses'
 
 /** Read native projections before activation; never resume a session to inspect its model. */
-export function guardDshAdmission(ctx, authority, mappings) {
+export function guardDshAdmission(ctx, authority, mappings, loadHostModule = hostModule) {
   const controller = ctx.get('sessionController')
   const pending = new Map()
   const descriptors = {}
@@ -47,8 +48,15 @@ export function guardDshAdmission(ctx, authority, mappings) {
         if ((await selection(request, kind, signal)).provider === 'openai') {
           if (ctx.get('agents')?.get(id)?.status === 'running') throw authError('admission-busy')
           const identity = mappings?.views().find(([sessionId]) => sessionId === id)?.[1]?.accountIdentity
-          const scoped = mappings ? (await conversationAdmission(authority, identity)).authority : authority
-          await scoped.preflight({ signal })
+          try {
+            const scoped = mappings ? (await conversationAdmission(authority, identity)).authority : authority
+            await scoped.preflight({ signal })
+          } catch (error) {
+            if (kind !== 'create' || error?.code !== 'auth/login-required') throw error
+            // The Host gateway preserves RemoteError; ordinary exceptions become gateway/internal.
+            const { RemoteError } = await loadHostModule('@deepseek-ai/dsh-typert-protocol')
+            throw new RemoteError(error.code, 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。', {})
+          }
         }
         signal?.throwIfAborted()
         if (closed) throw authError('owner-closing')

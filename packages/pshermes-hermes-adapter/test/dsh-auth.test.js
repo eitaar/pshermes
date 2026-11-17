@@ -1,4 +1,5 @@
-import { switchingHost, identityOf, changedAccount } from '../fixtures/dashboard-auth.mjs'
+import { fixture, routes, switchingHost, identityOf, changedAccount } from '../fixtures/dashboard-auth.mjs'
+import { openHostAdmissions } from '../src/native-auth.js'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -439,4 +440,27 @@ test('dashboard switch: a cached dsh creation preflight cannot mask the new acco
   assert.equal(calls.length, 2)
   assert.equal(f.resolved.mock.callCount(), 2)
   assert.equal((await f.resolved.mock.calls[1].result).registrationId, b.registrationId)
+})
+
+test('managed create after dashboard logout refuses before dispatch, API-key prompt survives, sign-in restores create', async t => {
+  const f = await fixture(t)
+  await f.login()
+  const admissions = await openHostAdmissions(f.directory, { createAuth: f.createAuth })
+  const request = routes(f.directory, { createAuth: f.createAuth, openBrowser() {} })
+  let creates = 0
+  const services = { sessionController: { create() { creates++ }, prompt: () => 'native prompt', selectModel() {} },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'openai' }) },
+    sessionQuery: { observeSession: async () => ({ header: {}, projections: { values: { modelSelection: { next: { provider: 'river' } } } }, [Symbol.dispose]() {} }) } }
+  class RemoteError extends Error {
+    constructor(code, message, details) { super(message); Object.assign(this, { code, details }) }
+  }
+  t.after(guardDshAdmission({ get: key => services[key] }, admissions, { views: () => [] }, async () => ({ RemoteError })))
+  await request('logout', {})
+  await assert.rejects(services.sessionController.create({}), { code: 'auth/login-required',
+    message: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' })
+  assert.equal(creates, 0)
+  assert.equal(await services.sessionController.prompt({ sessionId: 'api-key-conversation' }), 'native prompt')
+  await request('login', { consent: true })
+  await services.sessionController.create({})
+  assert.equal(creates, 1)
 })

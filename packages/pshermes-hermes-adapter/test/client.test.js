@@ -767,3 +767,16 @@ test('dashboard renders one account row per registration and offers a signed-out
   await choose.props.onClick()
   assert.deepEqual(h.calls.find(c => c.options.method === 'POST').body, { consent: true, registrationId: row(2).id })
 })
+
+test('managed create refusal and signed-out dashboard show the sign-in action without transport details', async t => {
+  const message = 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。'
+  const createError = Object.assign(new Error(`session create failed: auth/login-required: ${message}`), {
+    rpcError: { code: 'auth/login-required', message },
+  })
+  const h = await load({ createError })
+  await h.uiWorkspace.startSession()
+  assert.equal(h.notices[0].message, message)
+  assert.equal(h.created.length, 1); assert.equal(h.opened.length, 0)
+  const panel = await dashboardHarness(t)
+  assert.ok(textOf(panel.render()).includes(message))
+})
