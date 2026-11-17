@@ -156,11 +156,11 @@ export function createRuntime(ctx, config, deps, emit) {
   // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
   const refuse = message => Object.assign(new Error(message), { notDispatched: true })
   // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
-  const authentication = () => deps.managedAuthentication === undefined ? deps.authentication
-    : deps.managedAuthentication(config.modelRoute) ? deps.authentication : undefined
   const admit = async (signal, startupIdentity) => {
-    const source = authentication()
-    if (!source) return
+    const source = deps.authentication
+    const managed = deps.managedAuthentication?.(config.modelRoute) ?? Boolean(source)
+    if (!managed) return
+    if (!source) throw refuse('Managed Hermes admission is unavailable; restart the Host before continuing')
     const saved = mappings.get(sessionId)
     const { authority, accountIdentity } = await conversationAdmission(source, saved?.accountIdentity)
     verifyAccountIdentity(accountIdentity, startupIdentity)

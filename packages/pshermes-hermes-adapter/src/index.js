@@ -130,9 +130,8 @@ export async function apply(ctx, config = {}) {
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
-    const authenticationDeps = { ...deps, nativeSkillResolution: true, ...(authority === undefined ? {} : {
-      authentication: authority,
-      managedAuthentication: route => snapshot.activeFor('hermes').needsAuthentication(route?.provider, route?.model, 'hermes') }) }
+    const authenticationDeps = { ...deps, nativeSkillResolution: true, authentication: authority,
+      managedAuthentication: route => snapshot.activeFor('hermes').needsAuthentication(route?.provider, route?.model, 'hermes') }
     const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle

@@ -4,6 +4,9 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stringify } from 'yaml'
+import { randomBytes } from 'node:crypto'
+import { createRuntime } from '../src/runtime.js'
+import { installDashboardService } from '../src/dashboard-service.js'
 import * as engine from '../src/apply-engine.js'
 import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import * as pending from '../src/pending-holds.js'
@@ -45,7 +48,7 @@ async function start(t, directory, overrides = {}) {
     return dispatched
   } }
 }
-async function fixture(t) {
+async function fixture(t, configure) {
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-dsh-startup-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const pi = join(directory, 'pi'), hermes = join(directory, 'hermes'), dsh = join(directory, 'dsh.yml')
@@ -57,6 +60,7 @@ async function fixture(t) {
       sol: { provider: 'openai', model: 'sol', exclude: ['pi', 'hermes'], capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'basic', hermes: 'basic', dsh: 'sol' },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }
+  configure?.(registry)
   const save = () => writeFile(join(directory, 'models.yml'), stringify(registry))
   await save()
   await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
@@ -208,3 +212,67 @@ for (const harness of ['pi', 'hermes']) for (const inherited of [false, true]) {
     assert.equal(mounts.Hermes.inheritedPending.has('view'), inherited && harness === 'hermes')
   })
 }
+
+for (const atInstall of [false, true]) test(`installed Hermes admission for ${atInstall ? 'startup-managed' : 'first live-managed'} route`, async t => {
+  let provider, model
+  const f = await fixture(t, registry => {
+    registry.defaults.dsh = 'basic'
+    provider = registry.providers.openai
+    model = registry.models.sol
+    model.exclude = ['pi', 'dsh']
+    if (!atInstall) { delete registry.providers.openai; delete registry.models.sol }
+  })
+  let signedIn = atInstall, preflights = 0, conversations, saved
+  const routes = new Map(), requests = []
+  const status = () => ({ state: signedIn ? 'stored' : 'missing', registrations: [] })
+  await start(t, f.directory, {
+    randomBytes, allowedEfforts: () => [],
+    installDashboardService(ctx, options) {
+      ctx.connection = { fetch: { register(route) { routes.set(route.path.split('/dashboard/')[1], route.fetch) } } }
+      installDashboardService(ctx, options, { createAuth: async () => ({ status, login() { signedIn = true; return status() } }) })
+    },
+    openHostAdmissions: async () => {
+      assert.equal(signedIn, true)
+      return { binding: async () => ({ clientId: 'fixture', subject: 'fixture' }), preflight: async () => { preflights++ } }
+    },
+    shareBackend: () => ({ restart: async () => ({}), start: async () => ({ stop() {} }), dispose() {} }),
+    connectGateway: async () => ({ close() {}, advertiseServerRequests: async () => {}, onEvent() {}, onServerRequest() {},
+      request: async (method, params) => {
+        requests.push(method)
+        if (method === 'session.create') return { session_id: 'native', stored_session_id: 'stored', info: params }
+        if (method === 'session.history') return { messages: [] }
+        if (method === 'slash.exec') return { output: 'ok' }
+        assert.fail('Unexpected native request')
+      } }),
+    installConversations: async (_ctx, _config, deps) => { if (!deps.harness) conversations = deps; return {} },
+    mountAgent: (ctx, options, deps) => createRuntime({ ...ctx, sessions: ctx.get('sessions'),
+      sessionQuery: { readSession: async () => ({ events: [] }) } }, options,
+    { ...deps, mappings: queuedMappings({ get: () => saved, put: (_id, row) => { saved = row } }) }, () => {}),
+  })
+  if (!atInstall) {
+    assert.equal(conversations.getCatalog().some(entry => entry.model === 'sol'), false)
+    const post = (route, body) => routes.get(route)(new Request('http://localhost', { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+    assert.equal((await post('auth/login', { consent: true })).status, 200)
+    assert.equal(signedIn, true)
+    f.registry.providers.openai = provider
+    f.registry.models.sol = model
+    await f.save()
+    await pending.setPending(f.directory, 'hermes', 'model')
+    assert.equal((await (await post('apply', {})).json()).perRuntime.hermes, 'applied')
+  }
+  const route = conversations.getCatalog().find(entry => entry.model === 'sol')
+  assert.ok(route)
+  const runtime = await conversations.mount({ sessionId: 'view', modelRoute: route })
+  t.after(() => runtime.dispose())
+  if (atInstall) {
+    assert.equal(await runtime.runCommand('status', ''), 'ok')
+    assert.equal(preflights, 1)
+    assert.deepEqual(saved.accountIdentity, { clientId: 'fixture', subject: 'fixture' })
+  } else {
+    await assert.rejects(runtime.submit({ content: [{ type: 'text', text: 'hello' }] }), {
+      message: 'Managed Hermes admission is unavailable; restart the Host before continuing', notDispatched: true })
+    assert.deepEqual(requests, [])
+    assert.equal(saved, undefined)
+  }
+})
