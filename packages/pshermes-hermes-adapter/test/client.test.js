@@ -599,3 +599,53 @@ test('dashboard apply distinguishes hold-remains, failed, pending Host restart a
   hermes = 'applied'; await h.click('Apply')
   assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active/)
 })
+
+test('dashboard unreadable mutation responses are unconfirmed, never successful or retried', async t => {
+  for (const [button, path, body] of [['ChatGPT にログイン', 'auth/login', '<html>proxy</html>'],
+    ['ログアウト', 'auth/logout', '{'], ['Apply', 'apply', '<html>proxy</html>']]) {
+    const h = await dashboardHarness(t, async url => url.endsWith('/' + path)
+      ? new Response(body, { status: 200 }) : Response.json(overview()))
+    if (path === 'apply') await h.click('Runtimes')
+    await h.click(button)
+    assert.doesNotMatch(textOf(h.render()), /保存しました/)
+    assert.match(textOf(h.render()), /サーバーの応答を確認できませんでした。変更が保存されたか不明です。この画面を再読み込みして状態を確認してください/)
+    assert.ok(nodes(h.render()).some(n => n.props?.role === 'alert'))
+    await h.timers.at(-1).fn(); await h.flush()
+    assert.equal(h.calls.filter(c => c.url.endsWith('/' + path)).length, 1)
+  }
+  const repair = await dashboardHarness(t, async url => url.endsWith('/registry')
+    ? new Response('<html>proxy</html>', { status: 200 }) : Response.json(overview()))
+  await repair.click('レジストリを修復')
+  assert.match(textOf(repair.render()), /サーバーの応答を確認できませんでした。レジストリを再読み込みしてください/)
+  assert.equal(nodes(repair.render()).some(n => n.props?.name === 'source'), false)
+})
+
+test('dashboard failed overview refresh suppresses stale success and distinguishes last read from unconfirmed state', async t => {
+  for (const status of [500, 403, 401, 'unreadable']) {
+    let failing = false
+    const h = await dashboardHarness(t, async (_url, options) => options?.method === 'POST' ? Response.json({ ok: true })
+      : failing ? new Response('<html>unavailable</html>', { status: status === 'unreadable' ? 200 : status }) : Response.json(overview()))
+    await h.click('Runtimes'); await h.click('Apply'); await h.click('Overview')
+    assert.match(textOf(h.render()), /Registry: Valid/)
+    assert.match(textOf(h.render()), /保存しました/)
+    failing = true
+    await h.timers.at(-1).fn(); await h.flush()
+    assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+    assert.match(textOf(h.render()), /最新の状態は未確認です/)
+    assert.match(textOf(h.render()), /最終取得成功: \d{4}-\d{2}-\d{2}T[^ ]+Z/)
+    if (status === 401 || status === 403) assert.match(textOf(h.render()), /この画面にアクセスできません/)
+    await h.click('Runtimes')
+    assert.equal(nodes(h.render()).some(n => n.props?.['data-runtime']), false)
+    failing = false
+    await h.timers.at(-1).fn(); await h.flush(); await h.click('Overview')
+    assert.match(textOf(h.render()), /Registry: Valid/)
+    assert.doesNotMatch(textOf(h.render()), /保存しました|最新の状態は未確認です/)
+    failing = true
+    await h.click('ChatGPT にログイン')
+    assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+  }
+  const neverLoaded = await dashboardHarness(t, async () => new Response('unavailable', { status: 500 }))
+  assert.match(textOf(neverLoaded.render()), /まだ状態を取得できていません/)
+  assert.match(textOf(neverLoaded.render()), /最新の状態は未確認です/)
+  assert.doesNotMatch(textOf(neverLoaded.render()), /最終取得成功:/)
+})

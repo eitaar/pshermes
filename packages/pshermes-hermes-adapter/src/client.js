@@ -221,6 +221,7 @@ window.__ModuleLoader__.load({
     function DashboardPanel() {
       const [tab, setTab] = React.useState('Overview')
       const [state, setState] = React.useState(null)
+      const [observedAt, setObservedAt] = React.useState(null)
       const [loadError, setLoadError] = React.useState('')
       const [error, setError] = React.useState('')
       const [notice, setNotice] = React.useState('')
@@ -246,11 +247,17 @@ window.__ModuleLoader__.load({
           const response = await request('overview')
           if (!response.ok) throw new Error(accessError(response.status) || 'ダッシュボードを取得できませんでした')
           const value = await response.json()
-          if (!lifetime.current.signal.aborted && current === revision.current) { setState(value); setLoadError('') }
-          return value
+          if (!lifetime.current.signal.aborted && current === revision.current) {
+            setState(value); setObservedAt(new Date().toISOString()); setLoadError('')
+            return value
+          }
+          return null
         } catch (cause) {
-          if (!lifetime.current.signal.aborted && current === revision.current) setLoadError(cause.message === 'この画面にアクセスできません'
-            ? cause.message : 'ダッシュボードを取得できませんでした。再読み込みしてください')
+          if (!lifetime.current.signal.aborted && current === revision.current) {
+            setState(null); setNotice('')
+            setLoadError(cause.message === 'この画面にアクセスできません'
+              ? cause.message : 'ダッシュボードを取得できませんでした。再読み込みしてください')
+          }
           return null
         }
       }
@@ -270,7 +277,11 @@ window.__ModuleLoader__.load({
         submitting.current = true; setBusy(path); setError(''); setNotice('')
         try {
           const response = await request(path, body)
-          const result = await response.json().catch(() => ({}))
+          let result
+          try { result = await response.json() } catch {
+            setError(accessError(response.status) || 'サーバーの応答を確認できませんでした。変更が保存されたか不明です。この画面を再読み込みして状態を確認してください')
+            return
+          }
           if (result.perRuntime) setResults(result.perRuntime)
           let message = ''
           if (!response.ok) {
@@ -291,7 +302,7 @@ window.__ModuleLoader__.load({
                 ? 'プロバイダは登録されましたが、キーは登録されていません'
                 : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
           }
-          if (response.ok) setNotice(message || '保存しました。Runtimes で適用状態を確認してください')
+          if (response.ok && latest) setNotice(message || '保存しました。Runtimes で適用状態を確認してください')
           else setError(message)
         } catch {
           setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてください（自動再試行しません）')
@@ -303,8 +314,13 @@ window.__ModuleLoader__.load({
         try {
           const response = await request('registry')
           if (!response.ok) { setError(accessError(response.status) || 'レジストリを読み込めませんでした。再試行してください'); return }
+          let result
+          try { result = await response.json() } catch {
+            setError('サーバーの応答を確認できませんでした。レジストリを再読み込みしてください')
+            return
+          }
           // Only the explicit raw-file repair editor may display source; never copy it into a secret field.
-          setSource((await response.json()).source)
+          setSource(result.source)
         } catch { setError('レジストリを読み込めませんでした。再試行してください') }
         finally { submitting.current = false; setBusy('') }
       }
@@ -381,9 +397,10 @@ window.__ModuleLoader__.load({
           jsx('h1', { children: 'pshermes' }), jsx('nav', { 'aria-label': 'Dashboard tabs', children: ['Overview', 'Providers', 'Models', 'Runtimes'].map(name =>
             jsx('button', { type: 'button', 'aria-pressed': tab === name, onClick: () => setTab(name), children: name }, name)) }),
           jsx('h2', { children: tab }), loadError && jsx('p', { role: 'alert', children: loadError }),
+          jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt ? `最終取得成功: ${observedAt}` : 'まだ状態を取得できていません'}` }),
           error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
-          notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children: notice }),
-          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), content,
+          !loadError && notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children: notice }),
+          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), !loadError && content,
         ] })
     }
 
