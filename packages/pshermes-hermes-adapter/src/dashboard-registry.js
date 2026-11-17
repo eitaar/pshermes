@@ -196,6 +196,17 @@ export async function setRuntimeDefault(directory, harness, id) {
   })
 }
 
+export async function saveRegistry(directory, source) {
+  try {
+    const registry = parseRegistryDocument(source).toJS({ maxAliasCount: 0 })
+    validateDashboardDraft(registry, {})
+    await atomicWrite(directory, 'models.yml', source)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, errors: [failure(error, 'registry').error] }
+  }
+}
+
 export async function readDashboardState(directory) {
   const pending = await readPending(directory)
   try {

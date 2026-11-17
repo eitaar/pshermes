@@ -5,7 +5,7 @@ import fs, { mkdtemp, readFile, writeFile, rm, mkdir, readdir, symlink } from 'n
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { addProvider, writeProviderSecret, readDashboardState, addModel, updateModel, removeModel, setRuntimeDefault } from '../src/dashboard-registry.js'
+import { addProvider, writeProviderSecret, readDashboardState, addModel, updateModel, removeModel, setRuntimeDefault, saveRegistry } from '../src/dashboard-registry.js'
 import { environment } from '../src/model-configuration.js'
 import { readPending } from '../src/pending-holds.js'
 import { validateRegistryDraft, parseRegistryDocument } from '../src/model-configuration.js'
@@ -486,4 +486,83 @@ test('model pending failure reports YAML committed without exposing credentials'
   assert.match(result.error, /^Model configuration: pending:/)
   assert(!JSON.stringify(result).includes(secrets.EXAMPLE_API_KEY))
   assert(parseRegistryDocument(await source(directory, 'models.yml')).toJS().models['example/second'])
+})
+
+test('saveRegistry rejects broken submitted YAML without replacing the broken file or using cached state', async t => {
+  const directory = await fixture(t)
+  assert.equal((await readDashboardState(directory)).valid, true)
+  const broken = Buffer.from('# broken on disk\r\nproviders: [\r\n')
+  await writeFile(join(directory, 'models.yml'), broken)
+  const result = await saveRegistry(directory, 'models: [')
+  assert.deepEqual(result, { ok: false, errors: ['Model configuration: registry: invalid YAML syntax, duplicate key or alias'] })
+  assert.deepEqual(await readFile(join(directory, 'models.yml')), broken)
+  assert.deepEqual((await readPending(directory)).holds, noHolds)
+})
+
+test('saveRegistry writes repaired source verbatim and preserves existing pending holds and env', async t => {
+  const directory = await fixture(t)
+  const draft = registry()
+  draft.models['example/basic-v1'].name = 'Repaired 模型'
+  const repaired = `# user-authored repair\n${new Document(draft)}\n`.replaceAll('\n', '\r\n')
+  await writeFile(join(directory, 'models.yml'), 'providers: [')
+  const pending = JSON.stringify({ version: 1, holds: { pi: 'model', hermes: 'credential', dsh: 'none' } }, null, 2)
+  await writeFile(join(directory, '.pshermes-pending.json'), pending)
+  const env = await source(directory, '.env')
+  assert.deepEqual(await saveRegistry(directory, repaired), { ok: true })
+  assert.deepEqual(await readFile(join(directory, 'models.yml')), Buffer.from(repaired))
+  assert.equal((await readDashboardState(directory)).valid, true)
+  assert.equal(await source(directory, '.pshermes-pending.json'), pending)
+  assert.equal(await source(directory, '.env'), env)
+  assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+})
+
+test('saveRegistry validates the whole registry and never returns inline or referenced secret values', async t => {
+  const directory = await fixture(t)
+  const broken = Buffer.from('providers: [')
+  await writeFile(join(directory, 'models.yml'), broken)
+  const invalid = registry()
+  invalid.defaults.hermes = 'missing'
+  const inline = registry()
+  inline.providers.example.baseUrl = `https://user:${secret}@example.invalid/v1`
+  for (const submitted of [String(new Document(invalid)), String(new Document(inline)), `providers: [${secret}`]) {
+    const result = await saveRegistry(directory, submitted)
+    assert.equal(result.ok, false)
+    assert(Array.isArray(result.errors) && result.errors.length > 0)
+    for (const error of result.errors) assert.match(error, /^Model configuration: /)
+    assert(!JSON.stringify(result).includes(secret))
+    assert(!JSON.stringify(result).includes(secrets.EXAMPLE_API_KEY))
+    assert.deepEqual(await readFile(join(directory, 'models.yml')), broken)
+    assert.deepEqual((await readPending(directory)).holds, noHolds)
+  }
+})
+
+test('saveRegistry uses dashboard draft validation without requiring incomplete provider credentials', async t => {
+  const directory = await fixture(t, referencedRegistry())
+  const repaired = await source(directory, 'models.yml')
+  await writeFile(join(directory, 'models.yml'), 'providers: [')
+  assert.deepEqual(await saveRegistry(directory, repaired), { ok: true })
+  const state = await readDashboardState(directory)
+  assert.equal(state.valid, true)
+  assert.deepEqual(state.incomplete, [incomplete])
+  assert.deepEqual(state.pending.holds, noHolds)
+})
+
+test('saveRegistry sanitizes atomic write failures and leaves the original file and no temporary files', async t => {
+  const directory = await fixture(t)
+  const repaired = await source(directory, 'models.yml')
+  const broken = Buffer.from('providers: [')
+  await writeFile(join(directory, 'models.yml'), broken)
+  const rename = fs.rename
+  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === join(directory, 'models.yml')) throw new Error(secret)
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+  assert.deepEqual(await saveRegistry(directory, repaired), {
+    ok: false, errors: ['Model configuration: registry: could not update configuration'],
+  })
+  assert.deepEqual(await readFile(join(directory, 'models.yml')), broken)
+  assert.deepEqual((await readPending(directory)).holds, noHolds)
+  assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
 })
