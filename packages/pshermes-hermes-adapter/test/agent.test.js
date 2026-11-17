@@ -1,5 +1,6 @@
 import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
+import { switchingHost, identityOf, changedAccount } from '../fixtures/dashboard-auth.mjs'
 import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
@@ -1569,4 +1570,58 @@ test('configured Hermes seat can discard its first unknown turn through the owne
   assert.equal(mappings.get(sessionId).pending, false)
   assert.equal((await engine.requestApply()).ok, true)
   assert.deepEqual([prepares, publishes], [1, 1])
+})
+
+async function waitForDispatchOrRefusal(h, previous = 0) {
+  const deadline = Date.now() + 5000
+  while (h.shared.requests.filter(r => r.method === 'prompt.submit').length === previous
+    && !h.notifications.some(n => n.name === 'agent/error') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+for (const existing of [false, true]) test(`dashboard switch: ${existing ? 'existing' : 'new'} Hermes conversation uses its own pin`, async t => {
+  const f = await switchingHost(t)
+  const admitted = existing ? await f.current() : await f.login('B')
+  const h = await host(state(), { authentication: f.host, lazyStart: true })
+  t.after(h.dispose)
+  h.agent.followup(message('first'))
+  await waitForDispatchOrRefusal(h)
+  const firstError = h.notifications.find(n => n.name === 'agent/error')?.error
+  if (firstError) throw firstError
+  assert(h.shared.requests.some(r => r.method === 'prompt.submit'))
+  h.complete()
+  await h.agent.whenIdle()
+  assert.deepEqual(h.shared.mapping.get(sessionId).accountIdentity, identityOf(admitted))
+  assert(f.resolved.mock.calls.some(c => c.arguments[0].expectedGeneration === admitted.generation))
+  await f.login(existing ? 'B' : 'C')
+  const before = [f.preflights.length, f.resolved.mock.callCount(), h.shared.requests.length]
+  h.agent.followup(message('refused'))
+  await waitForDispatchOrRefusal(h, 1)
+  if (h.shared.requests.filter(r => r.method === 'prompt.submit').length > 1) h.complete()
+  await h.agent.whenIdle()
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.deepEqual({ code: error?.code, message: error?.message }, changedAccount)
+  assert.deepEqual([f.preflights.length, f.resolved.mock.callCount(), h.shared.requests.length], before)
+  assert.deepEqual(h.shared.mapping.get(sessionId).accountIdentity, identityOf(admitted))
+})
+
+test('dashboard switch during first Hermes turn admission cannot pin one account and start under another', async t => {
+  const f = await switchingHost(t)
+  f.resolved.mock.mockImplementationOnce(async options => {
+    const credential = await f.resolve(options)
+    await f.login('B')
+    return credential
+  })
+  const h = await host(state(), { authentication: f.host, lazyStart: true })
+  t.after(h.dispose)
+  h.agent.followup(message('interleaved'))
+  await waitForDispatchOrRefusal(h)
+  if (h.shared.requests.some(r => r.method === 'prompt.submit')) h.complete()
+  await h.agent.whenIdle()
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.deepEqual({ code: error?.code, message: error?.message }, changedAccount)
+  assert.equal(h.shared.requests.length, 0)
+  assert.equal(f.resolved.mock.callCount(), 1)
+  assert.equal(h.shared.mapping.size, 0)
 })

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { authError } from './central-auth-store.js'
-import { verifyAccountIdentity } from './native-auth.js'
+import { conversationAdmission, verifyAccountIdentity } from './native-auth.js'
 import { observeSiwcQuotaErrors, siwcQuotaCode, siwcTransportCode } from './siwc-response-observer.js'
 
 export const dshAccessReference = 'PSHERMES_CHATGPT_ACCESS'
@@ -47,8 +47,8 @@ export function guardDshAdmission(ctx, authority, mappings) {
         if ((await selection(request, kind, signal)).provider === 'openai') {
           if (ctx.get('agents')?.get(id)?.status === 'running') throw authError('admission-busy')
           const identity = mappings?.views().find(([sessionId]) => sessionId === id)?.[1]?.accountIdentity
-          if (identity) verifyAccountIdentity(await authority.binding(), identity)
-          await authority.preflight({ signal })
+          const scoped = mappings ? (await conversationAdmission(authority, identity)).authority : authority
+          await scoped.preflight({ signal })
         }
         signal?.throwIfAborted()
         if (closed) throw authError('owner-closing')
@@ -139,8 +139,7 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
   const pinWrites = new Map()
   const pin = sessionId => {
     const run = (pinWrites.get(sessionId) ?? Promise.resolve()).then(async () => {
-      const { clientId, subject } = await authority.binding()
-      const accountIdentity = { clientId, subject }
+      const { authority: scoped, accountIdentity } = await conversationAdmission(authority)
       try {
         await mappings.updateView(sessionId, current => {
           verifyAccountIdentity(accountIdentity, current.accountIdentity)
@@ -152,6 +151,7 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
         if (typeof cwd !== 'string' || !cwd) throw authError('admission-required')
         await mappings.rememberView(sessionId, { cwd, accountIdentity })
       }
+      return scoped
     })
     const tail = run.catch(() => {})
     pinWrites.set(sessionId, tail)
@@ -199,8 +199,8 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
       || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
     const hold = await holdGate?.('dsh')
     if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
-    if (managed && mappings) await pin(options.sessionId)
-    const credential = managed ? await authority.admit({ signal: options.signal }) : undefined
+    const scoped = managed && mappings ? await pin(options.sessionId) : authority
+    const credential = managed ? await scoped.admit({ signal: options.signal }) : undefined
     const request = { managed, credential, dispatched: false, terminal: false, phase: 'setup' }
     let reported = false
     const report = () => {

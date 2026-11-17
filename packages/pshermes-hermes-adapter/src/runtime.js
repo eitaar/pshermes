@@ -10,7 +10,7 @@ import { appendReferences, omittedNotice } from './session-reference.js'
 import { askHermesClarify, askHermesApproval } from './hermes-questions.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
-import { verifyAccountIdentity } from './native-auth.js'
+import { conversationAdmission, verifyAccountIdentity } from './native-auth.js'
 
 /**
  * Request methods Hermes lets a non-owning client decline with 4404 without settling anything:
@@ -158,13 +158,12 @@ export function createRuntime(ctx, config, deps, emit) {
   // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
   const authentication = () => deps.managedAuthentication === undefined ? deps.authentication
     : deps.managedAuthentication(config.modelRoute) ? deps.authentication : undefined
-  const admit = async signal => {
-    const authority = authentication()
-    if (!authority) return
+  const admit = async (signal, startupIdentity) => {
+    const source = authentication()
+    if (!source) return
     const saved = mappings.get(sessionId)
-    const { clientId, subject } = await authority.binding()
-    const accountIdentity = { clientId, subject }
-    verifyAccountIdentity(accountIdentity, saved?.accountIdentity)
+    const { authority, accountIdentity } = await conversationAdmission(source, saved?.accountIdentity)
+    verifyAccountIdentity(accountIdentity, startupIdentity)
     await authority.preflight({ signal })
     // shortcut: Hermes has a global key_cmd; this pins turn admission, not later mints within the turn.
     if (saved && !saved.accountIdentity) await mappings.update(sessionId, current => {
@@ -340,6 +339,8 @@ export function createRuntime(ctx, config, deps, emit) {
       }
     })().catch(error => { nativePreparing = undefined; throw error })
     await nativePreparing
+    // A concurrent preparation may have won the first durable pin.
+    if (accountIdentity) verifyAccountIdentity(accountIdentity, mappings?.get(sessionId)?.accountIdentity)
   }
   const checkpoint = async gateway => {
     if (!mappings) return
@@ -378,8 +379,8 @@ export function createRuntime(ctx, config, deps, emit) {
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      const accountIdentity = await admit(request.signal)
       const gateway = await start(request.signal)
+      const accountIdentity = await admit(request.signal, admittedAccountIdentity)
       await prepare(gateway, accountIdentity)
       // Built here because expansion is Hermes's own call and needs the live session.
       const dispatched = await dispatchSkillText(gateway, text, request.gestures ?? [])
