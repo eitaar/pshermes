@@ -1,3 +1,4 @@
+import { switchingHost, identityOf, changedAccount } from '../fixtures/dashboard-auth.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -45,12 +46,12 @@ for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded H
   } finally { dispose() }
 })
 
-function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate, views = new Map()) {
+function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate, views = new Map(), installedAuthority) {
   t.mock.method(globalThis, 'fetch', transport)
   let stream, dispose
   const diagnostics = []
   const logger = { warn: (_format, details) => diagnostics.push(details) }
-  const authority = { admit: async () => ({ accessToken: 'fixture-private-access' }),
+  const authority = installedAuthority ?? { admit: async () => ({ accessToken: 'fixture-private-access' }),
     binding: async () => ({ clientId: 'private-client', subject: 'private-subject', registrationId: 'private-registration', generation: 'first' }) }
   const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) },
     sessions: { get: () => ({ header: { cwd: '/private-workspace' } }) } }
@@ -394,4 +395,48 @@ test('dsh failed serialized binding leaves no view and releases the pin queue', 
   f.authority.binding = binding
   await turn()
   assert.deepEqual(f.views.get('session').accountIdentity, { clientId: 'private-client', subject: 'private-subject' })
+})
+
+for (const existing of [false, true]) test(`dashboard switch: ${existing ? 'existing' : 'new'} dsh conversation uses its own pin`, async t => {
+  const f = await switchingHost(t)
+  const dsh = requestFixture(t, () => assert.fail('unexpected transport'), undefined, undefined, new Map(), f.host)
+  const route = { provider: 'openai', model: 'fixture-model' }
+  let dispatched = 0
+  dsh.services.agentDefaultModel = { currentSelection: () => route }
+  dsh.services.sessionController = { create() { dispatched++ }, selectModel() {}, prompt() { dispatched++ } }
+  dsh.services.sessionQuery = { observeSession: async () => ({ header: {}, projections: { values: { modelSelection: { next: route } } }, [Symbol.dispose]() {} }) }
+  t.after(guardDshAdmission({ get: key => dsh.services[key] }, f.host, dsh.mappings))
+  const stream = () => drain(dsh.stream(async function* () { dispatched++ }))
+  const admitted = existing ? await f.current() : await f.login('B')
+  dsh.services.agents.get = () => undefined
+  await dsh.services.sessionController.create({ sessionId: 'session' })
+  dsh.services.agents.get = () => ({ status: 'running' })
+  await stream()
+  assert.equal(dispatched, 2)
+  assert.equal((await f.resolved.mock.calls.at(-1).result).registrationId, admitted.registrationId)
+  assert.deepEqual(dsh.views.get('session').accountIdentity, identityOf(admitted))
+  await f.login(existing ? 'B' : 'C')
+  const before = [f.preflights.length, f.resolved.mock.callCount()]
+  dsh.services.agents.get = () => ({ status: 'idle' })
+  await assert.rejects(dsh.services.sessionController.prompt({ sessionId: 'session' }), changedAccount)
+  dsh.services.agents.get = () => ({ status: 'running' })
+  await assert.rejects(stream(), changedAccount)
+  assert.deepEqual([f.preflights.length, f.resolved.mock.callCount()], before)
+  assert.equal(dispatched, 2)
+  assert.deepEqual(dsh.views.get('session').accountIdentity, identityOf(admitted))
+  assert.deepEqual(dsh.diagnostics, [])
+})
+
+test('dashboard switch: a cached dsh creation preflight cannot mask the new account', async t => {
+  const f = await switchingHost(t)
+  const calls = []
+  const services = { sessionController: { create(request) { calls.push(request) }, prompt() {}, selectModel() {} },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'openai' }) } }
+  t.after(guardDshAdmission({ get: key => services[key] }, f.host, { views: () => [] }))
+  await services.sessionController.create({})
+  const b = await f.login('B')
+  await services.sessionController.create({})
+  assert.equal(calls.length, 2)
+  assert.equal(f.resolved.mock.callCount(), 2)
+  assert.equal((await f.resolved.mock.calls[1].result).registrationId, b.registrationId)
 })

@@ -15,7 +15,7 @@ import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
 export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
-import { initializeHostAuthentication } from './native-auth.js'
+import { openHostAdmissions } from './native-auth.js'
 import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
@@ -57,7 +57,7 @@ export async function apply(ctx, config = {}) {
     dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
       central.writes.map(({ file, before }) => ({ file, content: before })))
     if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
-      authority = await initializeHostAuthentication(registryDirectory)
+      authority = await openHostAdmissions(registryDirectory)
       const models = snapshot.current.chatgptModelsForDsh
       if (models.length) {
         const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')

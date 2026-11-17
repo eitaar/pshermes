@@ -27,7 +27,7 @@ async function start(t, directory, overrides = {}) {
   mappings.close = () => {}
   const dependencies = { ...engine, ...pending, createConfigurationSnapshot, prepareModelConfiguration,
     openStartupLock: async () => ({ acquire() {}, release() {} }),
-    initializeHostAuthentication: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
+    openHostAdmissions: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
       binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),
     hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
     installDshAuthentication: (ctx, options) => { frozenModels = options.models; installDshAuthentication(ctx, options) },
