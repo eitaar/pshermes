@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
 
-function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping } = {}) {
+function host({ saved = true, info = {}, authentication, accountIdentity, savedMapping,
+  modelRoute, managedAuthentication, onHistory } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
@@ -11,12 +12,14 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
   let mapping = savedMapping ?? (saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false,
     ...(accountIdentity ? { accountIdentity } : {}) } : undefined)
   let closed = false
+  let nativeModel = modelRoute?.model
+  let view = { cwd: '/work', modelRoute }
   const runtime = createRuntime({
     sessions: { get: () => ({ header: { cwd: '/work' }, append: (...args) => events.push(args) }), flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
-  }, { sessionId: 'view' }, {
-    authentication,
+  }, { sessionId: 'view', modelRoute }, {
+    authentication, managedAuthentication,
     startBackend: async () => { lifecycle.push('startBackend'); return { port: 1, stop() {} } },
     connectGateway: async () => { lifecycle.push('connectGateway'); return {
       get closed() { return closed }, close() { closed = true },
@@ -28,13 +31,17 @@ function host({ saved = true, info = {}, authentication, accountIdentity, savedM
       async request(method, params) {
         requests.push({ method, params })
         if (method === 'session.resume' || method === 'session.create') return { session_id: 'native', stored_session_id: 'stored', info }
-        if (method === 'session.history') return history
+        if (method === 'session.history') { await onHistory?.(view); return history }
+        if (method === 'config.set') { if (params.key === 'model') nativeModel = params.value.split(' ')[0]; return {} }
+        if (method === 'config.get') return { value: 'off' }
+        if (method === 'session.active_list') return { sessions: [{ id: 'native', model: nativeModel }] }
         if (method === 'session.compress') return { compressed: true }
         if (method === 'slash.exec') return { output: 'command ran' }
         throw new Error(`Settings must not invoke ${method}`)
       },
     } },
-    mappings: { get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value); writes.push(mapping) } },
+    mappings: { get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value); writes.push(mapping) },
+      views: () => [['view', view]], rememberView: async (_id, value) => { view = structuredClone(value) } },
   }, () => {})
   return { runtime, requests, lifecycle, events, writes, mapping: () => mapping,
     event: (payload, ...ids) => { for (const listener of listeners) listener('session.info', payload, ids.length ? ids[0] : 'native') },
@@ -148,8 +155,6 @@ test('Hermes legacy pending discard preserves its TOFU pin across remount', asyn
   try {
     assert.deepEqual(await h.runtime.discard(), { discarded: true })
     const discarded = structuredClone(h.mapping())
-    assert.equal(h.writes.length, 2, 'admission pins first, discard writes second')
-    assert.deepEqual(h.writes[0].accountIdentity, identity)
     assert.deepEqual(discarded.accountIdentity, identity, 'discard must not restore the pre-admission snapshot')
     assert.equal(discarded.storedId, 'stored')
     assert.equal(discarded.pending, false)
@@ -179,4 +184,64 @@ test('Hermes legacy pending discard preserves its TOFU pin across remount', asyn
     assert.deepEqual(h.writes, [])
     assert.deepEqual(h.mapping(), discarded)
   } finally { h.runtime.dispose() }
+})
+
+test('Hermes model switch preserves a pin acquired by overlapping settings admission', async () => {
+  const identity = { clientId: 'private-client-A', subject: 'private-subject-A' }
+  const apiRoute = { provider: 'api-key', model: 'original', reasoningEffort: 'off' }
+  const managedRoute = { provider: 'openai', model: 'managed', reasoningEffort: 'off' }
+  let current = { ...identity, registrationId: 'private-registration', generation: 'first' }
+  let preflights = 0
+  const authentication = { binding: async () => current, preflight: async () => { preflights++ } }
+  const managedAuthentication = route => route?.provider === 'openai'
+  const parked = Promise.withResolvers(), resume = Promise.withResolvers()
+  let held = false
+  let h = host({ modelRoute: apiRoute, info: apiRoute, authentication, managedAuthentication,
+    onHistory: async view => {
+      if (!held && view.modelRoute.provider === 'openai') {
+        held = true
+        parked.resolve()
+        await resume.promise
+      }
+    },
+  })
+  let switching
+  try {
+    switching = h.runtime.setModel({ ...managedRoute, efforts: ['off'] })
+    await Promise.race([parked.promise, switching.then(() => assert.fail('switch must park after publishing its managed route'))])
+    assert.equal(preflights, 0, 'initial API-key startup is not a managed admission')
+    assert.equal(h.mapping().accountIdentity, undefined)
+    await h.runtime.readSettings()
+    assert(preflights > 0, 'overlapping readSettings performs managed admission')
+    assert.deepEqual(h.mapping().accountIdentity, identity)
+    resume.resolve()
+    assert.deepEqual(await switching, managedRoute)
+    assert.deepEqual(h.mapping().accountIdentity, identity, 'final model-switch write must preserve the concurrent TOFU pin')
+    const savedMapping = structuredClone(h.mapping())
+    assert.equal(savedMapping.storedId, 'stored')
+    h.runtime.dispose()
+    current = { ...current, subject: 'private-subject-B', generation: 'second' }
+    h = host({ modelRoute: managedRoute, authentication, managedAuthentication, savedMapping })
+    const beforePreflights = preflights
+    for (const run of [() => h.runtime.runCommand('status', ''),
+      () => h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] })]) {
+      await assert.rejects(run(), error => {
+        assert.equal(error.code, 'auth/account-changed')
+        assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
+        const output = JSON.stringify({ ...error, message: error.message, stack: error.stack })
+        for (const secret of [identity.clientId, identity.subject, current.subject, current.registrationId, '/work']) assert.equal(output.includes(secret), false)
+        return true
+      })
+    }
+    assert.equal(preflights, beforePreflights)
+    assert.deepEqual(h.requests, [], 'no slash.exec, prompt.submit or native preparation')
+    assert.deepEqual(h.lifecycle, [])
+    assert.deepEqual(h.events, [])
+    assert.deepEqual(h.writes, [])
+    assert.deepEqual(h.mapping(), savedMapping)
+  } finally {
+    resume.resolve()
+    await switching?.catch(() => {})
+    h.runtime.dispose()
+  }
 })

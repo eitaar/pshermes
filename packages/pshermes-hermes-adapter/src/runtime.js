@@ -664,7 +664,7 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes history changed beyond the model-switch marker; reconciliation required')
           }
         }
-        if (saved) await mappings.put(sessionId, { ...saved, fingerprint: after.fingerprint })
+        if (saved) await mappings.put(sessionId, { ...mappings.get(sessionId), fingerprint: after.fingerprint })
         return { ...config.modelRoute }
       } finally { running = false }
     },
