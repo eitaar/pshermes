@@ -133,7 +133,7 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
     ['registry', 'POST', input => shape(input, ['source']) && typeof input.source === 'string',
       async input => {
         const result = await saveRegistry(directory, input.source)
-        return result.ok ? resultResponse(result) : respond({ error: 'Registry repair failed.', errors: result.errors }, 400)
+        return result.errors ? respond({ error: 'Registry repair failed.', errors: result.errors }, 400) : resultResponse(result)
       }],
     ['apply', 'POST', input => shape(input, []), async () => resultResponse(await applyEngine.requestApply(), true)],
   ]

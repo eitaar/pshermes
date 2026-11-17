@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addProvider, writeProviderSecret, readDashboardState, addModel, updateModel, removeModel, setRuntimeDefault, saveRegistry } from '../src/dashboard-registry.js'
 import { environment } from '../src/model-configuration.js'
-import { readPending } from '../src/pending-holds.js'
+import { readPending, setPending, clearPending } from '../src/pending-holds.js'
+import { createApplyEngine } from '../src/apply-engine.js'
 import { validateRegistryDraft, parseRegistryDocument } from '../src/model-configuration.js'
 
 // Mirrors docs/examples/central-models.yml with installation paths replaced.
@@ -499,7 +500,7 @@ test('saveRegistry rejects broken submitted YAML without replacing the broken fi
   assert.deepEqual((await readPending(directory)).holds, noHolds)
 })
 
-test('saveRegistry writes repaired source verbatim and preserves existing pending holds and env', async t => {
+test('saveRegistry writes repaired source verbatim, raises all holds from invalid state and preserves env', async t => {
   const directory = await fixture(t)
   const draft = registry()
   draft.models['example/basic-v1'].name = 'Repaired 模型'
@@ -511,7 +512,8 @@ test('saveRegistry writes repaired source verbatim and preserves existing pendin
   assert.deepEqual(await saveRegistry(directory, repaired), { ok: true })
   assert.deepEqual(await readFile(join(directory, 'models.yml')), Buffer.from(repaired))
   assert.equal((await readDashboardState(directory)).valid, true)
-  assert.equal(await source(directory, '.pshermes-pending.json'), pending)
+  assert.deepEqual(await readPending(directory), { version: 1,
+    holds: { pi: 'model', hermes: 'model', dsh: 'model' }, generations: { pi: 1, hermes: 1, dsh: 1 } })
   assert.equal(await source(directory, '.env'), env)
   assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
 })
@@ -544,7 +546,7 @@ test('saveRegistry uses dashboard draft validation without requiring incomplete 
   const state = await readDashboardState(directory)
   assert.equal(state.valid, true)
   assert.deepEqual(state.incomplete, [incomplete])
-  assert.deepEqual(state.pending.holds, noHolds)
+  assert.deepEqual(state.pending.holds, { pi: 'model', hermes: 'model', dsh: 'model' })
 })
 
 test('saveRegistry sanitizes atomic write failures and leaves the original file and no temporary files', async t => {
@@ -565,4 +567,138 @@ test('saveRegistry sanitizes atomic write failures and leaves the original file 
   assert.deepEqual(await readFile(join(directory, 'models.yml')), broken)
   assert.deepEqual((await readPending(directory)).holds, noHolds)
   assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+})
+
+test('saveRegistry added Pi-only model raises its generation and leaves unaffected harnesses untouched', async t => {
+  const directory = await fixture(t)
+  const draft = registry()
+  const { id, ...definition } = model()
+  draft.models[id] = { ...definition, exclude: ['hermes', 'dsh'] }
+  const repaired = `# exact submitted bytes\r\n${new Document(draft)}`
+  assert.deepEqual(await saveRegistry(directory, repaired), { ok: true })
+  assert.deepEqual(await readFile(join(directory, 'models.yml')), Buffer.from(repaired))
+  assert.deepEqual(await readPending(directory), { version: 1,
+    holds: { pi: 'model', hermes: 'none', dsh: 'none' }, generations: { pi: 1, hermes: 0, dsh: 0 } })
+})
+
+test('saveRegistry apiKeyEnv-only repair raises credential generations without lowering model holds', async t => {
+  const draft = referencedRegistry()
+  draft.models['second/basic'].exclude = ['pi', 'dsh']
+  const directory = await fixture(t, draft)
+  draft.providers.second.apiKeyEnv = 'REPAIRED_KEY'
+  assert.deepEqual(await saveRegistry(directory, String(new Document(draft, { aliasDuplicateObjects: false }))), { ok: true })
+  assert.deepEqual(await readPending(directory), { version: 1,
+    holds: { pi: 'none', hermes: 'credential', dsh: 'none' }, generations: { pi: 0, hermes: 1, dsh: 0 } })
+  await setPending(directory, 'hermes', 'model')
+  draft.providers.second.apiKeyEnv = 'NEXT_KEY'
+  assert.deepEqual(await saveRegistry(directory, String(new Document(draft, { aliasDuplicateObjects: false }))), { ok: true })
+  assert.equal((await readPending(directory)).holds.hermes, 'model')
+  assert.equal((await readPending(directory)).generations.hermes, 3)
+})
+
+test('saveRegistry during apply restart makes the captured generation stale and preserves the hold', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'model')
+  const captured = (await readPending(directory)).generations.hermes
+  const configurationA = await source(directory, 'models.yml')
+  const draft = registry()
+  draft.models['example/basic-v1'].name = 'Configuration B'
+  const configurationB = String(new Document(draft))
+  let started, release
+  const restarting = new Promise(resolve => { started = resolve })
+  const resumed = new Promise(resolve => { release = resolve })
+  const fresh = { environments: { hermes: {} }, writes: [{ file: 'native', content: configurationA }] }
+  const activated = []
+  const snapshot = { current: null, swap(plan) { this.current = plan }, activate(harness) { activated.push(harness) } }
+  const engine = createApplyEngine({ directory, snapshot, deps: {
+    isIdle: async () => true,
+    prepare: async () => { assert.equal(await source(directory, 'models.yml'), configurationA); return fresh },
+    publish: async plan => assert.equal(plan.writes[0].content, configurationA),
+    restartHermesBackend: async () => { started(); await resumed; return { ok: true } },
+  } })
+  const applying = engine.requestApply()
+  await restarting
+  try { assert.deepEqual(await saveRegistry(directory, configurationB), { ok: true }) } finally { release() }
+  const result = await applying
+  assert.equal(result.perRuntime.hermes, 'applied-hold-remains')
+  assert.deepEqual(await clearPending(directory, 'hermes', captured), { cleared: false })
+  assert.equal((await readPending(directory)).holds.hermes, 'model')
+  assert.equal((await readPending(directory)).generations.hermes, captured + 1)
+  assert.equal(await source(directory, 'models.yml'), configurationB)
+  assert.deepEqual(activated, [])
+})
+
+test('saveRegistry validation failure preserves existing file, holds and generations', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'credential')
+  const before = await source(directory, 'models.yml')
+  const pending = await source(directory, '.pshermes-pending.json')
+  const draft = registry()
+  draft.defaults.pi = 'missing'
+  const result = await saveRegistry(directory, String(new Document(draft)))
+  assert.deepEqual(result, { ok: false, errors: ['Model configuration: defaults.pi: default must reference an enabled eligible model'] })
+  assert.equal(await source(directory, 'models.yml'), before)
+  assert.equal(await source(directory, '.pshermes-pending.json'), pending)
+})
+
+test('saveRegistry hold write failure reports committed YAML without rollback or sensitive diagnostics', async t => {
+  const directory = await fixture(t)
+  const draft = registry()
+  draft.models['example/basic-v1'].name = 'Landed repair'
+  const repaired = String(new Document(draft))
+  const rename = fs.rename
+  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === join(directory, '.pshermes-pending.json')) throw new Error(`${secret} subject-private ${directory}`)
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+  assert.deepEqual(await saveRegistry(directory, repaired), {
+    ok: false, error: 'Model configuration: pending: could not update configuration', committed: { yaml: true },
+  })
+  assert.equal(await source(directory, 'models.yml'), repaired)
+  assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+})
+
+test('saveRegistry formatting and key-order changes leave holds and generations unchanged', async t => {
+  const directory = await fixture(t)
+  await setPending(directory, 'hermes', 'credential')
+  const before = await source(directory, '.pshermes-pending.json')
+  const draft = registry()
+  draft.providers.example = Object.fromEntries(Object.entries(draft.providers.example).reverse())
+  const repaired = `# formatting only\r\n${JSON.stringify(draft, null, 4)}\r\n`
+  assert.deepEqual(await saveRegistry(directory, repaired), { ok: true })
+  assert.equal(await source(directory, '.pshermes-pending.json'), before)
+  assert.equal(await source(directory, 'models.yml'), repaired)
+})
+
+for (const change of ['departure', 'removal', 'provider', 'default', 'target', 'native']) {
+  test(`saveRegistry ${change} holds only affected resolved harnesses`, async t => {
+    const draft = referencedRegistry()
+    draft.models['second/basic'].exclude = ['hermes', 'dsh']
+    const directory = await fixture(t, draft)
+    let expected = { pi: 'model', hermes: 'none', dsh: 'none' }
+    if (change === 'departure') {
+      draft.models['second/basic'].exclude = ['pi', 'dsh']
+      expected.hermes = 'model'
+    } else if (change === 'removal') delete draft.models['second/basic']
+    else if (change === 'provider') {
+      draft.providers.second.baseUrl = 'https://changed.invalid/v1'
+      draft.providers.second.apiKeyEnv = 'CHANGED_KEY'
+    } else if (change === 'default') draft.defaults.pi = 'second/basic'
+    else if (change === 'target') draft.runtimes.pi.directory = '/new/pi'
+    else draft.providers.example.native = { pi: 'different' }
+    assert.deepEqual(await saveRegistry(directory, String(new Document(draft, { aliasDuplicateObjects: false }))), { ok: true })
+    const pending = await readPending(directory)
+    assert.deepEqual(pending.holds, expected)
+    assert.deepEqual(pending.generations, Object.fromEntries(Object.entries(expected).map(([harness, kind]) => [harness, kind === 'none' ? 0 : 1])))
+  })
+}
+
+test('saveRegistry missing before-state conservatively holds every harness', async t => {
+  const directory = await fixture(t)
+  const repaired = await source(directory, 'models.yml')
+  await rm(join(directory, 'models.yml'))
+  assert.deepEqual(await saveRegistry(directory, repaired), { ok: true })
+  assert.deepEqual((await readPending(directory)).holds, { pi: 'model', hermes: 'model', dsh: 'model' })
 })

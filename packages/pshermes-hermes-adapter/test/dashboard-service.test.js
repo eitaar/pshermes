@@ -535,3 +535,18 @@ test('dashboard raw registry is an explicit owner repair exception, never leaked
   await fs.rm(join(f.directory, 'models.yml'))
   assert.deepEqual(await readSource(500), { error: 'Cannot read registry file. Please try again.' })
 })
+
+test('dashboard registry repair distinguishes rejected validation from committed hold failure', async t => {
+  const f = await dataFixture(t)
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const rejected = await f.request('registry', { source: 'providers: [' }, 400)
+  assert.deepEqual(rejected, { error: 'Registry repair failed.', errors: ['Model configuration: registry: invalid YAML syntax, duplicate key or alias'] })
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+  const draft = dataRegistry()
+  draft.models['example/basic'].name = 'Landed repair'
+  const repaired = JSON.stringify(draft)
+  await fs.writeFile(join(f.directory, '.pshermes-pending.json'), plantedToken)
+  const failed = await f.request('registry', { source: repaired }, 500)
+  assert.deepEqual(failed, { error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true } })
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), repaired)
+})

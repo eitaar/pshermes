@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { environment, parseRegistryDocument, validateRegistryDraft } from './model-configuration.js'
 import { defect, envKey, harnesses } from './model-registry.js'
 import { readPending, setPending } from './pending-holds.js'
@@ -196,15 +196,46 @@ export async function setRuntimeDefault(directory, harness, id) {
   })
 }
 
+function repairRuntimeState(registry, entries, harness) {
+  return {
+    model: {
+      // Validated entries already resolve eligibility, native aliases and reasoning per harness.
+      entries: new Map(entries[harness].map(({ definition, ...entry }) => [entry.id, {
+        ...entry, definition: { baseUrl: definition.baseUrl, api: definition.api, auth: definition.auth },
+      }])),
+      default: registry.defaults[harness], runtime: registry.runtimes[harness],
+    },
+    credential: new Map(entries[harness].map(entry => [entry.id, entry.definition.apiKeyEnv])),
+  }
+}
+
 export async function saveRegistry(directory, source) {
+  let affected
   try {
     const registry = parseRegistryDocument(source).toJS({ maxAliasCount: 0 })
-    validateDashboardDraft(registry, {})
+    const after = validateDashboardDraft(registry, {})
+    let previous, before
+    try {
+      previous = parseRegistryDocument(await read(directory, 'models.yml')).toJS({ maxAliasCount: 0 })
+      before = validateDashboardDraft(previous, {})
+    } catch { /* An invalid or missing before-state cannot establish any runtime is unchanged. */ }
+    affected = harnesses.map(harness => {
+      if (!before) return [harness, 'model']
+      const oldState = repairRuntimeState(previous, before, harness)
+      const newState = repairRuntimeState(registry, after, harness)
+      return [harness, !isDeepStrictEqual(oldState.model, newState.model) ? 'model'
+        : !isDeepStrictEqual(oldState.credential, newState.credential) ? 'credential' : 'none']
+    })
     await atomicWrite(directory, 'models.yml', source)
-    return { ok: true }
   } catch (error) {
     return { ok: false, errors: [failure(error, 'registry').error] }
   }
+  try {
+    for (const [harness, kind] of affected) if (kind !== 'none') await setPending(directory, harness, kind)
+  } catch (error) {
+    return { ...failure(error, 'pending'), committed: { yaml: true } }
+  }
+  return { ok: true }
 }
 
 export async function readDashboardState(directory) {
