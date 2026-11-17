@@ -6,9 +6,16 @@ The sidebar now has a `pshermes` entry and a matching keyed main panel with Over
 Providers, Models and Runtimes tabs. It edits the canonical configuration rather than
 keeping a second registry: provider addition and write-only credential entry, model
 add/update/remove, per-harness defaults and repair of a registry that becomes invalid
-while the Host is running. Online SIWC login/logout uses the central auth store, with
-same-account re-admission and refusal to silently move a conversation to another account.
-The stock model picker is unchanged.
+while the Host is running. Online SIWC login/logout uses the central auth store. Each
+conversation is pinned to the account that was current when it was established, and a
+pinned conversation refuses a different account before any credential work. A genuinely
+new conversation adopts whatever account is current at the time, so a Host started under
+one account can serve another after a dashboard login without a Host restart. Two
+account boundaries remain: signing in again from the dashboard mints a new OAuth client,
+so a same-human re-login makes previously pinned conversations refuse until they are
+recreated (an existing-registration selector is not passed; see `dashboard-service.js`),
+and the Hermes check pins the turn rather than the credential mint, because Hermes'
+`key_cmd` is global. The stock model picker is unchanged.
 
 **The HTTP contract changed from the plan.** The installed dsh Fetch seam matches exact
 paths only, and `ConnectionFetchMethod = 'GET' | 'HEAD' | 'POST'`. The planned
@@ -30,19 +37,42 @@ does not log it. Credentials the dashboard is responsible for — secret-field
 submissions, `.env`, the auth store, mutation results and errors — are still never
 rendered. Stored secrets never prefill the credential field.
 
-Pending model and credential changes raise admission holds. Explicit apply requires
-all managed runtimes to be idle and reports each runtime's outcome independently:
-Hermes clears its hold after a verified owned-backend restart, Pi after a verified
-child spawn using the published generation. A newer hold survives an older apply.
-An externally owned Hermes backend cannot be restarted by the adapter and keeps its
-hold. dsh models stay Pending until the next Host restart because a plugin cannot
-restart the Host it runs in; dsh-native live apply is not provided.
+Pending model and credential changes raise admission holds, and every path that causes
+native inference — composer submission, compaction, slash commands, model and reasoning
+changes — is refused while a hold applies. Inspection is not: settings reads, the command
+catalog and discard recovery stay usable. Registry repair participates: it raises a
+credential or model hold when the edited registry changes what a harness would serve.
+
+Explicit apply takes a work lease for its whole duration, so a turn admitted after the
+idle sample cannot have its runtime restarted underneath it; the lease is released on
+every path, and a second apply is refused with a distinct message. Idle is not a
+point-in-time peek: a runtime's persisted unknown-outcome marker counts as live work,
+because a rejected adapter promise is not native completion. Idle inspection, including
+warm command catalogs, neither waits for nor vetoes an apply, while discard recovery
+waits through an apply and holds mutual exclusion so a restart cannot land mid-rebaseline.
+Each runtime's outcome is reported independently: Hermes clears its hold after a verified
+owned-backend restart, and Pi after a verified child spawn using the published generation.
+A newer hold survives an older apply.
+
+Two idle rules need their limits stated. A persisted unknown-outcome row inherited from a
+previous Host does not block a global apply, because its native work is unreachable by
+definition, while a row this Host created or spawned a child for does block it; if the
+mapping tables cannot be read the apply is refused rather than guessed at. An externally
+owned Hermes backend cannot be restarted by the adapter and keeps its hold. dsh models
+stay Pending until the next Host restart because a plugin cannot restart the Host it runs
+in, and that hold is cleared by the restart which publishes the staged configuration:
+a marker recording the staged generation and a hash of the published bytes is verified at
+startup before the hold is cleared, so a WebUI reload is not enough and an unrelated
+output change can conservatively require another apply. dsh-native live apply is not
+provided.
 
 These boundaries remain. API-key-only dsh sessions are outside hold enforcement;
 dsh holds are checked at each managed LLM stream admission, not at a universal dsh
-session gate. The Hermes account-continuity check pins the turn, not the credential
-mint, because Hermes' `key_cmd` is global; an account change between that check and
-the mint remains a window. `Failed` in Runtimes is session-scoped to the latest apply
+session gate. Pi activation after an apply is a per-verification callback, not a
+runtime-wide switch: the next `start()` that verifies a child activates the published
+catalog for that runtime, so a Pi runtime with no usable existing view cannot be
+bootstrapped from the dashboard alone and needs the operator to open a conversation
+or restart. `Failed` in Runtimes is session-scoped to the latest apply
 result; the persisted truth is the hold. Drift detection from ADR-0137 Q33/Q37 has
 no implementation and remains out of scope. Remote-WebUI SIWC is also outside this
 slice: login requires the browser and callback to reach the Host machine.
@@ -52,8 +82,8 @@ version checked for this handoff. The keyed `main` slot, `sidebar.panellist`,
 function-valued label and `{ size }` icon contract are pinned to that generation and
 need rechecking on a dsh upgrade.
 
-Verification is the package suites, not a live rollout: the adapter reports 918 tests,
-760 pass, 0 fail and 158 skipped; the session package reports 11 tests, all passing.
+Verification is the package suites, not a live rollout: the adapter reports 1067 tests,
+909 pass, 0 fail and 158 skipped; the session package reports 11 tests, all passing.
 The mocked client and route tests passed. No browser acceptance ran: there is no
 existing runnable disposable-profile dashboard setup with a fake auth store, and the
 browser runner entry/session opt-ins are unset. Sidebar reachability, panel selection,
