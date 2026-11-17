@@ -793,3 +793,14 @@ test('provider form explains the required reference and displays the sanitized v
   assert.equal(reference.props.required, true)
   assert.match(reference.props['aria-label'], /環境変数名.*必須/)
 })
+
+test('dashboard overview pairs status labels with values and scopes its interactive styles', async t => {
+  const h = await dashboardHarness(t)
+  const tree = h.render()
+  const summary = nodes(tree).find(n => n.type === 'dl')
+  assert.ok(summary, 'overview facts use a definition list')
+  assert.equal(nodes(summary).filter(n => n.type === 'dt').length, nodes(summary).filter(n => n.type === 'dd').length)
+  assert.match(textOf(summary), /Registry: Valid/)
+  const css = nodes(tree).find(n => n.type === 'style')?.props.children
+  for (const rule of ['[data-pshermes-dashboard]', '[aria-pressed="true"]', ':disabled', '[role="alert"]']) assert.ok(css.includes(rule))
+})

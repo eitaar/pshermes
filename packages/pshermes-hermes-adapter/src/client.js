@@ -218,6 +218,34 @@ window.__ModuleLoader__.load({
         ] })
     }
 
+    const dashboardStyles = `
+      [data-pshermes-dashboard] {
+        box-sizing: border-box; height: 100%; max-width: 60rem; margin: auto; overflow: auto;
+        padding: clamp(12px, 3vw, 28px); line-height: 1.5; overflow-wrap: anywhere;
+        color: var(--dsw-alias-label-primary, CanvasText); font-family: var(--dsw-font-family, system-ui);
+        --panel-line: var(--dsw-alias-settings-card-stroke, GrayText);
+        & h1 { margin: 0 0 12px; font-size: 1.5rem; font-weight: 650; }
+        & h2 { margin: 20px 0 4px; font-size: 1.2rem; font-weight: 600; }
+        & h3, & legend { font-size: 1rem; font-weight: 600; }
+        & nav { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--panel-line); }
+        & > div, & fieldset { min-width: 0; padding: 16px; border: 1px solid var(--panel-line);
+          border-radius: var(--dsw-radius-sm, 8px); background: var(--dsw-alias-settings-card-fill, Canvas); }
+        & p, & ul, & dl { margin: 8px 0; }
+        & ul { padding-inline-start: 1.25rem; }
+        & li { padding-block: 3px; }
+        & dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 16px; }
+        & dt { font-weight: 600; } & dd, & dd ul { margin: 0; }
+        & button, & select { font: inherit; color: inherit; background: var(--dsw-alias-bg-base, Canvas);
+          padding: 5px 10px; border: 1px solid var(--panel-line); border-radius: var(--dsw-radius-xs, 4px); }
+        & button { margin: 3px; cursor: pointer; }
+        & button:hover:not(:disabled), & button[aria-pressed="true"] { border-color: currentColor; }
+        & button[aria-pressed="true"] { font-weight: 650; box-shadow: inset 0 -2px currentColor; }
+        & button:disabled { opacity: .55; cursor: not-allowed; }
+        & input, & textarea, & select { box-sizing: border-box; max-width: 100%; }
+        & [role="status"] { color: var(--dsw-alias-label-secondary, GrayText); font-size: .9em; }
+        & [role="alert"] { color: var(--dsw-alias-state-error-primary, FireBrick); border-inline-start: 3px solid; padding-inline-start: 10px; }
+      }`
+
     function DashboardPanel() {
       const [tab, setTab] = React.useState('Overview')
       const [state, setState] = React.useState(null)
@@ -362,15 +390,17 @@ window.__ModuleLoader__.load({
       const chooseAccount = state?.auth?.state === 'signed-out' && state.auth.registrations.length > 1
       let content
       if (tab === 'Overview') content = jsxs('div', { children: [
-        jsx('p', { children: `Registry: ${loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…'}` }),
-        jsx('h3', { children: '未登録のキー' }), jsx('ul', { children: state?.incomplete?.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }),
-        jsx('p', { children: `認証: ${loadError ? '未確認' : state?.auth?.state ?? '確認中…'}` }),
+        jsxs('dl', { children: [
+          jsx('dt', { children: 'Registry:' }), jsx('dd', { children: loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…' }),
+          jsx('dt', { children: '未登録のキー' }), jsx('dd', { children: state?.incomplete?.length ? jsx('ul', { children: state.incomplete.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }) : state?.registryValid ? 'なし' : '未確認' }),
+          jsx('dt', { children: '認証:' }), jsx('dd', { children: loadError ? '未確認' : state?.auth?.state ?? '確認中…' }),
+        ] }),
         state?.auth?.state === 'signed-out' && jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),
         jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: [`${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}`,
           chooseAccount && button('このアカウントでログイン', () => mutate('auth/login', { consent: true, registrationId: item.id }))] }, item.id)) }),
         jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
         !chooseAccount && button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
-        jsx('ul', { children: runtimeLines }), button('レジストリを修復', openRepair),
+        jsx('h3', { children: 'Runtimes' }), jsx('ul', { children: runtimeLines }), button('レジストリを修復', openRepair),
         source !== null && form('Save registry', [jsx('p', { children: 'models.yml の内容（生のファイル）をそのまま編集します。キーは Providers の専用欄で登録してください' }),
           field('source', 'Registry YAML', source, setSource, 'textarea')], () => mutate('registry', { source })),
       ] })
@@ -401,7 +431,7 @@ window.__ModuleLoader__.load({
         button('Apply', () => mutate('apply', {})),
       ] })
       return jsxs('section', { 'aria-label': 'pshermes dashboard', 'data-pshermes-dashboard': '',
-        style: { padding: '24px', overflow: 'auto', height: '100%', color: 'var(--dsw-alias-label-primary)', maxWidth: '960px', margin: '0 auto' }, children: [
+        children: [jsx('style', { children: dashboardStyles }),
           jsx('h1', { children: 'pshermes' }), jsx('nav', { 'aria-label': 'Dashboard tabs', children: ['Overview', 'Providers', 'Models', 'Runtimes'].map(name =>
             jsx('button', { type: 'button', 'aria-pressed': tab === name, onClick: () => setTab(name), children: name }, name)) }),
           jsx('h2', { children: tab }), loadError && jsx('p', { role: 'alert', children: loadError }),
