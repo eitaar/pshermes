@@ -780,3 +780,16 @@ test('managed create refusal and signed-out dashboard show the sign-in action wi
   const panel = await dashboardHarness(t)
   assert.ok(textOf(panel.render()).includes(message))
 })
+
+test('provider form explains the required reference and displays the sanitized validation reason', async t => {
+  const reason = 'Model configuration: providers[2]: supported api and apiKeyEnv reference required'
+  const h = await dashboardHarness(t, async url => url.endsWith('/providers')
+    ? Response.json({ error: 'Configuration operation failed.', errors: [reason] }, { status: 400 }) : Response.json(overview()))
+  await h.click('Providers')
+  const form = nodes(h.render()).find(n => n.type === 'form' && n.props['aria-label'] === 'Add provider')
+  await form.props.onSubmit({ preventDefault() {} })
+  assert.ok(textOf(nodes(h.render()).find(n => n.props.role === 'alert')).includes(reason))
+  const reference = nodes(form).find(n => n.props.name === 'apiKeyEnv')
+  assert.equal(reference.props.required, true)
+  assert.match(reference.props['aria-label'], /環境変数名.*必須/)
+})

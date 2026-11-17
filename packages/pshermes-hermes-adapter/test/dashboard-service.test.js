@@ -532,3 +532,12 @@ test('dashboard requires an explicit listed choice when signed out with several 
   assert.ok(choice.body.active === first.active)
   assert.equal(choice.body.registrations.length, 2)
 })
+
+test('provider add reports sanitized credential-reference and auth-field diagnoses', async t => {
+  const f = await dataFixture(t)
+  const { apiKeyEnv: _apiKeyEnv, ...missingReference } = providerDefinition
+  const missing = await f.request('providers', { ...missingReference, secret: plantedKey }, 400)
+  assert.deepEqual(missing.errors, ['Model configuration: providers[2]: supported api and apiKeyEnv reference required'])
+  const explicit = await f.request('providers', { ...missingReference, auth: 'api-key' }, 400)
+  assert.deepEqual(explicit.errors, ['Model configuration: provider: omit auth for API-key providers and set apiKeyEnv'])
+})

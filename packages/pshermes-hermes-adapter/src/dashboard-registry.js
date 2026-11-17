@@ -87,6 +87,7 @@ export async function addProvider(directory, provider) {
     hasSecret = Object.hasOwn(provider, 'secret')
     if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(id)
       || ['__proto__', 'prototype', 'constructor'].includes(id)) defect('provider', 'provider IDs must be lowercase names')
+    if (definition.auth === 'api-key') defect('provider', 'omit auth for API-key providers and set apiKeyEnv')
     if (definition.auth === 'chatgpt' && hasSecret) defect('provider', 'ChatGPT credentials come from the sign-in flow, not an API key')
     const document = parseRegistryDocument(await read(directory, 'models.yml'))
     if (document.hasIn(['providers', id])) defect('provider', 'duplicate provider ID')

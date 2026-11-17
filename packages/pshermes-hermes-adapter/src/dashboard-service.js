@@ -116,7 +116,11 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
     ['providers', 'POST', input => shape(input, ['id', 'baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native', 'secret'])
       && text(input.id) && text(input.baseUrl) && text(input.api)
       && (input.secret === undefined || text(input.secret)),
-    async input => resultResponse(await addProvider(directory, input))],
+    async input => {
+      const result = await addProvider(directory, input)
+      if (!result.ok && !result.committed) return respond({ error: 'Provider registration failed.', errors: [result.error] }, 400)
+      return resultResponse(result)
+    }],
     ['providers/secret', 'POST', input => shape(input, ['providerId', 'value']) && text(input.providerId) && text(input.value),
     async input => {
       const state = await readDashboardState(directory)

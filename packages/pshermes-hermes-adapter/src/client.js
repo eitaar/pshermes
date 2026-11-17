@@ -295,7 +295,7 @@ window.__ModuleLoader__.load({
               if (result.error === 'Choose an account in the dashboard to sign in.') message = '認証の一覧からログインするアカウントを選んでください'
               if (result.error === 'Sign in with the same account as the selected registration.') message = '選択した登録と同じアカウントでログインしてください'
             }
-            if (path === 'registry' && Array.isArray(result.errors)) message += '\n' + result.errors.join('\n')
+            if (response.status === 400 && ['providers', 'registry'].includes(path) && Array.isArray(result.errors)) message += '\n' + result.errors.join('\n')
           }
           if (result.committed) message += `${message ? '\n' : ''}保存結果: ${result.committed === true ? '変更あり' : `YAML=${result.committed.yaml}, env=${result.committed.env}`}`
           const latest = await refresh()
@@ -375,7 +375,8 @@ window.__ModuleLoader__.load({
           field('source', 'Registry YAML', source, setSource, 'textarea')], () => mutate('registry', { source })),
       ] })
       if (tab === 'Providers') content = jsxs('div', { children: [
-        form('Add provider', Object.keys(provider).map(key => field(key, key, provider[key], value => setProvider(current => ({ ...current, [key]: value })))),
+        jsx('p', { children: 'API キーの値ではなく環境変数名を指定してください。値は登録後に Save secret で保存できます。' }),
+        form('Add provider', Object.keys(provider).map(key => field(key, key === 'apiKeyEnv' ? 'API キーの環境変数名（必須）' : key, provider[key], value => setProvider(current => ({ ...current, [key]: value })))),
           () => mutate('providers', provider, provider.id)),
         form('Save secret', [field('providerId', 'Provider ID', secret.providerId, value => setSecret(current => ({ ...current, providerId: value }))),
           field('value', 'API key（書き込み専用）', secret.value, value => setSecret(current => ({ ...current, value })), 'password')], () => {
