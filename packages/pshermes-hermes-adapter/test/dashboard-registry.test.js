@@ -5,7 +5,7 @@ import fs, { mkdtemp, readFile, writeFile, rm, mkdir, readdir, symlink } from 'n
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { addProvider, writeProviderSecret, readDashboardState } from '../src/dashboard-registry.js'
+import { addProvider, writeProviderSecret, readDashboardState, addModel, updateModel, removeModel, setRuntimeDefault } from '../src/dashboard-registry.js'
 import { environment } from '../src/model-configuration.js'
 import { readPending } from '../src/pending-holds.js'
 import { validateRegistryDraft, parseRegistryDocument } from '../src/model-configuration.js'
@@ -324,4 +324,166 @@ test('ChatGPT add has no incomplete credential, and supplying an API secret is r
   assert.deepEqual(await addProvider(directory, chatgpt), { ok: true, incomplete: false })
   assert.deepEqual((await readDashboardState(directory)).incomplete, [])
   assert.equal(await source(directory, '.env'), envBefore)
+})
+
+const model = () => ({ id: 'example/second', ...registry().models['example/basic-v1'], model: 'second-wire-id', exclude: ['dsh'] })
+async function unchangedAfterRejection(directory, operation, error) {
+  const yaml = await source(directory, 'models.yml')
+  const env = await source(directory, '.env')
+  const result = await operation()
+  assert.equal(result.ok, false)
+  assert.match(result.error, error)
+  assert.equal(result.committed, undefined)
+  assert(!JSON.stringify(result).includes(secret))
+  assert.equal(await source(directory, 'models.yml'), yaml)
+  assert.equal(await source(directory, '.env'), env)
+  assert.deepEqual((await readPending(directory)).holds, noHolds)
+  assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+}
+
+test('addModel preserves provider-scoped identity, comments and env, holding only eligible harnesses', async t => {
+  const directory = await fixture(t)
+  const env = await source(directory, '.env')
+  assert.deepEqual(await addModel(directory, model()), { ok: true })
+  const state = await readDashboardState(directory)
+  const { id, ...definition } = model()
+  assert.deepEqual(state.registry.models[id], definition)
+  assert.equal(state.registry.models[id].model, 'second-wire-id')
+  assert.deepEqual(state.pending.holds, { pi: 'model', hermes: 'model', dsh: 'none' })
+  assert.match(await source(directory, 'models.yml'), /^# retain this comment/)
+  assert.equal(await source(directory, '.env'), env)
+  assert(!JSON.stringify(state).includes(secrets.EXAMPLE_API_KEY))
+  assert(!(await readdir(directory)).some(name => name.endsWith('.tmp')))
+})
+
+test('setRuntimeDefault rejects an ineligible model before any write (Q20)', async t => {
+  const directory = await fixture(t, referencedRegistry())
+  await unchangedAfterRejection(directory, () => setRuntimeDefault(directory, 'dsh', 'second/basic'),
+    /Model configuration: defaults\.dsh: default must reference an enabled eligible model/)
+})
+
+test('removeModel rejects a current default before any write', async t => {
+  const directory = await fixture(t, referencedRegistry())
+  await unchangedAfterRejection(directory, () => removeModel(directory, 'example/basic-v1'),
+    /Model configuration: defaults\..*: default must reference an enabled eligible model/)
+})
+
+test('updateModel rejects unrepresentable reasoning with the validator defect (Q19)', async t => {
+  const draft = referencedRegistry()
+  const directory = await fixture(t, draft)
+  await unchangedAfterRejection(directory, () => updateModel(directory, 'second/basic', {
+    ...draft.models['second/basic'], capabilities: { ...draft.models['second/basic'].capabilities, reasoning: ['deep'] },
+    native: { hermes: { reasoning: { high: 'deep' } } },
+  }), /Model configuration: models\[1\]: Hermes session reasoning supports only exact native\/wire spellings/)
+})
+
+test('addModel rejects two canonical identities with the same native identity (Q40)', async t => {
+  const directory = await fixture(t)
+  await unchangedAfterRejection(directory, () => addModel(directory, {
+    ...model(), model: 'example-model',
+  }), /Model configuration: models\[1\]\.native\.pi: native model identity collision/)
+})
+
+test('updateModel replaces the definition and holds only referencing harnesses', async t => {
+  const draft = referencedRegistry()
+  const directory = await fixture(t, draft)
+  const definition = { ...draft.models['second/basic'], name: 'Changed model' }
+  assert.deepEqual(await updateModel(directory, 'second/basic', { id: 'second/basic', ...definition }), { ok: true })
+  const state = await readDashboardState(directory)
+  assert.deepEqual(state.registry.models['second/basic'], definition)
+  assert.deepEqual(state.pending.holds, { pi: 'model', hermes: 'model', dsh: 'none' })
+})
+
+test('updateModel holds both departing and arriving harnesses', async t => {
+  const draft = referencedRegistry()
+  draft.models['second/basic'].exclude = ['hermes', 'dsh']
+  const directory = await fixture(t, draft)
+  assert.deepEqual(await updateModel(directory, 'second/basic', {
+    ...draft.models['second/basic'], exclude: ['pi', 'dsh'],
+  }), { ok: true })
+  assert.deepEqual((await readPending(directory)).holds, { pi: 'model', hermes: 'model', dsh: 'none' })
+})
+
+test('removeModel removes only YAML and holds former referencing harnesses (Q13)', async t => {
+  const draft = referencedRegistry()
+  const directory = await fixture(t, draft)
+  const native = join(directory, 'native')
+  await mkdir(native)
+  draft.runtimes.pi.directory = native
+  draft.runtimes.hermes.directory = native
+  draft.runtimes.dsh.configFile = join(native, 'cordis.patch.yml')
+  await writeFile(join(directory, 'models.yml'), String(new Document(draft, { aliasDuplicateObjects: false })))
+  for (const name of ['models.json', 'settings.json', 'config.yaml', 'cordis.patch.yml', '.env']) {
+    await writeFile(join(native, name), 'native sentinel')
+  }
+  const env = await source(directory, '.env')
+  assert.deepEqual(await removeModel(directory, 'second/basic'), { ok: true })
+  const state = await readDashboardState(directory)
+  assert(!Object.hasOwn(state.registry.models, 'second/basic'))
+  assert.deepEqual(state.pending.holds, { pi: 'model', hermes: 'model', dsh: 'none' })
+  assert.equal(await source(directory, '.env'), env)
+  for (const name of await readdir(native)) assert.equal(await source(native, name), 'native sentinel')
+})
+
+test('setRuntimeDefault changes only the chosen runtime and permits removal after all defaults change', async t => {
+  const draft = referencedRegistry()
+  draft.models['second/basic'].exclude = []
+  const directory = await fixture(t, draft)
+  assert.deepEqual(await setRuntimeDefault(directory, 'pi', 'second/basic'), { ok: true })
+  let state = await readDashboardState(directory)
+  assert.deepEqual(state.registry.defaults, { pi: 'second/basic', hermes: 'example/basic-v1', dsh: 'example/basic-v1' })
+  assert.deepEqual(state.pending.holds, { pi: 'model', hermes: 'none', dsh: 'none' })
+  assert.equal((await removeModel(directory, 'example/basic-v1')).ok, false)
+  for (const harness of ['hermes', 'dsh']) assert.deepEqual(await setRuntimeDefault(directory, harness, 'second/basic'), { ok: true })
+  assert.deepEqual(await removeModel(directory, 'example/basic-v1'), { ok: true })
+  state = await readDashboardState(directory)
+  assert.equal(state.valid, true)
+  assert.deepEqual(state.pending.holds, { pi: 'model', hermes: 'model', dsh: 'model' })
+})
+
+test('model edits reject duplicate or absent identities, silent renames and invalid runtimes', async t => {
+  const directory = await fixture(t)
+  for (const operation of [
+    () => addModel(directory, { ...model(), id: 'example/basic-v1' }),
+    () => addModel(directory, { ...model(), provider: 'missing' }),
+    () => addModel(directory, { ...model(), secret }),
+    () => addModel(directory, null),
+    () => updateModel(directory, 'example/basic-v1', null),
+    () => updateModel(directory, 'missing', model()),
+    () => removeModel(directory, 'missing'),
+    () => updateModel(directory, 'example/basic-v1', model()),
+    () => setRuntimeDefault(directory, 'unknown', 'example/basic-v1'),
+    () => setRuntimeDefault(directory, 'pi', 'missing'),
+  ]) await unchangedAfterRejection(directory, operation, /^Model configuration: /)
+})
+
+test('model edits validate the entire draft, not only the changed model', async t => {
+  const draft = registry()
+  draft.models['example/basic-v1'].capabilities.maxTokens = 0
+  const directory = await fixture(t, draft)
+  await unchangedAfterRejection(directory, () => addModel(directory, model()), /positive token limits required/)
+})
+
+test('model YAML rename failure leaves no changes or temporary files', async t => {
+  const directory = await fixture(t)
+  const rename = fs.rename
+  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === join(directory, 'models.yml')) throw new Error(secret)
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+  await unchangedAfterRejection(directory, () => addModel(directory, model()),
+    /^Model configuration: model: could not update configuration$/)
+})
+
+test('model pending failure reports YAML committed without exposing credentials', async t => {
+  const directory = await fixture(t)
+  await writeFile(join(directory, '.pshermes-pending.json'), 'invalid')
+  const result = await addModel(directory, model())
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.committed, { yaml: true, env: false })
+  assert.match(result.error, /^Model configuration: pending:/)
+  assert(!JSON.stringify(result).includes(secrets.EXAMPLE_API_KEY))
+  assert(parseRegistryDocument(await source(directory, 'models.yml')).toJS().models['example/second'])
 })

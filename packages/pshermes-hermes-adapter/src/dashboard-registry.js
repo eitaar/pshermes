@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { environment, parseRegistryDocument, validateRegistryDraft } from './model-configuration.js'
-import { defect, envKey } from './model-registry.js'
+import { defect, envKey, harnesses } from './model-registry.js'
 import { readPending, setPending } from './pending-holds.js'
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -135,6 +135,65 @@ export async function writeProviderSecret(directory, secretEnv, value) {
     return { ...failure(error, 'pending'), committed }
   }
   return writeFailure ? { ...writeFailure, committed } : { ok: true }
+}
+
+async function editModelConfiguration(directory, change) {
+  let affected
+  try {
+    const document = parseRegistryDocument(await read(directory, 'models.yml'))
+    const before = validateDashboardDraft(document.toJS({ maxAliasCount: 0 }), {})
+    const { id, harness } = change(document)
+    const after = validateDashboardDraft(document.toJS({ maxAliasCount: 0 }), {})
+    // Departing and arriving models both need holds until the runtime adopts the new projection.
+    affected = harness ? [harness] : harnesses.filter(runtime =>
+      [...before[runtime], ...after[runtime]].some(entry => entry.id === id))
+    await atomicWrite(directory, 'models.yml', String(document))
+  } catch (error) { return failure(error, 'model') }
+  try {
+    for (const harness of affected) await setPending(directory, harness, 'model')
+  } catch (error) {
+    return { ...failure(error, 'pending'), committed: { yaml: true, env: false } }
+  }
+  return { ok: true }
+}
+
+export async function addModel(directory, model) {
+  return editModelConfiguration(directory, document => {
+    if (!record(model)) defect('model', 'expected model definition')
+    const { id, ...definition } = model
+    if (typeof id !== 'string') defect('model', 'expected canonical model ID')
+    if (document.hasIn(['models', id])) defect('model', 'duplicate model ID')
+    document.setIn(['models', id], definition)
+    return { id }
+  })
+}
+
+export async function updateModel(directory, id, model) {
+  return editModelConfiguration(directory, document => {
+    if (typeof id !== 'string' || !document.hasIn(['models', id])) defect('model', 'unknown model ID')
+    if (!record(model)) defect('model', 'expected model definition')
+    if (Object.hasOwn(model, 'id') && model.id !== id) defect('model', 'an edit cannot change the canonical model ID')
+    const definition = { ...model }
+    delete definition.id
+    document.setIn(['models', id], definition)
+    return { id }
+  })
+}
+
+export async function removeModel(directory, id) {
+  return editModelConfiguration(directory, document => {
+    if (typeof id !== 'string' || !document.hasIn(['models', id])) defect('model', 'unknown model ID')
+    document.deleteIn(['models', id])
+    return { id }
+  })
+}
+
+export async function setRuntimeDefault(directory, harness, id) {
+  return editModelConfiguration(directory, document => {
+    if (!harnesses.includes(harness)) defect('defaults', 'unknown runtime')
+    document.setIn(['defaults', harness], id)
+    return { harness }
+  })
 }
 
 export async function readDashboardState(directory) {
