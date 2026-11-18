@@ -235,3 +235,57 @@ test('apply engine reports a committed failure when staging dsh evidence fails a
   assert.equal(f.engine.piGeneration, 0)
   await assert.rejects(readPending(f.directory), /invalid JSON/)
 })
+
+test('apply engine publishes under a lease that a concurrent apply sees, and refuses while applying', async t => {
+  const f = await fixture(t)
+  // Claimed synchronously: `busy` is already true before the operation's first await resolves.
+  let observed
+  const holder = f.engine.withPublication(async () => { observed = f.engine.busy })
+  assert.equal(observed, true, 'the lease is visible before the first await')
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'Managed runtimes must be idle before applying configuration' },
+    'a publication in flight refuses an apply with the same copy')
+  await holder
+  assert.equal(f.engine.busy, false, 'the lease is released')
+  // An apply already running refuses the publication instead of interleaving with it.
+  const applying = f.engine.requestApply()
+  await assert.rejects(f.engine.withPublication(async () => {}), { message: 'Configuration apply is already running' })
+  await applying
+})
+
+test('setup publication holds the apply signal, so recovery work waits for it instead of booting mid-publish', async t => {
+  const f = await fixture(t)
+  // The discard-recovery shape: `withWork({wait: true})` boots a stopped Hermes backend in its
+  // callback. Entered during the publication window, it must wait for the publication to finish.
+  const entered = Promise.withResolvers()
+  let finished = false
+  let recoveryStartedWhilePublishing
+  const publication = f.engine.withPublication(async () => {
+    entered.resolve()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    finished = true
+  })
+  await entered.promise
+  const recovery = f.engine.withWork(async () => { recoveryStartedWhilePublishing = !finished; return true }, { wait: true })
+  await publication
+  assert.equal(await recovery, true, 'the recovery callback ran')
+  assert.equal(recoveryStartedWhilePublishing, false, 'only after the publication completed')
+  // Admission paths pass wait:false and must never dispatch mid-publication.
+  const again = f.engine.withPublication(async () => {
+    await assert.rejects(f.engine.withWork(async () => {}, { wait: false }),
+      { message: 'Configuration apply is running; wait for the apply to finish', notDispatched: true })
+  })
+  await again
+})
+
+test('a second setup publication refuses the running copy while the first holds the signal', async t => {
+  const f = await fixture(t)
+  const entered = Promise.withResolvers()
+  const first = f.engine.withPublication(async () => { entered.resolve(); await new Promise(resolve => setTimeout(resolve, 20)) })
+  await entered.promise
+  // Refused, not queued: the same posture requestApply takes on a double apply.
+  await assert.rejects(f.engine.withPublication(async () => {}), { message: 'Configuration apply is already running', notDispatched: true })
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'Managed runtimes must be idle before applying configuration' },
+    'the apply names the holder: a publication, so the busy copy, not the apply-running copy')
+  await first
+  assert.equal(f.engine.busy, false, 'both the claim and the lease are released')
+})

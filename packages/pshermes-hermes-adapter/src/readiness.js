@@ -33,6 +33,13 @@ const sanitizedDefect = error => error?.message?.startsWith('Model configuration
  */
 export const absoluteDirectoryDefect = defectText('readiness', 'configuration directory must be absolute')
 
+/**
+ * The native Hermes home this machine serves. A projection aimed anywhere else would configure a
+ * second installation, so the CLI preflight and the dashboard's first publish compare against it.
+ */
+export const liveHermesHome = (env = process.env) => env.HERMES_HOME ?? (process.platform === 'win32'
+  ? join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'hermes') : join(homedir(), '.hermes'))
+
 /** A directory entry is not a registry: only a regular file can be read without blocking. */
 async function regularFile(file, stat) {
   try { return (await stat(file)).isFile() } catch { return false }

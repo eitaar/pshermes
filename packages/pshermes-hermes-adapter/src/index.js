@@ -54,10 +54,17 @@ export async function apply(ctx, config = {}) {
   const readiness = await readinessOf({ modelRegistryDir: registryDirectory },
     { prepare: async directory => (prepared = await prepareModelConfiguration(directory)) })
   const ready = readiness.state === 'validation' ? { state: readiness.state, defect: readiness.defect } : { state: readiness.state }
+  // The Host's own entry is what dsh modules resolve against, exactly as `host-modules.js` does;
+  // the setup route's native schema preflight needs the same root.
+  const dshEntry = process.argv[1]
+  // F4: dsh's profile boot provides `profileContext` (`patchPath` = this profile's cordis.patch.yml)
+  // before any entry mounts, so the first publish can compare against the profile actually running.
+  // A Host not booted from a profile has no live identity to compare, so the check is skipped there.
+  const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in, repair and initialization all start here, so the dashboard is the one service
     // that exists before a configuration is applied; model routes and admissions wait for it.
-    installDashboardService(ctx, { directory: registryDirectory, ready })
+    installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations })
     return
   }
   // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
@@ -139,7 +146,7 @@ export async function apply(ctx, config = {}) {
       } catch { return false }
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
-  installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine, ready })
+  installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine, ready, dshEntry, liveLocations })
   // Conversation creation shares the refusal message; dsh keeps its original pending-only gate.
   const holdGate = async harness => {
     if (applyEngine.admissionHold) return applyEngine.admissionHold

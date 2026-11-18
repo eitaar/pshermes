@@ -69,15 +69,48 @@ function serialized(directory, operation) {
   return run
 }
 
-export async function setPending(directory, harness, kind) {
+/**
+ * A publication and the pending-state evidence it implies share the per-directory writer, so no
+ * concurrent raise can land between the published bytes and the generation staged for them.
+ * `operation(pending, stage)` may call `stage(holds)` to make holds durable on their own, which is
+ * what keeps evidence a later retry can no longer see. It then returns `{ dshActivation?, holds? }`,
+ * applied to the same document; a throw writes nothing more.
+ */
+export async function withPendingWriter(directory, operation) {
+  return serialized(directory, async () => {
+    const pending = await readPending(directory)
+    // A harness staged once is not applied again by the final write: the kind is raise-only, but its
+    // generation would advance twice for one publication and break the clear fence.
+    const staged = new Set()
+    const stage = async holds => {
+      const entries = Object.entries(holds).filter(([harness]) => !staged.has(harness))
+      if (!entries.length) return
+      for (const [harness, kind] of entries) {
+        applyKind(pending, harness, kind)
+        staged.add(harness)
+      }
+      await writePending(directory, pending)
+    }
+    const { dshActivation, holds = {} } = await operation(pending, stage)
+    if (dshActivation) pending.dshActivation = dshActivation
+    for (const [harness, kind] of Object.entries(holds)) if (!staged.has(harness)) applyKind(pending, harness, kind)
+    await writePending(directory, pending)
+  })
+}
+
+const applyKind = (pending, harness, kind) => {
   if (!harnesses.includes(harness) || !kinds.includes(kind)) defect('pending', 'invalid runtime or hold kind')
+  pending.holds[harness] = rank[kind] > rank[pending.holds[harness]] ? kind : pending.holds[harness]
+  if (kind !== 'none') {
+    if (pending.generations[harness] === Number.MAX_SAFE_INTEGER) defect('pending', 'generation exhausted')
+    pending.generations[harness]++
+  }
+}
+
+export async function setPending(directory, harness, kind) {
   await serialized(directory, async () => {
     const pending = await readPending(directory)
-    pending.holds[harness] = rank[kind] > rank[pending.holds[harness]] ? kind : pending.holds[harness]
-    if (kind !== 'none') {
-      if (pending.generations[harness] === Number.MAX_SAFE_INTEGER) defect('pending', 'generation exhausted')
-      pending.generations[harness]++
-    }
+    applyKind(pending, harness, kind)
     await writePending(directory, pending)
   })
 }

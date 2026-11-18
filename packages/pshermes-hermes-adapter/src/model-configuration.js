@@ -227,6 +227,26 @@ function ownedPaths(value) {
 /** Registry drafts validate exactly as startup does; the name states the pre-write intent. */
 export function validateRegistryDraft(registry, secrets) { return validateRegistry(registry, secrets) }
 
+/** Every native file the projection owns, keyed by output name. */
+function nativeTargets(registry, directory) {
+  return {
+    pi: join(registry.runtimes.pi.directory, 'models.json'),
+    piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
+    piEnv: join(registry.runtimes.pi.directory, '.env'),
+    hermes: join(registry.runtimes.hermes.directory, 'config.yaml'),
+    hermesEnv: join(registry.runtimes.hermes.directory, '.env'),
+    dsh: registry.runtimes.dsh.configFile,
+    dshEnv: join(directory, 'generated', 'dsh.env'),
+  }
+}
+
+/**
+ * Which projected files each runtime serves, so a change is attributed by ownership rather than by
+ * path: a valid registry may nest one runtime's directory inside another's.
+ */
+export const runtimeTargets = targets => ({ pi: [targets.pi, targets.piSettings, targets.piEnv],
+  hermes: [targets.hermes, targets.hermesEnv], dsh: [targets.dsh, targets.dshEnv] })
+
 /** Read and prepare every output before any write or service registration. */
 export async function prepareModelConfiguration(directory) {
   directory = resolve(directory)
@@ -237,15 +257,7 @@ export async function prepareModelConfiguration(directory) {
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
   const hermesAuthentication = prepareHermesAuthentication(directory)
-  const targets = {
-    pi: join(registry.runtimes.pi.directory, 'models.json'),
-    piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
-    piEnv: join(registry.runtimes.pi.directory, '.env'),
-    hermes: join(registry.runtimes.hermes.directory, 'config.yaml'),
-    hermesEnv: join(registry.runtimes.hermes.directory, '.env'),
-    dsh: registry.runtimes.dsh.configFile,
-    dshEnv: join(directory, 'generated', 'dsh.env'),
-  }
+  const targets = nativeTargets(registry, directory)
   for (const harness of harnesses) {
     const path = registry.runtimes[harness][harness === 'dsh' ? 'configFile' : 'directory']
     if (!isAbsolute(path)) defect(`runtimes.${harness}`, 'native locations must be absolute')
@@ -395,7 +407,7 @@ export async function prepareModelConfiguration(directory) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
-  return { registry, entries, environments, writes, hermesAuthentication, conflicts: [...conflicts], directory,
+  return { registry, entries, environments, writes, targets, hermesAuthentication, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
   }

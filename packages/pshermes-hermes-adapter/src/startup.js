@@ -8,6 +8,7 @@ import { defect } from './model-registry.js'
 import { discoverBackend } from './backend.js'
 import { validateNativeConfiguration } from './native-model-validation.js'
 import { inspectCentralAuthentication } from './central-auth.js'
+import { liveHermesHome } from './readiness.js'
 import { openStartupLock } from './startup-lock.js'
 
 const samePath = (left, right) => process.platform === 'win32'
@@ -30,8 +31,7 @@ async function runPreflight(options, deps) {
   const plan = await (deps.prepare ?? prepareModelConfiguration)(options.directory)
   const env = deps.env ?? process.env
   const profileConfig = join(env.DSH_HOME ?? join(homedir(), '.dsh'), 'profiles', options.profile, 'cordis.patch.yml')
-  const hermesHome = env.HERMES_HOME ?? (process.platform === 'win32'
-    ? join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'hermes') : join(homedir(), '.hermes'))
+  const hermesHome = liveHermesHome(env)
   if (!samePath(plan.registry.runtimes.dsh.configFile, profileConfig)) defect('runtimes.dsh', 'configFile must be the selected native profile patch')
   if (!samePath(plan.registry.runtimes.hermes.directory, hermesHome)) defect('runtimes.hermes', 'directory must be the existing native Hermes home; no second installation')
   await (deps.validate ?? validateNativeConfiguration)(plan, options.dshEntry)

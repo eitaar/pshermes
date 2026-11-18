@@ -8,6 +8,9 @@ export function publishedConfigurationIdentity(writes) {
 }
 
 const busyError = 'Managed runtimes must be idle before applying configuration'
+/** The apply route and the setup route refuse a concurrent publication with the same two copies. */
+export const applyRunningError = 'Configuration apply is already running'
+export const applyBusyError = busyError
 const waitMessage = 'Configuration apply is running; wait for the apply to finish'
 /** Legacy runtimes have no managed publication to exclude. */
 export function withRuntimeWork(engine, operation, options) {
@@ -17,6 +20,9 @@ export function withRuntimeWork(engine, operation, options) {
 /** Publish once; only verified runtime activation earns release of its captured hold. */
 export function createApplyEngine({ directory, snapshot, deps }) {
   let applying // completion signal, independent of the result of publication
+  // Whoever holds `applying` names the copy a concurrent request refuses with, so an arriving
+  // request describes the operation actually in flight rather than guessing.
+  const claim = refusal => Object.assign(Promise.withResolvers(), { refusal })
   let activeWork = 0
   let piGeneration = 0
   let piPendingGeneration
@@ -48,6 +54,9 @@ export function createApplyEngine({ directory, snapshot, deps }) {
   return {
     get applying() { return Boolean(applying) },
     get admissionHold() { return applying ? { message: waitMessage } : undefined },
+    // Everything that makes an apply refuse, on one surface: work in flight or a running runtime.
+    get busy() { return Boolean(applying) || activeWork > 0 },
+    isIdle: () => deps.isIdle(),
     waitForApply() { return applying?.promise ?? Promise.resolve() },
     async withWork(operation, { wait = false } = {}) {
       while (applying) {
@@ -58,13 +67,33 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       activeWork++
       try { return await operation() } finally { activeWork-- }
     },
+    /**
+     * A setup publication claims the same completion signal an apply does, so work that waits for
+     * an apply waits for this too — recovery that boots a stopped backend would otherwise run
+     * inside the publication window and the publish would land against a running Hermes.
+     * Synchronous before the first await, like `requestApply`: the entry gate only proves nothing
+     * was running a moment earlier.
+     */
+    async withPublication(operation) {
+      if (applying) throw Object.assign(new Error(applyRunningError), { notDispatched: true })
+      // A lease already held is work in flight, which is exactly what must not publish.
+      if (activeWork) throw Object.assign(new Error(busyError), { notDispatched: true })
+      applying = claim(busyError)
+      // Kept alongside the claim so `requestApply`'s own activeWork check also sees it.
+      activeWork++
+      try { return await operation() } finally {
+        applying.resolve()
+        applying = undefined
+        activeWork--
+      }
+    },
     get piGeneration() { return piGeneration },
     get verifyAfterRelease() { return verifyAfterRelease },
     piSpawnVerified: spawnVerified,
     async requestApply() {
-      if (applying) return { ok: false, error: 'Configuration apply is already running' }
+      if (applying) return { ok: false, error: applying.refusal }
       if (activeWork) return { ok: false, error: busyError }
-      applying = Promise.withResolvers()
+      applying = claim(applyRunningError)
       let committed = false
       let verifyGeneration, verifyRoute, thisGeneration
       try {

@@ -13,6 +13,8 @@ test('index installs dashboard routes with the canonical directory, snapshot and
   assert.equal(calls[0].input.directory, '/registry')
   assert.equal(calls[0].input.snapshot, options.snapshot)
   assert.equal(calls[0].input.applyEngine.deps, options.deps)
+  // The setup route resolves the installed dsh/Pi schemas from the Host's own entry.
+  assert.equal(calls[0].input.dshEntry, process.argv[1])
 })
 
 for (const [name, agents, idle] of [

@@ -149,6 +149,8 @@ test('index default-directory startup mounts the dashboard without reading or cl
   assert.equal(services.length, 1)
   assert.equal(services[0].directory, defaultDirectory)
   assert.deepEqual(services[0].ready, { state: 'uninitialized' })
+  // The first publication resolves the installed dsh/Pi schemas from the Host's own entry.
+  assert.equal(services[0].dshEntry, process.argv[1])
 })
 
 test('index dsh startup preserves old pending files without activation evidence', async t => {
@@ -223,7 +225,8 @@ test('index dsh startup lets the owner sign in from an uninitialized dashboard',
   })
   const post = (route, body) => routes.get(route)(new Request('http://localhost', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
-  assert.deepEqual([...routes.keys()].sort(), [...Object.keys(dashboardRouteMethods)].sort())
+  assert.deepEqual([...routes.keys()].sort(), [...Object.keys(dashboardRouteMethods), 'setup/publish'].sort(),
+    'an uninitialized mount offers the first publication on top of the owner routes')
   // The fresh store reports signed-out and holds no registration before the sign-in.
   assert.deepEqual((await f.auth.status()).registrations, [])
   const response = await post('auth/login', { consent: true })

@@ -1625,3 +1625,25 @@ test('dashboard switch during first Hermes turn admission cannot pin one account
   assert.equal(f.resolved.mock.callCount(), 1)
   assert.equal(h.shared.mapping.size, 0)
 })
+
+test('apply lease: a setup publication blocks admission exactly as an apply does', async t => {
+  // Same seam as the apply case above, but the holder is now the setup publication: admission must
+  // refuse with the notDispatched busy copy rather than reach a native gateway that is mid-publish.
+  const f = await applyFixture(t)
+  const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
+  t.after(h.dispose)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const publication = f.engine.withPublication(async () => { entered.resolve(); await release.promise })
+  await entered.promise
+  h.agent.followup(message('during setup publication'))
+  await tick()
+  const beforeRestart = [...h.shared.requests]
+  release.resolve()
+  await publication
+  // Let an incorrectly admitted turn finish so the RED fails fast instead of hanging.
+  if (beforeRestart.some(r => r.method === 'prompt.submit')) h.complete()
+  await h.agent.whenIdle()
+  assert.deepEqual(beforeRestart, [], 'nothing reached the native gateway mid-publication')
+  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
+  assert.equal(h.notifications.find(n => n.name === 'agent/error').error.notDispatched, true)
+})

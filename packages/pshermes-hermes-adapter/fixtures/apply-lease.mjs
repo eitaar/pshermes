@@ -33,9 +33,10 @@ export function applyWiring({ agents, mappings = { entries: () => [] }, piMappin
   assert.ok(block, 'index exposes the apply engine through the Host service registry')
   const snapshot = { current: { unsetEnv: { KEY: undefined, REMOVED: undefined }, hermesEnvironment: { KEY: 'stale' } } }
   const options = new Function('ctx', 'snapshot', 'backend', 'connectGateway', 'config', 'randomBytes',
-    'mappings', 'piMappings', 'pendingChildren', 'isInheritedPiWorkOnly', 'registryDirectory', 'createApplyEngine', 'installDashboardService', 'ready', `let hermesEnvironment; ${block}; return { ...applyEngine, inheritedPi, environment: () => hermesEnvironment }`)(
+    'mappings', 'piMappings', 'pendingChildren', 'isInheritedPiWorkOnly', 'registryDirectory', 'createApplyEngine', 'installDashboardService', 'ready', 'dshEntry', 'liveLocations', `let hermesEnvironment; ${block}; return { ...applyEngine, inheritedPi, environment: () => hermesEnvironment }`)(
     { get: () => agents, logger: () => ({}), provide: name => assert.equal(name, 'pshermesApplyEngine') },
     snapshot, backend, connectGateway, { hermesBinary: 'hermes' }, () => ({ toString: () => 'token' }),
-    mappings, piMappings, pendingChildren, isInheritedPiWorkOnly, '/registry', value => value, installDashboardService, { state: 'active' })
+    mappings, piMappings, pendingChildren, isInheritedPiWorkOnly, '/registry', value => value, installDashboardService, { state: 'active' },
+    process.argv[1], {})
   return options
 }
