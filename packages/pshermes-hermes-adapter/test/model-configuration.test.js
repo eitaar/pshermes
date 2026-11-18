@@ -310,12 +310,24 @@ test('dshSettingsSections yields the volatile provider and default namespaces fr
 
 test('dshSettingsSections replaces the whole providers namespace', async t => {
   const f = await fixture(t)
-  // The owner hand-added a provider the registry does not know; raw preflight keeps it, so the
-  // namespace Apply writes back has to be the managed set rather than whatever the file held.
-  await writeFile(f.dsh, '# unrelated comment\n- id: llm-pi-ai\n  config:\n    providers:\n      ghost:\n        api: openai-completions\n        baseURL: http://localhost:9999/v1\n        models: [{id: ghost-model}]\n- id: pshermes-hermes-adapter\n  config:\n    sessionId: session-test\n')
+  // The owner hand-added a provider the registry does not know, and a field inside a managed one;
+  // raw preflight keeps both, so the namespace Apply writes back has to be the managed set alone.
+  await writeFile(f.dsh, '# unrelated comment\n- id: llm-pi-ai\n  config:\n    providers:\n      ghost:\n        api: openai-completions\n        baseURL: http://localhost:9999/v1\n        models: [{id: ghost-model}]\n      river:\n        timeoutMs: 5000\n- id: pshermes-hermes-adapter\n  config:\n    sessionId: session-test\n')
   const plan = await prepareModelConfiguration(f.directory)
   const projected = parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers
   assert.deepEqual(Object.keys(projected), ['ghost', 'river'])
+  assert.equal(projected.river.timeoutMs, 5000)
+  const sections = dshSettingsSections(plan)
+  assert.deepEqual(Object.keys(sections.providers), ['river'])
+  assert.equal(Object.hasOwn(sections.providers.river, 'timeoutMs'), false)
+})
+
+test('dshSettingsSections reports no default when the default row carries no config', async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  const withoutConfig = editedDsh(plan, document => dshRow(document, 'agent-default-model').delete('config'))
+  // configOf would fill an empty object, so an absent config must be detected on the node itself.
+  assert.equal(dshSettingsSections(withoutConfig).default, undefined)
   assert.deepEqual(Object.keys(dshSettingsSections(plan).providers), ['river'])
 })
 
@@ -336,6 +348,12 @@ function editedDsh(plan, edit) {
   edit(document)
   const write = dshWrite(plan)
   return { ...plan, writes: plan.writes.map(candidate => candidate === write ? { ...candidate, content: document.toString() } : candidate) }
+}
+function editedDshBefore(plan, edit) {
+  const document = parseDocument(dshWrite(plan).before, { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: value => value }] })
+  edit(document)
+  const write = dshWrite(plan)
+  return { ...plan, writes: plan.writes.map(candidate => candidate === write ? { ...candidate, before: document.toString() } : candidate) }
 }
 
 test('hasNonVolatileDshDrift is false after a pure settings-seam write and true on row-level drift', async t => {
@@ -358,6 +376,15 @@ test('hasNonVolatileDshDrift is false after a pure settings-seam write and true 
       !item?.get?.('insert', true)?.items?.some(entry => entry?.get?.('id') === 'pshermes-managed-default'))
   })
   assert.equal(hasNonVolatileDshDrift(withoutBridge), true)
+  // A tag is part of the row: the projected literal and an equal-text !!js expression differ.
+  const taggedName = editedDshBefore(plan, document => {
+    const node = document.createNode('@pshermes/hermes-adapter/managed-default')
+    node.tag = 'tag:yaml.org,2002:js'
+    dshRow(document, 'pshermes-managed-default').set('name', node)
+  })
+  assert.match(dshWrite(taggedName).before, /!!js/)
+  assert.doesNotMatch(dshWrite(taggedName).content, /!!js/)
+  assert.equal(hasNonVolatileDshDrift(taggedName), true)
 })
 
 test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {

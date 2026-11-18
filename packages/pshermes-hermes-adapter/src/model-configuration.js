@@ -250,49 +250,74 @@ export const runtimeTargets = targets => ({ pi: [targets.pi, targets.piSettings,
   hermes: [targets.hermes, targets.hermesEnv], dsh: [targets.dsh, targets.dshEnv] })
 
 const dshPlanWrite = plan => plan.writes.find(candidate => candidate.file === plan.targets.dsh)
-// A missing namespace is undefined, not a defect: the caller decides to fall back.
-const rowConfig = (document, id) => {
+const rowWithConfig = (document, id) => {
   const found = row(document, id, false, false)
-  return found === undefined ? undefined : configOf(found)
+  return found?.get('config', true) === undefined ? undefined : found
 }
 
 /**
- * The volatile dsh namespaces the settings seam can carry, as the plan projects them today. Only
- * managed providers are returned: the central registry is the authority, so a live Apply replaces
- * the namespace instead of adopting whatever the owner hand-added to the profile.
+ * The plan's managed provider fields for dsh, in entries order, with `models` in the array form dsh
+ * reads. Composing from assignments rather than the projected bytes is what keeps an owner's extra
+ * field inside a managed provider out of the namespace a live Apply writes back.
+ */
+function managedDshProviders(entries) {
+  const tree = { providers: {} }
+  for (const [path, value] of assignments(entries, 'dsh')) {
+    let parent = tree
+    for (const key of path.slice(0, -1)) parent = parent[key] ??= {}
+    parent[path.at(-1)] = structuredClone(value)
+  }
+  arrays(tree)
+  return tree.providers
+}
+
+/**
+ * The volatile dsh namespaces the settings seam can carry. Only managed providers are returned: the
+ * central registry is the authority, so a live Apply replaces the namespace instead of adopting
+ * whatever the owner hand-added to the profile. A namespace the plan does not configure is
+ * undefined rather than a defect, so the caller can fall back.
  */
 export function dshSettingsSections(fresh) {
   const write = dshPlanWrite(fresh)
   if (write === undefined) return { providers: undefined, default: undefined }
   const document = yamlDocument(write.content, 'native.dsh', true)
-  const providers = rowConfig(document, 'llm-pi-ai')?.providers
-  const configured = rowConfig(document, 'agent-default-model')
+  const defaultRow = rowWithConfig(document, 'agent-default-model')
+  const { provider, model } = defaultRow === undefined ? {} : configOf(defaultRow)
   return {
-    providers: providers === undefined ? undefined
-      : Object.fromEntries([...new Set(fresh.entries.dsh.map(entry => entry.provider))].map(provider => [provider, providers[provider]])),
-    default: configured === undefined ? undefined : { provider: configured.provider, model: configured.model },
+    providers: rowWithConfig(document, 'llm-pi-ai') === undefined ? undefined : managedDshProviders(fresh.entries.dsh),
+    default: typeof provider === 'string' && typeof model === 'string' ? { provider, model } : undefined,
   }
 }
 
+// YAML tags are part of the row: a !!js expression and its literal text are not the same row.
+function comparableNode(node) {
+  if (isSeq(node)) return ['seq', node.tag ?? null, node.items.map(comparableNode)]
+  if (isMap(node)) {
+    const pairs = node.items.map(pair => [comparableNode(pair.key), comparableNode(pair.value)])
+    // Key order is not a row difference; dsh's own serialization may reorder it.
+    return ['map', node.tag ?? null, pairs.sort(([left], [right]) => {
+      const a = JSON.stringify(left), b = JSON.stringify(right)
+      return a === b ? 0 : a < b ? -1 : 1
+    })]
+  }
+  return ['scalar', node?.tag ?? null, node?.toJSON?.() ?? null]
+}
+
 /** Every dsh row except the two volatile namespaces, so only row-level edits remain comparable. */
-function withoutVolatileDshNamespaces(content) {
-  const rows = yamlDocument(content, 'native.dsh', true).toJS({ maxAliasCount: 0 })
-  const strip = value => !Array.isArray(value) ? value : value.map(entry => {
-    if (!object(entry)) return entry
-    const copy = { ...entry }
-    if (entry.id === 'llm-pi-ai' && object(entry.config)) {
-      copy.config = { ...entry.config }
-      delete copy.config.providers
-      return copy
+function withoutVolatileDshNamespaces(document) {
+  const strip = value => {
+    if (!isSeq(value)) return value
+    for (const entry of value.items) {
+      if (isMap(entry) && entry.get('id') === 'llm-pi-ai') {
+        const config = entry.get('config', true)
+        if (isMap(config)) config.delete('providers')
+      } else if (isMap(entry) && entry.get('id') === 'agent-default-model') entry.delete('config')
+      const inserted = entry?.get?.('insert', true)
+      if (inserted !== undefined) strip(inserted)
     }
-    if (entry.id === 'agent-default-model') {
-      delete copy.config
-      return copy
-    }
-    if (entry.insert !== undefined) copy.insert = strip(entry.insert)
-    return copy
-  })
-  return strip(rows)
+    return value
+  }
+  return strip(document.contents)
 }
 
 /** Whether the plan's dsh write has a difference a volatile settings replacement cannot express. */
@@ -300,7 +325,8 @@ export function hasNonVolatileDshDrift(fresh) {
   const write = dshPlanWrite(fresh)
   if (write === undefined || write.content === write.before) return false
   if (write.before === undefined) return true
-  return !isDeepStrictEqual(withoutVolatileDshNamespaces(write.before), withoutVolatileDshNamespaces(write.content))
+  const rows = source => comparableNode(withoutVolatileDshNamespaces(yamlDocument(source, 'native.dsh', true)))
+  return !isDeepStrictEqual(rows(write.before), rows(write.content))
 }
 
 /** Read and prepare every output before any write or service registration. */
