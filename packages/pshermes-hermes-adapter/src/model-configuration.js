@@ -254,6 +254,12 @@ const rowWithConfig = (document, id) => {
   const found = row(document, id, false, false)
   return found?.get('config', true) === undefined ? undefined : found
 }
+// A namespace is absent when the row has no config node or that config has no such key; a model or
+// provider named toString must not be confused with an absent one.
+const rowHasConfigKey = (document, id, key) => {
+  const config = rowWithConfig(document, id)?.get('config', true)
+  return isMap(config) && config.get(key, true) !== undefined
+}
 
 /**
  * The plan's managed provider fields for dsh, in entries order, with `models` in the array form dsh
@@ -264,7 +270,11 @@ function managedDshProviders(entries) {
   const tree = { providers: {} }
   for (const [path, value] of assignments(entries, 'dsh')) {
     let parent = tree
-    for (const key of path.slice(0, -1)) parent = parent[key] ??= {}
+    for (const key of path.slice(0, -1)) {
+      // Own keys only: a nested key such as `toString` must create a field, never reach a prototype.
+      if (!Object.hasOwn(parent, key)) parent[key] = {}
+      parent = parent[key]
+    }
     parent[path.at(-1)] = structuredClone(value)
   }
   arrays(tree)
@@ -274,7 +284,7 @@ function managedDshProviders(entries) {
 /**
  * The volatile dsh namespaces the settings seam can carry. Only managed providers are returned: the
  * central registry is the authority, so a live Apply replaces the namespace instead of adopting
- * whatever the owner hand-added to the profile. A namespace the plan does not configure is
+ * whatever the owner hand-added to the profile. A namespace the plan does not project at all is
  * undefined rather than a defect, so the caller can fall back.
  */
 export function dshSettingsSections(fresh) {
@@ -284,7 +294,7 @@ export function dshSettingsSections(fresh) {
   const defaultRow = rowWithConfig(document, 'agent-default-model')
   const { provider, model } = defaultRow === undefined ? {} : configOf(defaultRow)
   return {
-    providers: rowWithConfig(document, 'llm-pi-ai') === undefined ? undefined : managedDshProviders(fresh.entries.dsh),
+    providers: rowHasConfigKey(document, 'llm-pi-ai', 'providers') ? managedDshProviders(fresh.entries.dsh) : undefined,
     default: typeof provider === 'string' && typeof model === 'string' ? { provider, model } : undefined,
   }
 }

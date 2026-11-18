@@ -331,6 +331,32 @@ test('dshSettingsSections reports no default when the default row carries no con
   assert.deepEqual(Object.keys(dshSettingsSections(plan).providers), ['river'])
 })
 
+test('dshSettingsSections reports no providers when the row has no providers mapping', async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  // An absent config or an absent providers key is a namespace the caller must fall back on; a
+  // present but empty providers mapping is still the namespace the plan projects.
+  const withoutProviders = editedDsh(plan, document => dshRow(document, 'llm-pi-ai').get('config', true).delete('providers'))
+  assert.equal(dshSettingsSections(withoutProviders).providers, undefined)
+  const withoutConfig = editedDsh(plan, document => dshRow(document, 'llm-pi-ai').delete('config'))
+  assert.equal(dshSettingsSections(withoutConfig).providers, undefined)
+  const emptyProviders = editedDsh(plan, document => dshRow(document, 'llm-pi-ai').set('config', document.createNode({ providers: {} })))
+  assert.deepEqual(Object.keys(dshSettingsSections(emptyProviders).providers), ['river'])
+})
+
+test('dshSettingsSections keeps a managed model named toString as an ordinary entry', async t => {
+  const f = await fixture(t)
+  f.registry.models['river/toString'] = { ...structuredClone(f.registry.models['river/basic']), model: 'toString' }
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  // A prototype key in the descent path must create an own field, never reach Object.prototype.
+  const sections = dshSettingsSections(plan)
+  assert.deepEqual(sections.providers.river.models.map(model => model.id), ['basic', 'toString'])
+  assert.equal(sections.providers.river.models[1].name, 'toString')
+  assert.equal(typeof Object.prototype.toString, 'function')
+  assert.equal(Object.hasOwn(Object.prototype.toString, 'id'), false)
+})
+
 const dshWrite = plan => plan.writes.find(write => write.file === plan.targets.dsh)
 const dshRow = (document, id) => {
   const matches = []
