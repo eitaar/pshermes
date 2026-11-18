@@ -100,6 +100,19 @@ test('an unparsable dsh profile is stale rather than a raw error', async t => {
     { state: 'stale' })
 })
 
+// yaml records syntax errors without throwing and toJS still converts the recovered nodes, so a
+// truncated profile can recover to the same value as a well-formed one; corruption is not equality.
+test('a corrupt but recoverable dsh profile is stale, not equal by its recovered value', async t => {
+  const f = await fixture(t)
+  const compare = async (content, before) => {
+    const plan = { targets: { dsh: f.dsh }, registry: { providers: {} }, writes: [{ file: f.dsh, content, before }] }
+    return (await readinessOf({ modelRegistryDir: f.directory }, { prepare: async () => plan, env: {} })).state
+  }
+  assert.equal(await compare('[x]', '[x'), 'stale', 'recovered value must not rescue truncated bytes')
+  // Two malformed inputs recover to different values, so only the errors check keeps them stale alike.
+  assert.equal(await compare('[x,', '[x'), 'stale', 'malformed is not a meaning two sides can share')
+})
+
 test('a missing .env secret is validation with the sanitized defect text', async t => {
   const f = await fixture(t)
   await writeFile(join(f.directory, '.env'), 'KEY=\n', { mode: 0o600 })

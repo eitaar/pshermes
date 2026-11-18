@@ -28,12 +28,18 @@ function defectText(location, message) {
 /**
  * Equal meaning in different bytes: a live Apply lets dsh serialize its own profile, so its formatting
  * is not drift. Only meaning matters here; the tag-sensitive comparison is the drift detector's job.
+ * A parse the reader itself calls malformed is not meaning: yaml records those errors and `toJS` would
+ * still convert the recovered nodes, letting truncated bytes compare equal to a well-formed profile.
+ * Tag warnings are not errors and stay accepted — dsh's `!!js` values are legitimate profile content.
  */
 const sameYamlMeaning = (left, right) => {
-  try {
-    const meaning = source => parseDocument(source).toJS({ maxAliasCount: 0 })
-    return isDeepStrictEqual(meaning(left), meaning(right))
-  } catch { return false }
+  const meaning = source => {
+    const document = parseDocument(source)
+    // Malformed is never a meaning, and a sentinel would compare equal to itself for two bad inputs.
+    if (document.errors.length) throw document.errors[0]
+    return document.toJS({ maxAliasCount: 0 })
+  }
+  try { return isDeepStrictEqual(meaning(left), meaning(right)) } catch { return false }
 }
 
 /** Only the defect channel's own text reaches the dashboard; raw parser errors never do. */
