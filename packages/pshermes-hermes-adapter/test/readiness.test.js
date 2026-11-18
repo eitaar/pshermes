@@ -64,6 +64,42 @@ test('any drift from the registry is stale, including one edited native file', a
   assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
 })
 
+// A live Apply lets dsh serialize its own profile, so equal meaning in different bytes is not drift.
+test('a dsh profile whose bytes differ but semantics match is active', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('apiKeyEnv: KEY', 'apiKeyEnv: "KEY"'))
+  assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'active' })
+})
+
+test('a dsh profile with real semantic drift is still stale', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('apiKeyEnv: KEY', 'apiKeyEnv: OTHER'))
+  assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
+})
+
+// The fallback is for the dsh profile alone: another runtime's drift is never rescued by it.
+test('non-dsh drift keeps readiness stale even when only its bytes changed', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  // Minified JSON is YAML-equal to the projection, so only ownership of the file can hold the install.
+  const pi = join(f.pi, 'models.json')
+  await writeFile(pi, JSON.stringify(JSON.parse(await readFile(pi, 'utf8'))))
+  assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('apiKeyEnv: KEY', 'apiKeyEnv: "KEY"'))
+  assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
+})
+
+// An unparsable profile is drift, not a reason to fail readiness with a raw parser error.
+test('an unparsable dsh profile is stale rather than a raw error', async t => {
+  const f = await fixture(t)
+  const plan = { targets: { dsh: f.dsh }, registry: { providers: {} },
+    writes: [{ file: f.dsh, content: '- id: llm-pi-ai\n', before: '- &a [*a]\n' }] }
+  assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { prepare: async () => plan, env: {} }),
+    { state: 'stale' })
+})
+
 test('a missing .env secret is validation with the sanitized defect text', async t => {
   const f = await fixture(t)
   await writeFile(join(f.directory, '.env'), 'KEY=\n', { mode: 0o600 })
