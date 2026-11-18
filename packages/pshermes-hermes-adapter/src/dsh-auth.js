@@ -286,10 +286,13 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
   globalThis.fetch = managedFetch
   if (globalThis.fetch !== managedFetch) throw authError('transport-unavailable')
   credentials.resolve = resolve
+  // A getter is read per stream, so a live-applied generation gates without a remount; an install
+  // may still hand over a fixed list, which keeps its original meaning.
+  const admittedModels = typeof models === 'function' ? models : () => models
   const stop = ctx.on('llm/stream', async function* (options, next) {
     if (closed || globalThis.fetch !== managedFetch || ctx.get('credentials') === undefined) throw authError('admission-required')
     const managed = options.provider === 'openai'
-    if (managed && (isAgentLoopRequest(options) !== true || !models.includes(options.model) || !options.sessionId
+    if (managed && (isAgentLoopRequest(options) !== true || !admittedModels().includes(options.model) || !options.sessionId
       || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
     const hold = await holdGate?.('dsh')
     if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })

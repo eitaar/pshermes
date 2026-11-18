@@ -40,7 +40,10 @@ async function start(t, directory, overrides = {}) {
     openHostAdmissions: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
       binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),
     hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
-    installDshAuthentication: (ctx, options) => { frozenModels = options.models; installDshAuthentication(ctx, options) },
+    installDshAuthentication: (ctx, options) => {
+      frozenModels = typeof options.models === 'function' ? options.models() : options.models
+      installDshAuthentication(ctx, options)
+    },
     installDshHoldGate,
     installDshManagedKeys,
     // No real Pi child in this harness: the verification spawn is proved in pi-verification.test.js.

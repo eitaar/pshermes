@@ -1,7 +1,6 @@
 export function createConfigurationSnapshot(initial) {
-  // dsh adopts model changes only when the Host restarts, not when Pi/Hermes refresh.
-  const chatgptModelsForDsh = Object.freeze((initial?.entries.dsh ?? [])
-    .filter(needsManagedAuthentication).map(entry => entry.model))
+  // dsh adopts model changes only when the Host restarts, so each built slice carries the list it
+  // owns: publication alone moves nothing, and the Active slice decides the admission gate.
   const build = prepared => ({
     entriesFor: harness => prepared?.entries[harness],
     catalogFor: harness => entryCatalog(prepared?.entries[harness], harness),
@@ -18,7 +17,8 @@ export function createConfigurationSnapshot(initial) {
       .filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined])),
     piAgentDir: prepared?.registry.runtimes.pi.directory,
     centralAuthenticationProvider: prepared?.entries.pi.find(needsManagedAuthentication)?.provider,
-    chatgptModelsForDsh,
+    chatgptModelsForDsh: Object.freeze((prepared?.entries.dsh ?? [])
+      .filter(needsManagedAuthentication).map(entry => entry.model)),
     needsAuthentication: (provider, model, harness) => needsManagedAuthentication(prepared?.entries[harness]
       .find(entry => entry.provider === provider && entry.model === model)),
   })

@@ -46,7 +46,7 @@ function assertGeneration(current, prepared) {
   assert.equal(current.centralAuthenticationProvider, prepared.entries.pi[1].provider)
 }
 
-test('configuration snapshot swaps the whole generation while retaining the Host-bound dsh models', () => {
+test('chatgptModelsForDsh follows the swap instead of staying boot-frozen', () => {
   const a = configuration('A')
   const b = configuration('B')
   const snapshot = createConfigurationSnapshot(a)
@@ -58,7 +58,12 @@ test('configuration snapshot swaps the whole generation while retaining the Host
   assert.notEqual(snapshot.current, previous)
   assertGeneration(snapshot.current, b)
   assertGeneration(previous, a)
-  assert.equal(snapshot.current.chatgptModelsForDsh, previous.chatgptModelsForDsh)
+  assert.deepEqual(snapshot.current.chatgptModelsForDsh, ['chat-model-B'])
+  assert.notEqual(snapshot.current.chatgptModelsForDsh, previous.chatgptModelsForDsh)
+  // A built slice carries its own list: publication alone leaves dsh on the generation it adopted.
+  assert.deepEqual(snapshot.activeFor('dsh').chatgptModelsForDsh, ['chat-model-A'])
+  snapshot.activate('dsh', snapshot.current)
+  assert.deepEqual(snapshot.activeFor('dsh').chatgptModelsForDsh, ['chat-model-B'])
 })
 
 for (const modelRoute of [false, '', 0]) {
@@ -110,7 +115,10 @@ test('legacy configuration has no Host-bound dsh models even after swap', () => 
   const snapshot = createConfigurationSnapshot(undefined)
   assert.deepEqual(snapshot.current.chatgptModelsForDsh, [])
   snapshot.swap(configuration('B'))
-  assert.deepEqual(snapshot.current.chatgptModelsForDsh, [])
+  // Publication follows the swap, but the legacy mount never activates a slice, so admission keeps
+  // the empty list its own startup snapshot carried.
+  assert.deepEqual(snapshot.current.chatgptModelsForDsh, ['chat-model-B'])
+  assert.deepEqual(snapshot.activeFor('dsh').chatgptModelsForDsh, [])
 })
 test('configuration without a matching default returns undefined', () => {
   const prepared = configuration('A')

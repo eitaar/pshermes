@@ -67,6 +67,40 @@ function requestFixture(t, transport, isAgentLoopRequest = () => true, holdGate,
 
 async function drain(stream) { for await (const _ of stream) { /* Exercise native iteration and finalization. */ } }
 
+function liveGateFixture(t, models, views = new Map()) {
+  t.mock.method(globalThis, 'fetch', async () => new Response(terminalBytes, { headers: { 'content-type': 'text/event-stream' } }))
+  let stream, dispose
+  const authority = { admit: async () => ({ accessToken: 'fixture-private-access' }),
+    binding: async () => ({ clientId: 'private-client', subject: 'private-subject' }) }
+  const mappings = queuedMappings({ views: () => [...views], rememberView: async (id, value) => views.set(id, structuredClone(value)) })
+  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) },
+    sessions: { get: () => ({ header: { cwd: '/private-workspace' } }) } }
+  installDshAuthentication({ get: key => services[key],
+    on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() } },
+  { models, authority, isAgentLoopRequest: () => true, mappings })
+  t.after(() => dispose())
+  return model => stream({ provider: 'openai', model, sessionId: 'session' }, async function* () {
+    await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).text()
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })
+}
+
+test('the admission gate consults the live active slice at stream time', async t => {
+  let models = ['fixture-model']
+  const turn = liveGateFixture(t, () => models)
+  // A model the mount-time list did not carry is refused while the gate still sees that list.
+  await assert.rejects(drain(turn('late-model')), { code: 'auth/admission-required' })
+  // The live apply publishes and activates a generation carrying the new model; no remount happens.
+  models = ['fixture-model', 'late-model']
+  await drain(turn('late-model'))
+})
+
+test('the admission gate still refuses a model outside the active slice', async t => {
+  const turn = liveGateFixture(t, () => ['fixture-model'])
+  await assert.rejects(drain(turn('other-model')), { code: 'auth/admission-required' })
+  await drain(turn('fixture-model'))
+})
+
 test('dsh credential hold refuses stream admission before authority or native dispatch', async t => {
   const consulted = []
   const f = requestFixture(t, () => assert.fail('held transport'), undefined, async harness => {

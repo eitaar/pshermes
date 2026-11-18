@@ -85,8 +85,8 @@ export async function apply(ctx, config = {}) {
   // out, throw here before the dashboard could mount.
   if (referencedChatgptProviders(central).length) {
     authority = await openHostAdmissions(registryDirectory)
-    const models = snapshot.current.chatgptModelsForDsh
-    if (models.length) {
+    const models = () => snapshot.activeFor('dsh').chatgptModelsForDsh
+    if (models().length) {
       const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
       const dshMappings = await openMappings(ctx, 'dsh')
       ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
