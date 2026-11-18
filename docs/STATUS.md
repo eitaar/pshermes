@@ -14,13 +14,19 @@ resolves managed API keys through a `credentials.resolve` override that answers 
 the active generation's projection, so the removed launcher's env injection has no
 equivalent gap; a value stored natively in dsh after mount still outranks it.
 
-Implementation state: Tasks 1-5 of
+Implementation state: Tasks 1-6 of
 [the dsh-web-only plan](superpowers/plans/2026-11-18-dsh-web-only-startup.md) are
 committed and suite-green (1169 tests / 1010 pass / 0 fail / 159 skipped); docs
-(this section's supporting pages) are updated with them. Not yet done: the disposable
-profile browser acceptance (Task 7) and a deploy decision for the owner's installed
-profile — nothing in this slice is deployed to the installed Host, which still runs
-the pre-CLI-abolition build from `feat/webui-dashboard` HEAD before this slice.
+(ADR-0145, README×2, central-authentication, central-model-configuration,
+install, STATUS) landed with a four-round fact-check. Task 7's disposable-profile
+browser acceptance ran on 2026-11-18 against a temp `DSH_HOME` and API-key-only
+registry — the uninitialized/stale/post-restart-active state machine,
+`setup/publish` outcomes, and the apply route all behaved as designed
+([verification record](verification/2026-11-18-dsh-web-only-startup.md)); real
+ChatGPT OAuth sign-in remains untested on a live Host (suite pins only). Not done:
+a deploy decision for the owner's installed profile — nothing in this slice is
+deployed to the installed Host, which still runs the pre-CLI-abolition build from
+`feat/webui-dashboard` HEAD before this slice.
 
 ## Configuration management in the pshermes dashboard (2026-11-17)
 
