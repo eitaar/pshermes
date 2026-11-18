@@ -6,8 +6,8 @@ import { join, dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
-import { parse, stringify } from 'yaml'
-import { prepareModelConfiguration, publishModelConfiguration, environment } from '../src/model-configuration.js'
+import { parse, parseDocument, stringify } from 'yaml'
+import { prepareModelConfiguration, publishModelConfiguration, environment, dshSettingsSections, hasNonVolatileDshDrift } from '../src/model-configuration.js'
 import { validateRegistry } from '../src/model-registry.js'
 import { readinessOf } from '../src/readiness.js'
 import { validateNativeConfiguration } from '../src/native-model-validation.js'
@@ -286,6 +286,78 @@ test('one provider projects both models to every harness independently of their 
   for (const suffix of ['models.json', 'settings.json', 'config.yaml']) assert.equal(output(swapped, suffix), output(first, suffix))
   const dsh = parse(output(swapped, 'cordis.patch.yml'))
   assert.deepEqual(dsh.find(row => row.id === 'llm-pi-ai'), parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai'))
+})
+
+test('dshSettingsSections yields the volatile provider and default namespaces from the plan', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  f.registry.models['openai/sol'] = { provider: 'openai', model: 'sol', exclude: ['hermes'],
+    capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: ['high'] },
+    native: { pi: { reasoning: { high: 'high' } }, dsh: { reasoning: { high: 'high' } } } }
+  f.registry.defaults.dsh = 'openai/sol'
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  const sections = dshSettingsSections(plan)
+  assert.deepEqual(Object.keys(sections.providers), ['river', 'openai'])
+  assert.deepEqual(sections.providers.river.models.map(model => model.id), ['basic'])
+  assert.deepEqual(sections.providers.openai.models.map(model => model.id), ['sol'])
+  // Each namespace is the plan's own projection of the managed rows, not a second projection.
+  const projected = parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers
+  for (const provider of ['river', 'openai']) assert.deepEqual(sections.providers[provider], projected[provider])
+  assert.deepEqual(sections.default, { provider: 'openai', model: 'sol' })
+})
+
+test('dshSettingsSections replaces the whole providers namespace', async t => {
+  const f = await fixture(t)
+  // The owner hand-added a provider the registry does not know; raw preflight keeps it, so the
+  // namespace Apply writes back has to be the managed set rather than whatever the file held.
+  await writeFile(f.dsh, '# unrelated comment\n- id: llm-pi-ai\n  config:\n    providers:\n      ghost:\n        api: openai-completions\n        baseURL: http://localhost:9999/v1\n        models: [{id: ghost-model}]\n- id: pshermes-hermes-adapter\n  config:\n    sessionId: session-test\n')
+  const plan = await prepareModelConfiguration(f.directory)
+  const projected = parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers
+  assert.deepEqual(Object.keys(projected), ['ghost', 'river'])
+  assert.deepEqual(Object.keys(dshSettingsSections(plan).providers), ['river'])
+})
+
+const dshWrite = plan => plan.writes.find(write => write.file === plan.targets.dsh)
+const dshRow = (document, id) => {
+  const matches = []
+  const visit = items => {
+    for (const item of items ?? []) {
+      if (item?.get?.('id') === id) matches.push(item)
+      visit(item?.get?.('insert', true)?.items)
+    }
+  }
+  visit(document.contents.items)
+  return matches[0]
+}
+function editedDsh(plan, edit) {
+  const document = parseDocument(dshWrite(plan).content)
+  edit(document)
+  const write = dshWrite(plan)
+  return { ...plan, writes: plan.writes.map(candidate => candidate === write ? { ...candidate, content: document.toString() } : candidate) }
+}
+
+test('hasNonVolatileDshDrift is false after a pure settings-seam write and true on row-level drift', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  f.registry.providers.second = { baseUrl: 'https://second.invalid/v1', api: 'openai-completions', apiKeyEnv: 'SECOND_KEY' }
+  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other' }
+  f.registry.defaults.dsh = 'second/other'
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nSECOND_KEY=second-secret\n', { mode: 0o600 })
+  const plan = await prepareModelConfiguration(f.directory)
+  assert.notEqual(dshWrite(plan).content, dshWrite(plan).before)
+  // (a) the plan changes only providers and the default: nothing a live settings write cannot carry.
+  assert.equal(hasNonVolatileDshDrift(plan), false)
+  // A row-level edit in the after bytes is drift even when the volatile rows stayed equivalent.
+  const disabledAdapter = editedDsh(plan, document => dshRow(document, 'pshermes-hermes-adapter').set('disabled', document.createNode(true)))
+  assert.equal(hasNonVolatileDshDrift(disabledAdapter), true)
+  const withoutBridge = editedDsh(plan, document => {
+    document.contents.items = document.contents.items.filter(item =>
+      !item?.get?.('insert', true)?.items?.some(entry => entry?.get?.('id') === 'pshermes-managed-default'))
+  })
+  assert.equal(hasNonVolatileDshDrift(withoutBridge), true)
 })
 
 test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {

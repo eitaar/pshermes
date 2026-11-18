@@ -249,6 +249,60 @@ function nativeTargets(registry, directory) {
 export const runtimeTargets = targets => ({ pi: [targets.pi, targets.piSettings, targets.piEnv],
   hermes: [targets.hermes, targets.hermesEnv], dsh: [targets.dsh, targets.dshEnv] })
 
+const dshPlanWrite = plan => plan.writes.find(candidate => candidate.file === plan.targets.dsh)
+// A missing namespace is undefined, not a defect: the caller decides to fall back.
+const rowConfig = (document, id) => {
+  const found = row(document, id, false, false)
+  return found === undefined ? undefined : configOf(found)
+}
+
+/**
+ * The volatile dsh namespaces the settings seam can carry, as the plan projects them today. Only
+ * managed providers are returned: the central registry is the authority, so a live Apply replaces
+ * the namespace instead of adopting whatever the owner hand-added to the profile.
+ */
+export function dshSettingsSections(fresh) {
+  const write = dshPlanWrite(fresh)
+  if (write === undefined) return { providers: undefined, default: undefined }
+  const document = yamlDocument(write.content, 'native.dsh', true)
+  const providers = rowConfig(document, 'llm-pi-ai')?.providers
+  const configured = rowConfig(document, 'agent-default-model')
+  return {
+    providers: providers === undefined ? undefined
+      : Object.fromEntries([...new Set(fresh.entries.dsh.map(entry => entry.provider))].map(provider => [provider, providers[provider]])),
+    default: configured === undefined ? undefined : { provider: configured.provider, model: configured.model },
+  }
+}
+
+/** Every dsh row except the two volatile namespaces, so only row-level edits remain comparable. */
+function withoutVolatileDshNamespaces(content) {
+  const rows = yamlDocument(content, 'native.dsh', true).toJS({ maxAliasCount: 0 })
+  const strip = value => !Array.isArray(value) ? value : value.map(entry => {
+    if (!object(entry)) return entry
+    const copy = { ...entry }
+    if (entry.id === 'llm-pi-ai' && object(entry.config)) {
+      copy.config = { ...entry.config }
+      delete copy.config.providers
+      return copy
+    }
+    if (entry.id === 'agent-default-model') {
+      delete copy.config
+      return copy
+    }
+    if (entry.insert !== undefined) copy.insert = strip(entry.insert)
+    return copy
+  })
+  return strip(rows)
+}
+
+/** Whether the plan's dsh write has a difference a volatile settings replacement cannot express. */
+export function hasNonVolatileDshDrift(fresh) {
+  const write = dshPlanWrite(fresh)
+  if (write === undefined || write.content === write.before) return false
+  if (write.before === undefined) return true
+  return !isDeepStrictEqual(withoutVolatileDshNamespaces(write.before), withoutVolatileDshNamespaces(write.content))
+}
+
 /** Read and prepare every output before any write or service registration. */
 export async function prepareModelConfiguration(directory) {
   directory = resolve(directory)
