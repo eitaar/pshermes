@@ -38,9 +38,12 @@ when all four conditions from the [dashboard design, section 5](../superpowers/s
 > next admission until re-bound, and (iv) uncertain outcomes remain fail-closed.
 
 This supersedes the stopped-ownership clauses in `docs/central-authentication.md`
-for WebUI operations. The CLI forms keep working unchanged; this ADR does not
-remove them or add a stopped-ownership check to them. Status remains redacted and
-may initialize authentication state through the store transaction.
+for WebUI operations. ~~The CLI forms keep working unchanged; this ADR does not
+remove them or add a stopped-ownership check to them.~~ Struck by
+[ADR-0145](0145-dsh-web-only-startup.md): the pshermes CLI is deleted, so account
+operations run through the dashboard only, under the same four conditions above.
+Status remains redacted and may initialize authentication state through the store
+transaction.
 
 The dashboard slice re-binds affected managed ChatGPT authorities at the next
 admission instead of failing the turn solely because the generation changed.
@@ -77,6 +80,9 @@ provider, even though local credentials have been removed.
 - [ADR-0141](0141-managed-chatgpt-route-is-a-native-hermes-provider.md) retains the native
   Hermes provider and `key_cmd` access-token delivery. This decision does not add a
   provider plugin or change the managed ChatGPT endpoint.
+- [ADR-0145](0145-dsh-web-only-startup.md) removes the CLI this ADR retained; the
+  four dashboard conditions above are now the only path for online account
+  operations, and first-run sign-in happens on the dashboard's Setup surface.
 
 ## Consequences and trade-offs
 

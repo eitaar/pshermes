@@ -14,7 +14,7 @@ Existing installations remain unchanged until they explicitly adopt central mode
 
 ## Installation and first migration
 
-1. Schedule downtime. Stop the pshermes Host and affected Pi/Hermes processes explicitly; finish active work first. Do not use this workflow against live runtimes. Phase 1 requires `--stopped` as an owner acknowledgement and additionally refuses a discovered running Hermes singleton. It does not kill independent processes, coordinate races or prove that every external native process is idle.
+1. Schedule downtime. Stop the pshermes Host and affected Pi/Hermes processes explicitly; finish active work first. Do not use this workflow against live runtimes. Phase 1 requires stopped runtimes as an owner acknowledgement and additionally refuses a discovered running Hermes singleton. It does not kill independent processes, coordinate races or prove that every external native process is idle.
 2. Install the updated adapter package in the **existing intended dsh profile**. Resolve its declared YAML dependency (`npm ci --ignore-scripts` when developing this package). Do not change the owner profile to a different similarly named profile: session storage may be shared while provider/plugin configuration differs.
 3. Make protected, user-owned backups of the native configuration and runner `.env` files. Some existing native files may already contain credentials; do not copy them into Git or paste their contents into reports. No automatic last-known-good restoration is delivered here.
 4. Choose a dedicated configuration directory **outside your checkout** (for example `%LOCALAPPDATA%/pshermes` or `~/.config/pshermes`). Create `models.yml` from [the example](examples/central-models.yml) and replace all paths/provider/model/capability facts with your actual installation values.
@@ -38,20 +38,16 @@ Existing installations remain unchanged until they explicitly adopt central mode
    - dsh's native credential store (`DSH_HOME/.credentials.yaml`, or the native `credentials` row's explicit absolute path) also takes precedence over launch environment. Explicitly migrate only matching managed `refs` and `llm-pi-ai/<provider>` records out of that store; preflight refuses shadow credentials rather than deleting them. Keep unrelated records unchanged. Both native store input and Pi auth input participate in the pre-publication consistency check.
    - Known authentication headers in managed providers/models must be migrated to the canonical secret reference too. Managed capability fields in native `modelOverrides` are cleared in favor of the central model declaration; unrelated override fields survive.
    - Hermes legacy `custom_providers` entries that collide with managed provider names must first be migrated to its `providers` dictionary. Native legacy precedence must not shadow central configuration. Existing inline/command credentials in managed modern provider fields are cleared in favor of `key_env`; unmanaged providers remain unchanged.
-7. Run check-only, inspect the redacted result, and fix every error externally:
-
-   ```sh
-   node <adapter>/src/startup.js --config-dir <absolute-central-dir> --dsh-entry <absolute-dsh>/lib/bin.js --profile pshermes-poc --check
-   ```
-
-   Or use the package's installed `pshermes` executable with the same options. Check-only reads/prepares all three runtimes and validates installed Pi/dsh schemas without publishing, starting services, asking a provider for inference, or terminating anything. Errors identify schema positions; parser/native exception values are redacted.
-8. With affected runtimes still stopped, explicitly start through the same entry point:
-
-   ```sh
-   node <adapter>/src/startup.js --config-dir <absolute-central-dir> --dsh-entry <absolute-dsh>/lib/bin.js --profile pshermes-poc --stopped
-   ```
-
-   Native app arguments can follow `--`; profile switches and patch/config-dump overrides are refused. This is one explicit startup, not an auto-restart/retry service. The adapter continues using its existing lazy native Pi startup and the one native Hermes backend. Do not interpret launcher success alone as generation-correlated activation.
+7. Check the plan from the dashboard. With affected runtimes stopped, start `dsh web`
+   and open the pshermes dashboard: an uninitialized or stale mount shows the Setup tab,
+   whose publish runs the same pre-publication consistency check, validates installed
+   Pi/dsh schemas via `validateNativeConfiguration`, and refuses shadow credentials
+   rather than deleting them. Errors identify schema positions; parser/native exception
+   values are redacted. Check-only is gone with the CLI; the Setup tab's publish is the
+   gated equivalent, and the Overview's repair editor shows the same registry errors
+   while the Host runs.
+8. Publish from the Setup tab with affected runtimes still stopped, then restart the
+   Host so dsh adopts the generation:
 
 ## Projection and preservation
 
@@ -112,13 +108,13 @@ automatic history/session migration is not part of Phase 1.
 
 ## Editing after migration / failure recovery
 
-Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, run `--check`, repair all errors, then explicitly start with `--stopped`. Removed/excluded owned fields and scoped secret copies are withdrawn on that startup. Histories are not rewritten or deleted.
+Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, then publish from the dashboard's Setup tab (uninitialized/stale mounts) or use the Overview's Apply (active mounts) to re-validate, repair all errors, and restart the Host so dsh adopts the generation. Removed/excluded owned fields and scoped secret copies are withdrawn on that publish. Histories are not rewritten or deleted.
 
 If a removed or excluded model retains manually added native fields, preflight
 refuses with `withdrawn model retains unmanaged fields; explicitly migrate`.
 No native file or ownership manifest is published, and no Host is launched.
 Keep a protected copy of those fields and explicitly migrate them from the
-withdrawn model before retrying `--check` and startup. The same policy applies
+withdrawn model before retrying the publish. The same policy applies
 to Pi, Hermes and dsh: no silent deletion, automatic archive or incomplete
 metadata-only native model. Managed-only withdrawals still remove normally.
 

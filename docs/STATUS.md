@@ -1,5 +1,27 @@
 # Current implementation status
 
+## dsh-web-only startup (2026-11-18)
+
+The pshermes CLI is deleted; `dsh web` is the sole start path and the dashboard is
+the sole configuration and sign-in surface. The plugin classifies the install before
+mounting (Active / Uninitialized / Stale / Validation defect, [ADR-0145](adr/0145-dsh-web-only-startup.md)):
+a fresh install mounts uninitialized with only the dashboard, its Setup tab carries
+sign-in and first-run publication (`POST /setup/publish`, exclusive with the apply
+engine), and the operator restarts the Host to adopt the published generation. Native
+drift no longer kills the Host at mount: a stale mount holds admissions via a persisted
+`startup-drift` hold and keeps the dashboard for repair. A directly started dsh
+resolves managed API keys through a `credentials.resolve` override that answers from
+the active generation's projection, so the removed launcher's env injection has no
+equivalent gap; a value stored natively in dsh after mount still outranks it.
+
+Implementation state: Tasks 1-5 of
+[the dsh-web-only plan](superpowers/plans/2026-11-18-dsh-web-only-startup.md) are
+committed and suite-green (1169 tests / 1010 pass / 0 fail / 159 skipped); docs
+(this section's supporting pages) are updated with them. Not yet done: the disposable
+profile browser acceptance (Task 7) and a deploy decision for the owner's installed
+profile — nothing in this slice is deployed to the installed Host, which still runs
+the pre-CLI-abolition build from `feat/webui-dashboard` HEAD before this slice.
+
 ## Configuration management in the pshermes dashboard (2026-11-17)
 
 The sidebar now has a `pshermes` entry and a matching keyed main panel with Overview,

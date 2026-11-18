@@ -1,0 +1,78 @@
+---
+status: accepted
+---
+
+# ADR-0145: dsh-web-only startup
+
+Status: accepted (2026-11-18). Supersedes the pshermes CLI (`src/startup.js`,
+`src/account-cli.js` and the `pshermes` bin) and the launcher-mediated startup they
+provided. Amends [ADR-0144](0144-online-account-operations-through-the-management-surface.md)
+by striking its CLI-retention clause.
+
+## Context
+
+The CLI launcher was the only component that (a) held the startup lock for the dsh
+child process via a nonce handover, (b) validated and published the native model
+configuration before starting dsh, and (c) injected the projected per-harness
+environment — managed API keys, `PSHERMES_MODEL_CONFIG_DIR`, `PSHERMES_AUTH_HELPER` —
+into the spawned dsh. A first sign-in for a ChatGPT-referencing install could only
+happen through it, but the plugin's `apply()` mount refused to start on a fresh store,
+so the CLI had to keep existing just to open the door it had closed.
+
+The owner ruled (2026-11-18): pshermes is a dsh command family, not a product with its
+own CLI; `dsh web` direct start is the sole startup path and the dashboard must carry
+first-run initialization.
+
+## Decision
+
+- **The CLI is removed.** `startup.js`, `account-cli.js` and the `pshermes` bin are
+  deleted. `openOsBrowser` lives as `src/open-browser.js`. `PSHERMES_AUTH_HELPER` is
+  derived from the plugin's own installation root (`import.meta.url`) with an
+  environment override, and the startup lock is acquire-only: the Host that loaded the
+  plugin takes it, and the nonce-adoption path is gone with the launcher.
+- **`readinessOf` classifies the install before mounting** (Task 1):
+  **Active** — projected bytes are current; **Uninitialized** — nothing published yet
+  (including a fresh store with no sign-in); **Stale** — native files drifted from the
+  projection, held by a persisted `startup-drift` hold; **Validation defect** — the
+  registry itself is unusable. Uninitialized, stale and validation mounts serve only
+  the dashboard; no inference surface or admissions consumer exists there.
+- **First-run configuration publishes from the dashboard** (Tasks 3-4): a
+  `POST /setup/publish` route exists exactly for uninitialized and stale mounts. It
+  refuses a chatgpt-referencing plan without a stored account, foreign profiles, an
+  external Hermes backend, and a plan that fails `validateNativeConfiguration`; it
+  writes intent holds before the native publication, raises per-runtime holds, and is
+  bidirectionally exclusive with the apply engine through the shared work lease.
+  After publish on an uninitialized mount, the Host restart is the operator's step.
+- **Active still requires a Host restart for dsh** ([ADR-0137](0137-central-model-provider-configuration-projection.md)
+  Q29C, [ADR-0140](0140-one-startup-lock-instead-of-an-ownership-ledger.md)): dsh
+  adopts a generation only when it loads the projected configuration, and Hermes
+  becomes Active only after its backend restarts. Pi applies at next spawn with a
+  prompt-free verification child the projected configuration must load. The
+  publish/apply routes never claim restart effects.
+- **A directly started dsh resolves managed keys through the resolve override**
+  (Task 5): the plugin replaces dsh's whole `credentials.resolve` chain so a projected
+  name answers from the active generation's environment map (never the SIWC
+  reference, never a stale mount), a value the owner stored natively after mount
+  keeps outranking the projection exactly as it outranked the launcher's injected
+  environment, and an unset racing the delegation falls back to the projection rather
+  than an ambient shell value. This replaces the launcher's spawn-time env injection
+  with an admission-time resolution and is launcher-equivalent-or-better: it follows
+  an apply that swaps the snapshot, which injection could not.
+
+Install/start documentation therefore names only: install the two plugin tarballs into
+a dsh profile (plugin manager or `pnpm add` local tarball), run `dsh web`, then use the
+dashboard: Setup → sign in → generate and publish the configuration → restart the Host.
+
+## Consequences
+
+- ADR-0144's "The CLI forms keep working unchanged" clause is struck; account
+  operations run through the dashboard only, under its four standing conditions.
+- The bootstrap chicken-and-egg is closed: an uninitialized mount serves the
+  dashboard before anything exists, so the first sign-in and first publication have a
+  surface to happen on.
+- Fail-closed postures are unchanged: missing credentials for enabled providers fail
+  preflight ([ADR-0137](0137-central-model-provider-configuration-projection.md) Q25),
+  an invalid_registry yields a diagnostic-only dashboard (no reads, no mutations), and
+  relative configuration directories never reach file-writing paths.
+- Guided-startup, startup-lock and schema tests moved to the readiness state machine
+  and the setup route; the CLI contract tests were re-pointed, not lost.

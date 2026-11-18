@@ -12,37 +12,45 @@ Use a dedicated managed Pi agent directory. ChatGPT Hermes uses `generated/herme
 
 Startup uses the single lock in the canonical configuration directory defined by [ADR-0140](adr/0140-one-startup-lock-instead-of-an-ownership-ledger.md). There is no ownership ledger or commissioning step. The protected authentication store retains its separate transaction and login locks.
 
-## Account commands
+## Account operations
 
-The CLI forms remain available unchanged:
+The pshermes CLI is gone ([ADR-0145](adr/0145-dsh-web-only-startup.md)). Account
+status, sign-in, registration selection and logout run from the running dashboard's
+Overview (or the Setup tab on an uninitialized mount), under [ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md)'s four conditions:
+owner-authenticated dashboard routes with explicit consent, auth-store transaction
+serialization, affected sessions held at next admission until re-bound, and
+fail-closed uncertain outcomes.
 
-```sh
-pshermes auth status --config-dir <absolute-central-dir>
-pshermes auth login --config-dir <absolute-central-dir> --consent
-pshermes auth login --config-dir <absolute-central-dir> --registration <saved-id> --consent
-pshermes auth logout --config-dir <absolute-central-dir>
-pshermes auth logout --config-dir <absolute-central-dir> --registration <saved-id>
-```
+[ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md) permits
+account operations while pshermes is running only under those conditions; with the
+CLI removed there is no second surface, and the dashboard is also the first-run path:
+an uninitialized mount serves the dashboard before anything exists, so a fresh
+install's first sign-in happens right there.
 
-Equivalently invoke `node <adapter>/src/startup.js auth ...`. Put `auth` before its options. These commands are dispatched before model preflight, so a missing grant does not prevent login. Status is redacted and may initialize authentication state.
-
-[ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md) permits WebUI-initiated login/logout/status while pshermes is running only when all four conditions hold: (i) requested through the owner-authenticated dashboard routes with explicit consent, (ii) serialized through the auth store transaction, (iii) affected sessions are held at next admission until re-bound, and (iv) uncertain outcomes remain fail-closed. This does not remove or change the CLI forms.
-
-The former stopped-ownership requirement was documentation drift after ADR-0140: `account-cli.js` opens the store directly, the `startup.js` auth branch does not acquire the startup lock, and `central-auth.js` does not check Host state. That finding does not authorize bypassing the dashboard boundary.
-
-`login --consent` opens the official browser authorization flow. URLs and credentials are not printed. There is no device-code selector, provider positional argument, `--method`, bearer export or `auth select` command. Historical planning examples using those forms are superseded by this page. Ctrl+C cancels the operation.
+`login` from the dashboard opens the official browser authorization flow with explicit
+consent. URLs and credentials are not printed. There is no device-code selector,
+provider positional argument, `--method`, bearer export or account-selection
+command. Historical planning examples using CLI forms are superseded by this page.
+Ctrl+C cancels the browser flow.
 
 Registrations have separate stable IDs and labels even when emails match. Selecting a saved registration requires returning browser authorization; identity must match before activation. Switching retains the previous registration's protected tokens but inactive registrations do not infer or refresh. Logout removes local credentials before attempting remote revocation; inspect the returned confirmed/unconfirmed/not-applicable result rather than assuming remote revocation succeeded.
 
 ## Runtime and recovery
 
-The ordinary central launcher acquires the startup lock before launching dsh; the plugin acquires or adopts it and releases it on disposal. A live holder refuses a second instance. After a crash, aborted sign-in or reboot, the next start can reclaim a stale startup lock. There is no commissioning, ownership ledger, abandonment audit, `recover abandon` or `recover retire-owner` command. Startup configuration projection still requires stopped affected runtimes and the launcher's explicit `--stopped`; that is not an account-command requirement.
+The Host that loads the plugin acquires the startup lock and releases it on disposal;
+a live holder refuses a second instance, with no launcher nonce handover ([ADR-0145](adr/0145-dsh-web-only-startup.md)).
+After a crash, aborted sign-in or reboot, the next start can reclaim a stale startup
+lock. There is no commissioning, ownership ledger, abandonment audit, `recover abandon`
+or `recover retire-owner` command. Publication now happens through the dashboard's
+setup route on an uninitialized or stale mount, or through Apply when the engine is
+mounted; dsh adoption of a published generation still requires a Host restart, and
+Hermes activation requires its backend restart.
 
 Before publication, preflight validates the existing protected grant without refreshing it. Managed credential authorities bind to the auth store's `{ generation, registrationId }`. The managed runtime validates the bound registration at session/input admission and before every native model request, including tool-loop continuation within a turn. Central renewal is serialized; only OpenAI access tokens reach native request clients. Refresh tokens remain in the protected central store and are used only by the central provider flow, not exported to native consumers or the WebUI.
 
 Successful login or logout replaces the generation, so an older authority encounters `adoption-required`. ADR-0144 requires the dashboard slice to hold affected sessions at their next admission until the authority re-binds, instead of failing the turn solely on the generation change. Logout of the active registration leaves the next admission at `login-required`. This does not cancel an in-flight turn, replay a request, change the native session owner or rewrite history.
 
-Uncertain refresh remains fail-closed. `central-auth.js` commits an `attempt` marker before refresh; failure to establish and commit replacement tokens reports `refresh-uncertain`, and the retained marker blocks later resolution with `reauth-required`. Only explicit re-login can restore use of that registration. Process exit, reboot, a reclaimed startup lock or re-binding does not clear refresh uncertainty or authorize retrying a potentially consumed refresh token. Use `pshermes auth login --config-dir <same-dir> --registration <saved-id> --consent` for returning authorization; account identity must match before fresh tokens are activated.
+Uncertain refresh remains fail-closed. `central-auth.js` commits an `attempt` marker before refresh; failure to establish and commit replacement tokens reports `refresh-uncertain`, and the retained marker blocks later resolution with `reauth-required`. Only explicit re-login can restore use of that registration. Process exit, reboot, a reclaimed startup lock or re-binding does not clear refresh uncertainty or authorize retrying a potentially consumed refresh token. Use the dashboard's sign-in with the saved registration selected for returning authorization; account identity must match before fresh tokens are activated.
 
 Do not delete lock or authentication records to bypass a refusal. Preserve protected authentication state. Auth-store locks are not stolen on a timeout; dead-holder lock recovery does not erase the refresh attempt marker. There is no public force-repair command. Invalid or unreadable credentials and unresolved refresh attempts continue to refuse managed use.
 

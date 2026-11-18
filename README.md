@@ -50,39 +50,44 @@ The session plugin must load first. The adapter cannot start on its own.
 ## Quickstart
 
 Choose a folder outside Git for your model settings and sign-in information.
-Continue in the same PowerShell session; this example assumes dsh was installed globally with npm:
+This example uses the default location on Windows; the adapter also reads it from
+`PSHERMES_MODEL_CONFIG_DIR` or its `modelRegistryDir` setting:
 
 ```powershell
 $env:PSHERMES_MODEL_CONFIG_DIR = Join-Path $env:LOCALAPPDATA "pshermes/config"
-$pshermesCli = Join-Path $pshermesProfile "node_modules/.bin/pshermes.cmd"
-$pshermesDshEntry = Join-Path (npm root -g) "@deepseek-ai/dsh/lib/bin.js"
 ```
 
-1. **Add your models.** Create the folder above and use the [template](docs/examples/central-models.yml)
-   to write `models.yml` with your provider URLs, model IDs, capabilities and native configuration paths.
-   Choose an available default for each harness with `defaults.dsh`, `defaults.pi` and `defaults.hermes`.
-   Put API keys in `.env` in the same folder, and reference them by name from `models.yml`.
-   Replace the template's example endpoint before using it.
+Start dsh as usual — this example assumes the `web` profile, installed globally with npm:
+
+```powershell
+dsh web --profile web
+```
+
+Opening the WebUI, the sidebar's `pshermes` panel shows a **Setup** tab when nothing
+is published yet. Configuration and sign-in both happen on the dashboard now:
+
+1. **Add your models.** Use the [template](docs/examples/central-models.yml) to write
+   `models.yml` in the folder above, with your provider URLs, model IDs, capabilities
+   and native configuration paths. Choose an available default for each harness with
+   `defaults.dsh`, `defaults.pi` and `defaults.hermes`. Put API keys in `.env` in the
+   same folder, and reference them by name from `models.yml`. Replace the template's
+   example endpoint before using it. (You can also edit providers, models and
+   defaults in the dashboard's Providers and Models tabs.)
 2. **Sign in if you're using ChatGPT.** Set provider `openai` to `auth: chatgpt`,
-   `api: openai-responses` and `baseUrl: https://api.openai.com/v1`, without `apiKeyEnv`.
-   Then run the command below. Skip this step if you only use API keys:
-
-   ```powershell
-   & $pshermesCli auth login --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --consent
-   ```
-
-3. **Check your settings and start dsh.** Back up the native settings and stop the affected harnesses.
-   From the project directory you want to work in, run these commands in order:
-
-   ```powershell
-   & $pshermesCli --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --dsh-entry "$pshermesDshEntry" --profile web --check
-   & $pshermesCli --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --dsh-entry "$pshermesDshEntry" --profile web --stopped
-   ```
-
-   `--check` only checks: it doesn't write settings or start dsh.
-   `--stopped` writes the settings for each harness and starts the `web` profile.
-4. **Start a conversation.** Open the WebUI address printed by dsh. In the sidebar's harness menu, choose
-   **Hermes**, **Pi** or **DeepSeek Harness**. Pick a model in the composer and send a message.
+   `api: openai-responses` and `baseUrl: https://api.openai.com/v1`, without
+   `apiKeyEnv`. In the Setup tab (or Overview), use **Sign in** and complete the
+   browser authorization — pshermes creates exactly one registration on first
+   sign-in. Skip this step if you only use API keys.
+3. **Generate and publish your configuration.** In the Setup tab, press
+   **Generate and apply configuration**. pshermes validates the plan against the native
+   schemas, writes each harness's files, and raises the per-runtime pending holds.
+4. **Restart the Host.** dsh adopts the published generation at startup, so restart
+   `dsh web` after publishing. After the restart the Setup tab is gone and the
+   ordinary Overview, Providers, Models and Runtimes tabs apply; the Runtimes tab's
+   Apply handles later configuration changes.
+5. **Start a conversation.** Open the WebUI address printed by dsh. In the sidebar's
+   harness menu, choose **Hermes**, **Pi** or **DeepSeek Harness**. Pick a model in
+   the composer and send a message.
 
 The menu decides which harness you use. A model available in both Hermes and Pi
 runs in whichever harness you choose.
@@ -105,16 +110,16 @@ For Pi, answer supported questions there and inspect recorded changes from suppo
 
 | Setting | Purpose |
 | --- | --- |
-| `PSHERMES_MODEL_CONFIG_DIR` | The settings folder used by dsh and the CLI. You can also set the adapter's `modelRegistryDir`. |
+| `PSHERMES_MODEL_CONFIG_DIR` | The settings folder used by the plugin. You can also set the adapter's `modelRegistryDir`. |
 | `models.yml` | Providers, models, reasoning levels and a default for each harness. Use a model's `exclude` to keep it out of a harness. |
 | `.env` | API keys referenced by `apiKeyEnv`. Keep it outside Git. |
-| `.pshermes-auth/` | ChatGPT sign-in information saved by `auth login`. |
+| `.pshermes-auth/` | ChatGPT sign-in information saved by the dashboard's sign-in. |
 
-Replace `auth login` with `auth status` to check your account without displaying tokens,
-or with `auth logout` to remove local credentials. Omit `--consent` for both.
-
-When you change settings, stop the affected harnesses, run `--check`, then apply with `--stopped`.
-After that, you can start dsh as usual if it inherits the same settings folder and required API-key environment.
+The dashboard's Overview shows your account status without displaying tokens, and its
+sign-in and logout manage local credentials. When you change settings, use the
+Overview's Apply after stopping the affected harnesses; there is no separate CLI to
+check or publish anymore. Managed API keys referenced by `models.yml` are resolved by
+the plugin itself, so the ambient shell environment does not need them.
 Only one running pshermes instance can use a settings folder at a time.
 
 <details>
