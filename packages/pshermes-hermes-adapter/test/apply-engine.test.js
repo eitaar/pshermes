@@ -13,8 +13,15 @@ async function fixture(t, overrides = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-apply-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   for (const harness of ['hermes', 'pi', 'dsh']) await setPending(directory, harness, 'credential')
+  // A dsh profile with both volatile namespaces, already in its projected form: the plan's dsh
+  // write has no difference, so the drift check reads it and the live seam gets real sections.
+  const dsh = join(directory, 'dsh.yml')
+  const dshProfile = ['- id: llm-pi-ai', '  config: { providers: {} }',
+    '- id: agent-default-model', '  config: { provider: river, model: basic }'].join('\n')
   const fresh = { environments: { hermes: { KEY: 'fresh' }, pi: { KEY: 'fresh-pi' } },
-    writes: [{ file: join(directory, 'dsh.yml'), content: 'staged configuration' }] }
+    targets: { dsh }, entries: { dsh: [] },
+    writes: [{ file: dsh, content: dshProfile, before: dshProfile },
+      { file: join(directory, 'models.json'), content: '{}' }] }
   const calls = []
   const activated = []
   const snapshot = { activate(harness, verified) {
@@ -238,6 +245,103 @@ test('apply engine reports a committed failure when staging dsh evidence fails a
   await assert.rejects(readPending(f.directory), /invalid JSON/)
 })
 
+test('apply engine live-applies dsh through the settings seam and clears its hold', async t => {
+  const seams = []
+  let sections
+  const f = await fixture(t, {
+    liveDshApply: async value => { sections = value; seams.push('live-dsh'); return 'applied' },
+    // The live seam owns the dsh profile bytes; every other write still publishes raw.
+    publish: async plan => {
+      seams.push('publish')
+      assert.equal(plan.writes.some(write => write.file === f.fresh.targets.dsh), false)
+      assert.ok(plan.writes.length, 'the plan keeps its Pi, Hermes, dsh.env and manifest writes')
+    },
+  })
+  const result = await f.engine.requestApply()
+  assert.equal(result.ok, true)
+  assert.equal(result.perRuntime.dsh, 'applied')
+  assert.deepEqual(sections, { providers: {}, default: { provider: 'river', model: 'basic' } })
+  assert.deepEqual(seams, ['live-dsh', 'publish'], 'the settings seam writes before the raw publication')
+  const pending = await readPending(f.directory)
+  assert.equal(pending.holds.dsh, 'none', 'a live-applied dsh cleared its hold')
+  assert.equal(pending.dshActivation, undefined, 'a live apply stages no next-restart evidence')
+  assert.deepEqual(f.activated, ['hermes', 'dsh'])
+})
+
+test('apply engine falls back to raw publication when the settings service is missing', async t => {
+  const seams = []
+  const f = await fixture(t, { liveDshApply: async () => { seams.push('live-dsh'); return 'fallback' } })
+  const result = await f.engine.requestApply()
+  assert.equal(result.perRuntime.dsh, 'pending-host-restart')
+  assert.deepEqual(seams, ['live-dsh'])
+  assert.deepEqual(f.calls, ['prepare', 'publish', 'restart', 'swap'], 'the whole plan publishes raw')
+  const pending = await readPending(f.directory)
+  assert.equal(pending.holds.dsh, 'credential', 'a fallback keeps the hold for the next restart')
+  assert.equal(pending.dshActivation.generation, pending.generations.dsh)
+})
+
+test('apply engine surfaces a settings revision conflict as a refusal, not a crash', async t => {
+  const f = await fixture(t, { liveDshApply: async () => {
+    throw Object.assign(new Error('settings/conflict'), { code: 'settings/conflict' })
+  } })
+  const before = await readPending(f.directory)
+  const current = f.snapshot.current
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'settings/conflict' })
+  assert.deepEqual(await readPending(f.directory), before)
+  assert.equal(f.snapshot.current, current)
+  assert.deepEqual(f.calls, ['prepare'], 'a refused conflict publishes nothing')
+})
+
+test('apply engine reports a live dsh apply without staging next-restart evidence when a later hold wins', async t => {
+  let f
+  f = await fixture(t, { liveDshApply: async () => 'applied',
+    // An edit after the capture advances the dsh generation, so the apply's own clear cannot land.
+    publish: async () => { await setPending(f.directory, 'dsh', 'model') } })
+  assert.equal((await f.engine.requestApply()).perRuntime.dsh, 'applied')
+  const pending = await readPending(f.directory)
+  assert.equal(pending.holds.dsh, 'model')
+  assert.equal(pending.dshActivation, undefined, 'a live apply stages no evidence for the next restart')
+  assert.deepEqual(f.activated, ['hermes'], 'an unverified dsh hold never activates')
+})
+
+test('apply engine reports a failed live dsh apply without lowering its hold', async t => {
+  const f = await fixture(t, { liveDshApply: async () => { throw new Error('settings unavailable') } })
+  const result = await f.engine.requestApply()
+  assert.equal(result.ok, true)
+  assert.equal(result.perRuntime.dsh, 'failed')
+  assert.deepEqual(f.calls, ['prepare', 'publish', 'restart', 'swap'], 'the rest of the plan still applies')
+  const pending = await readPending(f.directory)
+  assert.equal(pending.holds.dsh, 'credential', 'a failed live apply keeps the hold')
+  assert.equal(pending.dshActivation.generation, pending.generations.dsh)
+})
+
+test('apply engine does not attempt a live apply when non-volatile dsh rows drifted', async t => {
+  const seams = []
+  const published = []
+  const f = await fixture(t, {
+    liveDshApply: async () => { seams.push('live-dsh'); return 'applied' },
+    publish: async plan => { published.push(...plan.writes.map(write => write.file)) },
+  })
+  const rows = ['- id: llm-pi-ai', '  config: { providers: {} }',
+    '- id: agent-default-model', '  config: { provider: river, model: basic }']
+  f.fresh.writes[0] = { file: f.fresh.targets.dsh, before: rows.join('\n'),
+    content: [...rows, '- id: pshermes-managed-default', '  name: bridge'].join('\n') }
+  assert.equal((await f.engine.requestApply()).perRuntime.dsh, 'pending-host-restart')
+  assert.deepEqual(seams, [], 'a row-level dsh edit has no live path')
+  assert.deepEqual(published, [f.fresh.targets.dsh, join(f.directory, 'models.json')], 'the row change still publishes raw')
+  assert.equal((await readPending(f.directory)).holds.dsh, 'credential')
+})
+
+test('apply engine falls back when the dsh evidence cannot be compared', async t => {
+  const seams = []
+  const f = await fixture(t, { liveDshApply: async () => { seams.push('live-dsh'); return 'applied' } })
+  // Unparsable before bytes are a defect state: no volatile live path, so the plan publishes raw.
+  f.fresh.writes[0] = { ...f.fresh.writes[0], before: '[' }
+  assert.equal((await f.engine.requestApply()).perRuntime.dsh, 'pending-host-restart')
+  assert.deepEqual(seams, [])
+  assert.deepEqual(f.calls, ['prepare', 'publish', 'restart', 'swap'])
+})
+
 test('apply engine publishes under a lease that a concurrent apply sees, and refuses while applying', async t => {
   const f = await fixture(t)
   // Claimed synchronously: `busy` is already true before the operation's first await resolves.
@@ -330,6 +434,24 @@ test('apply refuses a configuration that was never published and publishes nothi
   const result = await landscapeEngine(directory, calls).requestApply()
   assert.deepEqual(result, { ok: false, error: firstPublishError })
   assert.deepEqual(calls, [], 'the publish dep must never be reached for a first publication')
+})
+
+test('apply engine activates the live-applied dsh slice on a real snapshot', async t => {
+  const directory = await landscape(t)
+  // Setup publishes the first time; the apply below recovers that published configuration.
+  await publishModelConfiguration(await prepareModelConfiguration(directory))
+  await setPending(directory, 'dsh', 'credential')
+  const snapshot = createConfigurationSnapshot(await prepareModelConfiguration(directory))
+  const engine = createApplyEngine({ directory, snapshot, deps: {
+    isIdle: async () => true,
+    liveDshApply: async () => 'applied',
+    restartHermesBackend: async () => ({ ok: true }),
+  } })
+  assert.deepEqual(await engine.requestApply(), { ok: true, perRuntime: {
+    hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'applied',
+  } })
+  assert.equal((await readPending(directory)).holds.dsh, 'none')
+  assert.equal(snapshot.activeFor('dsh'), snapshot.current, 'the live slice is the served one')
 })
 
 test('apply keeps serving a configuration that was already published', async t => {

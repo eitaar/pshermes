@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
-import { ownershipManifestName, prepareModelConfiguration, publishModelConfiguration } from './model-configuration.js'
+import { dshSettingsSections, hasNonVolatileDshDrift, ownershipManifestName, prepareModelConfiguration,
+  publishModelConfiguration } from './model-configuration.js'
 import { clearPending, readPending, stageDshActivation } from './pending-holds.js'
 
 /** Hash exact publication bytes and their targets, not a second model projection. */
@@ -118,9 +119,32 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         // Refused before publishing. A first publication has no live identity to check, so Setup must
         // publish it; an already-published configuration keeps this route as its recovery path.
         if (isFirstPublication(fresh)) return { ok: false, error: firstPublishError }
-        await (deps.publish ?? publishModelConfiguration)(fresh)
+        // dsh's volatile namespaces can be written live through the Host's settings seam; a row-level
+        // difference cannot, and then the whole plan publishes raw and waits for the next restart.
+        const sections = deps.liveDshApply === undefined ? undefined : liveDshSections(fresh)
+        let liveDsh = false
+        let dsh = 'pending-host-restart'
+        if (sections !== undefined) {
+          try {
+            liveDsh = await deps.liveDshApply(sections) === 'applied'
+          } catch (error) {
+            // The owner edited dsh settings concurrently: refused before anything is published.
+            if (error.code === 'settings/conflict') throw error
+            // Else dsh may already have serialized its own bytes, which no rollback undoes: the hold
+            // stays and the report says so rather than promising a next-restart adoption.
+            dsh = 'failed'
+          }
+        }
+        // The live seam owns the dsh profile bytes; the raw publication still carries Pi, Hermes,
+        // dsh.env and the ownership manifest it alone can write.
+        await (deps.publish ?? publishModelConfiguration)(liveDsh
+          ? { ...fresh, writes: fresh.writes.filter(write => write.file !== fresh.targets.dsh) } : fresh)
         committed = true
-        await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
+        let dshCleared = false
+        if (liveDsh) {
+          dshCleared = (await clearPending(directory, 'dsh', captured.generations.dsh)).cleared
+          dsh = 'applied'
+        } else await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
         // Gated on the hold alone: without one a live conversation clears natively, so a
         // verification child would be a wasted spawn.
         if (captured.holds.pi !== 'none') {
@@ -139,10 +163,12 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         } catch { /* Failed activation keeps its hold; published Pi files remain usable. */ }
         snapshot.swap(fresh)
         if (hermes === 'applied') snapshot.activate('hermes', snapshot.current)
+        // A live-applied dsh needs no restart, so its captured hold was its activation fence.
+        if (dshCleared) snapshot.activate('dsh', snapshot.current)
         piPendingGeneration = captured.generations.pi
         piGeneration++
         thisGeneration = piGeneration
-        return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
+        return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh } }
       } catch (error) {
         return { ok: false, error: error.message, ...(committed ? { committed: true } : {}) }
       } finally {
@@ -160,6 +186,16 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       }
     },
   }
+}
+
+/**
+ * The dsh sections this apply can write live, or undefined when it cannot: a row-level difference has
+ * no live path, and unparsable before bytes are a defect state with no apply path at all.
+ */
+function liveDshSections(fresh) {
+  try {
+    return hasNonVolatileDshDrift(fresh) ? undefined : dshSettingsSections(fresh)
+  } catch { return undefined }
 }
 
 /** The published plan's own Pi default entry, which is the claim this apply verifies. */
