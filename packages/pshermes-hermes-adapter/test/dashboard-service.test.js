@@ -10,7 +10,7 @@ import { installDashboardService } from '../src/dashboard-service.js'
 import { publishedConfigurationIdentity, createApplyEngine } from '../src/apply-engine.js'
 import { prepareModelConfiguration, runtimeTargets } from '../src/model-configuration.js'
 import { readPending } from '../src/pending-holds.js'
-import { openOsBrowser } from '../src/account-cli.js'
+import { openOsBrowser } from '../src/open-browser.js'
 import { initializeHostAuthentication, openHostAdmissions } from '../src/native-auth.js'
 import { dashboard, routeMethods, routes, fixture } from '../fixtures/dashboard-auth.mjs'
 

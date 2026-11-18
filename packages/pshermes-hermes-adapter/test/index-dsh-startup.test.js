@@ -12,7 +12,7 @@ import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import * as pending from '../src/pending-holds.js'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
-import { installDshAuthentication, installDshHoldGate } from '../src/dsh-auth.js'
+import { installDshAuthentication, installDshHoldGate, installDshManagedKeys } from '../src/dsh-auth.js'
 import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
 import { fixture as dashboardAuth, routeMethods as dashboardRouteMethods } from '../fixtures/dashboard-auth.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
@@ -42,6 +42,7 @@ async function start(t, directory, overrides = {}) {
     hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
     installDshAuthentication: (ctx, options) => { frozenModels = options.models; installDshAuthentication(ctx, options) },
     installDshHoldGate,
+    installDshManagedKeys,
     // No real Pi child in this harness: the verification spawn is proved in pi-verification.test.js.
     verifyPiSpawn: async () => false,
     guardDshAdmission: () => () => {}, registerHermesModelRoutes: async () => {},
@@ -188,7 +189,53 @@ test('index dsh startup holds admissions on native drift instead of failing to s
   await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
 })
 
+// A hold refuses streams, not credential resolution. A mixed mount mid-drift therefore still answers
+// whatever dsh asks, so the unadopted projection must not be reachable from the override.
+test('index dsh startup withholds the managed-key projection from a stale mixed mount', async t => {
+  // chatgpt + api-key in one plan: the chatgpt branch mounts the combined override.
+  const f = await fixture(t, registry => {
+    registry.models.basic.provider = 'river'
+    registry.defaults = { pi: 'basic', hermes: 'basic', dsh: 'sol' }
+  })
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: sol', 'model: other'))
+  const services = []
+  const installed = []
+  const host = await start(t, f.directory, {
+    installDashboardService: (_ctx, deps) => services.push(deps),
+    installDshAuthentication: (ctx, options) => {
+      installed.push(options.environments)
+      installDshAuthentication(ctx, options)
+    },
+  })
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'stale' }])
+  assert.equal(installed.length, 1, 'the chatgpt branch still mounts for a stale mixed plan')
+  assert.equal(installed[0], undefined, 'a stale mount must not hand the override an unadopted projection')
+  assert.equal(host.frozenModels, undefined)
+})
+
 // An install with no managed credential has no authority hook, so its holds need a listener of their own.
+test('index dsh startup installs the managed-key override for an active API-key-only mount', async t => {
+  // The reviewer's scenario: this dsh was started with its own environment, so KEY exists only in
+  // pshermes' central .env. Nothing in the native chain can answer it.
+  const f = await fixture(t, registry => {
+    delete registry.providers.openai
+    registry.models = { basic: registry.models.basic }
+    registry.defaults = { pi: 'basic', hermes: 'basic', dsh: 'basic' }
+  })
+  const resolutions = []
+  const host = await start(t, f.directory, {
+    installDshAuthentication: () => assert.fail('an API-key-only install must not mount managed authentication'),
+    installDshManagedKeys: (ctx, options) => {
+      resolutions.push(options.environments)
+      installDshManagedKeys(ctx, options)
+    },
+  })
+  assert.equal(resolutions.length, 1, 'an active api-key route installs exactly one override')
+  const projected = resolutions[0]()
+  assert.equal(projected.KEY, 'fixture', 'the override answers from the plan-derived central .env map')
+  assert.equal(host.frozenModels, undefined, 'no managed authentication is mounted')
+})
+
 test('index dsh startup refuses API-key-only turns while a hold stands', async t => {
   const f = await fixture(t, registry => {
     delete registry.providers.openai
@@ -198,7 +245,9 @@ test('index dsh startup refuses API-key-only turns while a hold stands', async t
   await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('id: basic', 'id: other'))
   const services = []
   const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps),
-    installDshAuthentication: () => assert.fail('an API-key-only install must not mount managed authentication') })
+    installDshAuthentication: () => assert.fail('an API-key-only install must not mount managed authentication'),
+    // A stale mount is mid-drift: its hold refuses every turn, so no credential override installs.
+    installDshManagedKeys: () => assert.fail('a stale mount must not install the managed-key override') })
   assert.deepEqual(services.map(deps => deps.ready), [{ state: 'stale' }])
   assert.deepEqual((await pending.readPending(f.directory)).holds,
     { pi: 'startup-drift', hermes: 'startup-drift', dsh: 'model' })
@@ -220,6 +269,7 @@ test('index dsh startup lets the owner sign in from an uninitialized dashboard',
     // for an admissions object, so nothing may be opened for it at mount time.
     openHostAdmissions: () => assert.fail('an uninitialized Host has no admission consumer yet'),
     installDshAuthentication: () => assert.fail('an uninitialized Host must not mount dsh authentication'),
+    installDshManagedKeys: () => assert.fail('an uninitialized Host must not install the managed-key override'),
     registerHermesModelRoutes: async () => assert.fail('an uninitialized Host must not register model routes'),
     installConversations: async () => assert.fail('an uninitialized Host must not mount conversations'),
   })
@@ -252,6 +302,7 @@ test('index dsh startup shows an unreadable registry as uninitialized', async t 
   const services = []
   const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps),
     installDshAuthentication: () => assert.fail('uninitialized startup must not mount dsh authentication'),
+    installDshManagedKeys: () => assert.fail('uninitialized startup must not install the managed-key override'),
     registerHermesModelRoutes: async () => assert.fail('uninitialized startup must not register model routes') })
   assert.equal(host.frozenModels, undefined)
   assert.deepEqual(services.map(deps => deps.ready), [{ state: 'uninitialized' }])

@@ -18,7 +18,7 @@ import { prepareModelConfiguration } from './model-configuration.js'
 import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
 export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 import { openHostAdmissions } from './native-auth.js'
-import { guardDshAdmission, installDshAuthentication, installDshHoldGate } from './dsh-auth.js'
+import { guardDshAdmission, installDshAuthentication, installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
@@ -41,12 +41,10 @@ export async function apply(ctx, config = {}) {
   // so a crash, an aborted sign-in and a reboot all start the same way. A relative candidate is
   // never locked: readiness classifies it as a defect and the dashboard shows it.
   const startupLock = isAbsolute(registryDirectory) ? await openStartupLock(registryDirectory) : undefined
-  // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
-  // a plugin loaded into a dsh started any other way takes the lock itself.
-  const inheritedLock = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
+  // One pshermes per configuration directory, taken by the Host that loaded this plugin; the
+  // launcher-nonce handover died with the CLI, so acquiring is the only path left.
   if (startupLock) {
-    if (inheritedLock) await startupLock.adopt(inheritedLock)
-    else await startupLock.acquire()
+    await startupLock.acquire()
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
   // Classify before mounting: an unpublished environment must expose no inference at all.
@@ -79,6 +77,9 @@ export async function apply(ctx, config = {}) {
   dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
     central.writes.map(({ file, before }) => ({ file, content: before })))
   let dshGated = false
+  // dsh adopts a generation only on restart, so its own credential answers come from the slice it
+  // actually activated rather than from whatever was published since.
+  const dshEnvironment = () => snapshot.activeFor('dsh').dshEnvironment
   // Only a plan whose projected entries reference the managed provider needs an authority: a
   // registered-but-unreferenced ChatGPT provider would otherwise open admissions and, while signed
   // out, throw here before the dashboard could mount.
@@ -89,11 +90,19 @@ export async function apply(ctx, config = {}) {
       const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
       const dshMappings = await openMappings(ctx, 'dsh')
       ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
-      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate: pendingHold, mappings: dshMappings })
+      // A hold refuses streams, not credential resolution, so a stale mount must not be able to
+      // answer an unadopted key through the override: no projection means no central answer.
+      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate: pendingHold, mappings: dshMappings,
+        environments: readiness.state === 'active' ? dshEnvironment : undefined })
       ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
       dshGated = true
     }
   }
+  // An API-key route needs no authority, but its key still has to come from the central .env when
+  // dsh was started without it, so the resolve override installs on its own here. A stale mount is
+  // mid-drift and its hold refuses every turn, so only the verified generation gets the override.
+  const dshKeysProjected = Object.keys(snapshot.activeFor('dsh').dshEnvironment).length > 0
+  if (!dshGated && readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
   // An install with no managed credential has no authority hook, so its holds need their own listener.
   if (!dshGated) installDshHoldGate(ctx, pendingHold)
   const piConfig = config.pi

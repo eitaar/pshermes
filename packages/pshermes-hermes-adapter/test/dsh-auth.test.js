@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
 import { probeCodexContract } from '../fixtures/codex-native-contract.mjs'
-import { guardDshAdmission, installDshAuthentication } from '../src/dsh-auth.js'
+import { dshAccessReference, guardDshAdmission, installDshAuthentication, installDshManagedKeys } from '../src/dsh-auth.js'
 
 test('dsh API-key selections keep native busy behavior without resolving ChatGPT credentials', async () => {
   let calls = 0
@@ -463,4 +463,185 @@ test('managed create after dashboard logout refuses before dispatch, API-key pro
   await request('login', { consent: true })
   await services.sessionController.create({})
   assert.equal(creates, 1)
+})
+
+// P0: the launcher used to merge plan.environments.dsh into the dsh child. A directly started dsh
+// keeps its own environment, so a key present only in the central .env must be answered here.
+// The fixture reproduces that gap: the native chain returns nothing for the managed reference.
+test('a managed API-key reference resolves from the active projection, not the native chain', async () => {
+  const nativeResolutions = []
+  let dispose
+  const credentials = { resolve: async reference => { nativeResolutions.push(reference); return undefined } }
+  const services = { credentials }
+  installDshManagedKeys({ get: key => services[key],
+    effect: setup => { dispose = setup() },
+  }, { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  try {
+    // The native chain returns nothing here, so only the override can supply this value.
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+    // A reference the projection does not name keeps native resolution untouched.
+    assert.equal(await credentials.resolve('SOMEONE_ELSES_KEY'), undefined)
+    assert.deepEqual(nativeResolutions, ['SOMEONE_ELSES_KEY'])
+  } finally { dispose() }
+})
+
+test('the managed-key override is read per resolution, so an apply takes effect without a restart', async () => {
+  let projected = { RIVER_API_KEY: 'first-generation' }
+  let dispose
+  const credentials = { resolve: async () => undefined }
+  installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
+    { environments: () => projected })
+  try {
+    assert.equal((await credentials.resolve('RIVER_API_KEY')).value, 'first-generation')
+    projected = { RIVER_API_KEY: 'second-generation' }
+    assert.equal((await credentials.resolve('RIVER_API_KEY')).value, 'second-generation')
+  } finally { dispose() }
+})
+
+test('the managed-key override restores the native resolver on dispose', async () => {
+  const nativeResolve = async () => 'native'
+  let dispose
+  const credentials = { resolve: nativeResolve }
+  installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
+    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  assert.notEqual(credentials.resolve, nativeResolve)
+  dispose()
+  assert.equal(credentials.resolve, nativeResolve)
+})
+
+test('a chatgpt mount answers managed keys and the SIWC reference from one override', async () => {
+  let dispose
+  const credentials = { resolve: async reference => { throw new Error('native must not see ' + reference) } }
+  const services = { credentials, agents: { get: () => ({ status: 'running' }) } }
+  installDshAuthentication({ get: key => services[key], on: () => () => {}, effect: setup => { dispose = setup() } },
+    { models: ['fixture-model'], isAgentLoopRequest: () => true,
+      authority: { isConfigured: async () => true },
+      environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  try {
+    // The SIWC reference keeps its sentinel shape byte-identically.
+    assert.deepEqual(await credentials.resolve(dshAccessReference),
+      { value: 'pshermes-central-siwc', source: 'pshermes-central' })
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+    // A non-managed reference still delegates to the runtime's own resolver.
+    await assert.rejects(credentials.resolve('UNMANAGED'), /native must not see UNMANAGED/)
+  } finally { dispose() }
+})
+
+// The native provider stores values in `values` and reports them through `describe` as
+// `{ configured: true, source: 'file' }`. This adapter reproduces that contract exactly.
+function storedCredentials(initial = {}) {
+  const values = new Map(Object.entries(initial))
+  return { values,
+    resolve: async reference => values.get(reference) === undefined
+      ? undefined : { value: values.get(reference), source: 'file' },
+    describe: async reference => values.get(reference) === undefined
+      ? { configured: false, writable: true }
+      : { configured: true, source: 'file', writable: true, masked: '…' } }
+}
+
+test('a value stored natively after mount wins over the projection instead of being ignored', async () => {
+  let dispose
+  const credentials = storedCredentials()
+  const services = { credentials }
+  installDshManagedKeys({ get: key => services[key], effect: setup => { dispose = setup() } },
+    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret', OTHER_MANAGED_KEY: 'sibling-secret' }) })
+  try {
+    // Before the owner stores anything, only the projection can answer.
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+    // The owner sets the same reference from dsh's own UI after this mount.
+    credentials.values.set('RIVER_API_KEY', 'native-set')
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'), { value: 'native-set', source: 'file' })
+    // A sibling managed key nobody stored still comes from the projection: the delegation is
+    // per-reference, not a wholesale switch to native once one value is stored.
+    assert.deepEqual(await credentials.resolve('OTHER_MANAGED_KEY'),
+      { value: 'sibling-secret', source: 'pshermes-central' })
+  } finally { dispose() }
+})
+
+test('a natively stored value wins in the combined chatgpt override too', async () => {
+  let dispose
+  const credentials = storedCredentials()
+  const services = { credentials, agents: { get: () => ({ status: 'running' }) } }
+  installDshAuthentication({ get: key => services[key], on: () => () => {}, effect: setup => { dispose = setup() } },
+    { models: ['fixture-model'], isAgentLoopRequest: () => true, authority: { isConfigured: async () => true },
+      environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  try {
+    credentials.values.set('RIVER_API_KEY', 'native-set')
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'), { value: 'native-set', source: 'file' })
+    // The SIWC branch keeps its sentinel even though a stored value exists for other names.
+    assert.deepEqual(await credentials.resolve(dshAccessReference),
+      { value: 'pshermes-central-siwc', source: 'pshermes-central' })
+  } finally { dispose() }
+})
+
+test('an unset racing the delegation falls back to the projection, not an ambient shell value', async () => {
+  let dispose
+  // The reviewer's race: describe still reports the stored record, but the unset lands before the
+  // delegate runs, so the native resolver would answer from its environment/dotenv fallback.
+  const credentials = {
+    values: new Map([['RIVER_API_KEY', 'native-set']]),
+    resolve: async () => ({ value: 'stale-shell-key', source: 'env' }),
+    describe: async () => ({ configured: true, source: 'file', writable: true, masked: '…' }),
+  }
+  installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
+    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  try {
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+  } finally { dispose() }
+})
+
+test('the combined override falls back to the projection on the same unset race', async () => {
+  let dispose
+  const credentials = {
+    resolve: async () => ({ value: 'stale-shell-key', source: 'env' }),
+    describe: async () => ({ configured: true, source: 'file', writable: true }),
+  }
+  const services = { credentials, agents: { get: () => ({ status: 'running' }) } }
+  installDshAuthentication({ get: key => services[key], on: () => () => {}, effect: setup => { dispose = setup() } },
+    { models: ['fixture-model'], isAgentLoopRequest: () => true, authority: { isConfigured: async () => true },
+      environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  try {
+    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+  } finally { dispose() }
+})
+
+test('a disposed chatgpt override delegates before answering anything, even under a later wrapper', async () => {
+  let dispose
+  const credentials = storedCredentials()
+  const services = { credentials, agents: { get: () => ({ status: 'running' }) } }
+  installDshAuthentication({ get: key => services[key], on: () => () => {}, effect: setup => { dispose = setup() } },
+    { models: ['fixture-model'], isAgentLoopRequest: () => true, authority: { isConfigured: async () => true },
+      environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  const ours = credentials.resolve
+  // A wrapper installed afterwards sits above us, so the descriptor restore cannot reclaim the slot.
+  const original = async reference => ({ value: 'native-after-dispose:' + reference, source: 'env' })
+  credentials.values.set('RIVER_API_KEY', 'native-after-dispose')
+  const wrapped = async function (reference, ...args) { return ours.call(this, reference, ...args) }
+  const outer = async function (reference, ...args) {
+    const answer = await wrapped.call(this, reference, ...args)
+    return answer ?? original.call(this, reference, ...args)
+  }
+  credentials.resolve = outer
+  dispose()
+  // Still the wrapper's slot, so the disposed override must stop answering projected keys itself.
+  assert.deepEqual(await credentials.resolve('RIVER_API_KEY'), { value: 'native-after-dispose', source: 'file' })
+})
+
+test('a disposed standalone override answers no projected key, even under a later wrapper', async () => {
+  let dispose
+  const credentials = storedCredentials()
+  const services = { credentials }
+  installDshManagedKeys({ get: key => services[key], effect: setup => { dispose = setup() } },
+    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  const ours = credentials.resolve
+  credentials.values.set('RIVER_API_KEY', 'native-after-dispose')
+  const outer = async function (reference, ...args) { return ours.call(this, reference, ...args) }
+  credentials.resolve = outer
+  dispose()
+  assert.deepEqual(await credentials.resolve('RIVER_API_KEY'), { value: 'native-after-dispose', source: 'file' })
 })

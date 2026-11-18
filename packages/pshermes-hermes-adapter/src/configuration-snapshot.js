@@ -11,6 +11,9 @@ export function createConfigurationSnapshot(initial) {
     },
     piEnvironment: prepared?.environments.pi ?? {},
     hermesEnvironment: prepared?.environments.hermes ?? {},
+    // The map the launcher used to inject into the dsh child. dsh's own resolution chain cannot
+    // see it, so the credential override answers from here at admission time instead.
+    dshEnvironment: prepared?.environments.dsh ?? {},
     unsetEnv: Object.fromEntries(Object.values(prepared?.registry.providers ?? {})
       .filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined])),
     piAgentDir: prepared?.registry.runtimes.pi.directory,

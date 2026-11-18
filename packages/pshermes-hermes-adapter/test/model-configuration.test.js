@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import { parse, stringify } from 'yaml'
 import { prepareModelConfiguration, publishModelConfiguration, environment } from '../src/model-configuration.js'
 import { validateRegistry } from '../src/model-registry.js'
-import { runStartup } from '../src/startup.js'
+import { readinessOf } from '../src/readiness.js'
 import { validateNativeConfiguration } from '../src/native-model-validation.js'
 import { apply as managedDefault } from '../src/managed-default.js'
 import { apply } from '../src/index.js'
@@ -43,8 +43,7 @@ async function fixture(t) {
   await writeFile(join(pi, '.env'), '# keep comment\nUNMANAGED=pi-only\nRIVER_API_KEY=old-key\n', { mode: 0o600 })
   await writeFile(join(hermes, '.env'), 'UNMANAGED=hermes-only\n', { mode: 0o600 })
   return { root, directory, registry, pi, hermes, dsh, save,
-    options: { directory, dshEntry: fileURLToPath(new URL('../src/startup.js', import.meta.url)), profile: 'test', stopped: true },
-    deps: { env: { DSH_HOME: join(root, 'dsh'), HERMES_HOME: hermes }, validate: async () => {}, discover: async () => undefined },
+    env: { DSH_HOME: join(root, 'dsh'), HERMES_HOME: hermes },
   }
 }
 const output = (plan, suffix) => plan.writes.find(write => write.file.endsWith(suffix)).content
@@ -98,10 +97,9 @@ test('central ChatGPT configuration projects Pi without an API key or fabricated
   assert.equal(JSON.parse(output(plan, 'settings.json')).defaultProvider, 'openai')
   assert.deepEqual(plan.environments.pi, { RIVER_API_KEY: 'canonical-test-secret' })
   assert(plan.writes.every(write => !/\$undefined|undefined=|refreshToken|accessToken/.test(write.content)))
-  let published = false
-  // ChatGPT configuration without a stored grant refuses before publication.
-  await assert.rejects(runStartup({ ...f.options, stopped: true }, { ...f.deps, publish: async () => { published = true }, launch: async () => ({}) }), /auth\//)
-  assert.equal(published, false)
+  // A chatgpt-referencing install is not ready to mount until its account is stored, so it never
+  // reaches a first publication from the dashboard either.
+  assert.equal((await readinessOf({ modelRegistryDir: f.directory }, { env: {} })).state, 'uninitialized')
   await publishModelConfiguration(plan)
   assert((await prepareModelConfiguration(f.directory)).writes.every(write => write.before === write.content))
   for (const patch of [
@@ -114,42 +112,46 @@ test('central ChatGPT configuration projects Pi without an API key or fabricated
   }
 })
 
-test('ChatGPT preflight reads existing grants without initialization, refresh or publication', { timeout: 180000 }, async t => {
+test('a chatgpt-referencing install without a stored account is uninitialized, never active', async t => {
   const { createCentralAuth } = await import('../src/central-auth.js')
   const { openAuthStore } = await import('../src/central-auth-store.js')
   const f = await fixture(t)
   f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  // Only a referenced provider needs an account: registration alone routes nothing.
+  f.registry.models['openai/sol'] = { provider: 'openai', model: 'gpt-6.1-sol', exclude: ['pi', 'hermes'],
+    capabilities: { input: ['text'], contextWindow: 500000, maxTokens: 128000, reasoning: [] } }
   await f.save()
   const directory = join(f.directory, '.pshermes-auth')
-  const nativeBefore = await Promise.all([f.dsh, join(f.pi, 'models.json'), join(f.hermes, 'config.yaml')].map(path => readFile(path, 'utf8')))
-  let published = 0, launched = 0
-  const deps = { ...f.deps, publish: async () => { published++ }, launch: async () => { launched++; return {} } }
-  const check = () => runStartup({ ...f.options, check: true }, deps)
-  await assert.rejects(check(), /auth\//)
+  const nativeFiles = [f.dsh, join(f.pi, 'models.json'), join(f.hermes, 'config.yaml')]
+  const nativeBefore = await Promise.all(nativeFiles.map(path => readFile(path, 'utf8')))
+  // What this proves: an install that references a ChatGPT provider and has no stored account is
+  // classified uninitialized, never active or stale, and classification writes no native file.
+  // It does NOT prove classification avoids opening the store: the default authStatus path calls
+  // createCentralAuth, which initializes a fresh store. The absence check below therefore runs
+  // BEFORE any classification, and the non-stored states are injected via authStatus.
   await assert.rejects(stat(directory), { code: 'ENOENT' })
   const auth = await createCentralAuth({ directory, provider: {
     login: async () => ({ clientId: 'fixture-client', issuer: 'https://auth.openai.com', subject: 'fixture', email: '',
       tokens: { accessToken: 'dummy-access', refreshToken: 'dummy-refresh', idToken: 'dummy-id',
         expiresAt: 1, scopes: ['chatgpt.tokens.use.direct'], earliestRefreshAt: null } }),
-    refresh: async () => { throw new Error('preflight must not refresh') },
+    refresh: async () => { throw new Error('classification must not refresh') },
   } })
-  const refuse = async () => {
-    await assert.rejects(check(), /auth\//)
-    await assert.rejects(runStartup({ ...f.options, stopped: true }, deps), /auth\//)
-    assert.equal(published + launched, 0)
-    assert.deepEqual(await Promise.all([f.dsh, join(f.pi, 'models.json'), join(f.hermes, 'config.yaml')].map(path => readFile(path, 'utf8'))), nativeBefore)
+  const refuse = async state => {
+    assert.equal((await readinessOf({ modelRegistryDir: f.directory }, { env: {}, authStatus: async () => ({ state }) })).state,
+      'uninitialized')
+    assert.deepEqual(await Promise.all(nativeFiles.map(path => readFile(path, 'utf8'))), nativeBefore)
   }
-  await refuse()
+  await refuse('signed-out')
   await auth.login({ expectedGeneration: (await auth.status()).generation })
   const before = await readFile(join(directory, 'state.json'), 'utf8')
-  assert.equal((await check()).checked, true)
-  assert.equal(await readFile(join(directory, 'state.json'), 'utf8'), before)
+  // A stored account with nothing published yet is drift to publish, so classification reads that
+  // store: a stored account is not silently treated as an unpublished install.
+  assert.equal((await readinessOf({ modelRegistryDir: f.directory }, { env: {} })).state, 'stale')
+  assert.equal(await readFile(join(directory, 'state.json'), 'utf8'), before, 'classification does not publish')
   const store = await openAuthStore(directory)
   await store.transaction(tx => tx.commit({ ...tx.state, registrations: { ...tx.state.registrations,
     [tx.state.active]: { ...tx.state.registrations[tx.state.active], attempt: { kind: 'refresh', id: 'uncertain' } } } }))
-  await refuse()
-  await writeFile(join(directory, 'state.json'), 'malformed')
-  await refuse()
+  await refuse('reauth-required')
 })
 
 test('ChatGPT Hermes becomes a native key_cmd provider without touching the native default', async t => {
@@ -239,11 +241,11 @@ for (const harness of ['pi', 'hermes', 'dsh']) for (const withdrawal of ['remove
       f.registry.models['river/extra'].exclude = [harness]
     }
     await f.save()
-    let calls = 0
-    await assert.rejects(runStartup(f.options, { ...f.deps, publish: () => { calls++ }, launch: () => { calls++ } }), error =>
+    // Preparation is the gate: a withdrawn model with unmanaged metadata never yields a publishable
+    // plan, so nothing is written and the diagnostic carries no owner data.
+    await assert.rejects(prepareModelConfiguration(f.directory), error =>
       error.message.includes(`native.${harness}`) && /withdrawn model retains unmanaged fields; explicitly migrate/.test(error.message)
       && !error.message.includes('private-metadata-do-not-log'))
-    assert.equal(calls, 0)
     for (const [file, before] of originals) assert.equal(await readFile(file, 'utf8'), before)
     // The operator, not preflight, migrates these values before explicitly retrying.
     delete model.headers
@@ -318,14 +320,13 @@ const badEdits = [
   ['collision', registry => { registry.models['river/duplicate'] = structuredClone(registry.models['river/basic']) }],
   ['unsafe identity', registry => { registry.models['river/basic'].model = '__proto__' }],
 ]
-for (const [name, change] of badEdits) test(`${name} refuses initialization before publication or launch`, async t => {
+for (const [name, change] of badEdits) test(`${name} refuses initialization before publication`, async t => {
   const f = await fixture(t)
   const original = await readFile(f.dsh, 'utf8')
   change(f.registry); await f.save()
-  let calls = 0
-  await assert.rejects(runStartup(f.options, { ...f.deps, publish: () => { calls++ }, launch: () => { calls++ } }), /Model configuration:/)
-  assert.equal(calls, 0)
+  await assert.rejects(prepareModelConfiguration(f.directory), /Model configuration:/)
   assert.equal(await readFile(f.dsh, 'utf8'), original)
+  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
 })
 
 test('empty Pi reasoning maps fail before publication even when the model-first route uses dsh', async t => {
@@ -333,11 +334,7 @@ test('empty Pi reasoning maps fail before publication even when the model-first 
   f.registry.models['river/basic'].native = { pi: { reasoning: {} } }
   await f.save()
   const original = await readFile(f.dsh, 'utf8')
-  let calls = 0
-  await assert.rejects(runStartup(f.options, { ...f.deps,
-    publish: () => { calls++ }, launch: () => { calls++ },
-  }), /Pi requires at least one representable reasoning effort/)
-  assert.equal(calls, 0)
+  await assert.rejects(prepareModelConfiguration(f.directory), /Pi requires at least one representable reasoning effort/)
   assert.equal(await readFile(f.dsh, 'utf8'), original)
   await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
   // An excluded Pi projection needs no usable Pi effort; its replacement default does.
@@ -392,62 +389,36 @@ test('distribution is independent of routing; exclusions scope credentials to el
   assert.equal(JSON.parse(output(plan, 'models.json')).providers.second, undefined)
 })
 
-test('check-only is read-only; successful startup publishes before handing scoped environment to native Host', async t => {
-  const f = await fixture(t)
-  const calls = []
-  const deps = { ...f.deps, launch: async request => { calls.push(request); return { exitCode: 0 } } }
-  assert.equal((await runStartup({ ...f.options, check: true }, deps)).checked, true)
-  assert.equal(calls.length, 0)
-  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
-  await runStartup(f.options, deps)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].env.RIVER_API_KEY, 'canonical-test-secret')
-  assert.equal(calls[0].env.UNRELATED, undefined)
-  assert.equal(calls[0].env.PSHERMES_MODEL_CONFIG_DIR, f.directory)
-  const plan = await prepareModelConfiguration(f.directory)
-  assert.equal(plan.writes.every(write => write.content === write.before), true)
-})
-
-test('Host launch removes inherited managed secrets before supplying only eligible dsh credentials', async t => {
+test('an excluded or disabled provider never reaches any generated environment file', async t => {
   const f = await fixture(t)
   f.registry.providers.second = { ...f.registry.providers.river, apiKeyEnv: 'SECOND_KEY' }
   f.registry.providers.disabled = { ...f.registry.providers.river, apiKeyEnv: 'DISABLED_KEY', enabled: false }
-  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other', exclude: ['dsh'] }
+  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other', exclude: ['dsh', 'pi'] }
   await f.save()
-  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nSECOND_KEY=second-canonical-secret\n', { mode: 0o600 })
-  const env = { ...f.deps.env, RIVER_API_KEY: 'stale-key', SECOND_KEY: 'excluded-shell-key', DISABLED_KEY: 'disabled-shell-key', UNMANAGED: 'keep' }
-  if (process.platform === 'win32') env.second_key = 'case-variant-shell-key'
-  const before = { ...env }
-  let captured
-  await runStartup(f.options, { ...f.deps, env, launch: async request => { captured = request.env; return { exitCode: 0 } } })
-  assert.equal(captured.RIVER_API_KEY, 'canonical-test-secret')
-  assert.equal(Object.hasOwn(captured, 'SECOND_KEY'), false)
-  assert.equal(Object.hasOwn(captured, 'DISABLED_KEY'), false)
-  if (process.platform === 'win32') assert.equal(Object.hasOwn(captured, 'second_key'), false)
-  assert.equal(captured.UNMANAGED, 'keep')
-  assert.deepEqual(env, before, 'scoping must not mutate the parent environment')
-  assert.doesNotMatch(output(await prepareModelConfiguration(f.directory), join('generated', 'dsh.env')), /SECOND_KEY|DISABLED_KEY|second-canonical-secret/)
-  // A shared reference stays available when another eligible provider needs it.
+  await writeFile(join(f.directory, '.env'), ['RIVER_API_KEY=canonical-test-secret', 'SECOND_KEY=second-canonical-secret', 'DISABLED_KEY=disabled-secret', ''].join(String.fromCharCode(10)), { mode: 0o600 })
+  const plan = await prepareModelConfiguration(f.directory)
+  // Hermes is the only harness routing a second/other model, so it alone receives that key.
+  assert.equal(plan.environments.hermes.SECOND_KEY, 'second-canonical-secret')
+  assert.equal(plan.environments.pi.SECOND_KEY, undefined)
+  assert.equal(plan.environments.dsh.SECOND_KEY, undefined)
+  assert.equal(plan.environments.hermes.DISABLED_KEY, undefined)
+  for (const harness of ['pi', 'dsh', 'hermes']) assert.equal(plan.environments[harness].DISABLED_KEY, undefined)
+  // A shared reference stays available to every harness that routes a model through it.
   f.registry.providers.river.apiKeyEnv = 'SECOND_KEY'
   await f.save()
-  await runStartup(f.options, { ...f.deps, env, launch: async request => { captured = request.env; return { exitCode: 0 } } })
-  assert.equal(captured.SECOND_KEY, 'second-canonical-secret')
+  const shared = await prepareModelConfiguration(f.directory)
+  for (const harness of ['pi', 'hermes', 'dsh']) assert.equal(shared.environments[harness].SECOND_KEY, 'second-canonical-secret')
+  assert.deepEqual(shared.environments.pi, { SECOND_KEY: 'second-canonical-secret' })
 })
 
-test('live native owner, missing stopped acknowledgement, wrong home/profile or native schema failure prevents all writes', async t => {
-  const f = await fixture(t)
-  let writes = 0
-  for (const [options, deps] of [
-    [{ ...f.options, stopped: false }, f.deps],
-    [f.options, { ...f.deps, discover: async () => ({ owned: false }) }],
-    [{ ...f.options, profile: 'wrong' }, f.deps],
-    [f.options, { ...f.deps, env: { ...f.deps.env, HERMES_HOME: join(f.root, 'other') } }],
-    [f.options, { ...f.deps, validate: async () => { throw new Error('native projection invalid') } }],
-  ]) await assert.rejects(runStartup(options, { ...deps, publish: () => { writes++ }, launch: () => { writes++ } }))
-  assert.equal(writes, 0)
-})
+// The launcher's scoped child environment died with the CLI: the plugin supplies the same two
+// buckets to its own children, and that scoping is pinned in configuration-snapshot.test.js
+// (`unsetEnv` names every managed key; each harness's environment carries only its own).
+// The CLI's "a configuration that cannot prepare never starts the Host" contract is now the
+// setup route's precondition, pinned in dashboard-service.test.js
+// ('dashboard setup publish reports a preparable defect without writing anything').
 
-test('publication refuses stale inputs and failed staging; never launches or leaves temporary credentials', async t => {
+test('publication refuses stale inputs and failed staging; never leaves temporary credentials', async t => {
   const f = await fixture(t)
   const plan = await prepareModelConfiguration(f.directory)
   await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=changed')
@@ -495,31 +466,28 @@ test('adapter reports a central defect through the dashboard and registers no ma
   assert.deepEqual(await nativeFiles(), before)
 })
 
-test('CLI configuration failure has a nonzero exit and cannot run the Host entry', async t => {
+// The plan object legitimately carries secrets: its `environments` maps are exactly what the
+// launcher used to inject, and the `.env` writes are the one place a secret belongs. What must
+// never carry an inline secret is a native CONFIG file, which is the artefact publication emits.
+test('published native configuration references secrets by name and never inlines them', async t => {
   const f = await fixture(t)
-  const marker = join(f.root, 'host-started')
-  const host = join(f.root, 'host.cjs')
-  await writeFile(host, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected')`)
-  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=')
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../src/startup.js', import.meta.url)),
-    '--config-dir', f.directory, '--dsh-entry', host, '--profile', 'test', '--stopped'], { encoding: 'utf8' })
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, /missing or empty required credential/)
-  await assert.rejects(readFile(marker), { code: 'ENOENT' })
+  const plan = await prepareModelConfiguration(f.directory)
+  const nativeConfigs = [output(plan, 'cordis.patch.yml'), output(plan, 'models.json'), output(plan, 'config.yaml')]
+  for (const content of nativeConfigs) {
+    assert.doesNotMatch(content, /canonical-test-secret/, 'a native config file must reference the key, not embed it')
+    assert.match(content, /RIVER_API_KEY/, 'the reference the runtime resolves at admission time')
+  }
+  // The scoped environment and its .env projection are where the value is supposed to live.
+  assert.deepEqual(plan.environments.dsh, { RIVER_API_KEY: 'canonical-test-secret' })
+  assert.match(output(plan, join('generated', 'dsh.env')), /RIVER_API_KEY='?canonical-test-secret'?/)
+  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
 })
 
 test('native Pi and dsh schemas accept generated configuration without inference', { skip: !process.env.PSHERMES_DSH_ENTRY }, async t => {
   const f = await fixture(t)
   const plan = await prepareModelConfiguration(f.directory)
+  // The dashboard's first-publish precondition, run on exactly this plan; it reads, never writes.
   await validateNativeConfiguration(plan, process.env.PSHERMES_DSH_ENTRY)
-  const check = spawnSync(process.execPath, [fileURLToPath(new URL('../src/startup.js', import.meta.url)),
-    '--config-dir', f.directory, '--dsh-entry', process.env.PSHERMES_DSH_ENTRY, '--profile', 'test', '--check'], {
-    env: { ...process.env, ...f.deps.env }, encoding: 'utf8', timeout: 30000,
-  })
-  assert.equal(check.status, 0, check.stderr)
-  assert.match(check.stdout, /preflight passed for pi\/hermes\/dsh/)
-  assert.match(check.stdout, /Not Active/)
-  assert.doesNotMatch(check.stdout + check.stderr, /canonical-test-secret/)
   await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
 })
 
@@ -537,7 +505,7 @@ test('installed dsh composition contains both default services, including repair
   const plan = await prepareModelConfiguration(f.directory)
   await writeFile(f.dsh, output(plan, 'cordis.patch.yml'))
   const dump = spawnSync(process.execPath, [process.env.PSHERMES_DSH_ENTRY, '--profile', 'test', '--dump-config'], {
-    env: { ...process.env, ...f.deps.env }, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024,
+    env: { ...process.env, ...f.env }, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024,
   })
   assert.equal(dump.status, 0, dump.stderr)
   const entries = parse(dump.stdout, { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: value => value }] })

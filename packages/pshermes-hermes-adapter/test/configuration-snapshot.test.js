@@ -18,7 +18,7 @@ function configuration(generation) {
     registry: { providers, defaults: { hermes: `key-${generation}`, pi: `chat-${generation}`, dsh: `chat-${generation}` },
       runtimes: { pi: { directory: `/pi/${generation}` } } },
     entries,
-    environments: { pi: { [`KEY_${generation}`]: `pi-${generation}` }, hermes: { [`KEY_${generation}`]: `hermes-${generation}` } },
+    environments: { pi: { [`KEY_${generation}`]: `pi-${generation}` }, hermes: { [`KEY_${generation}`]: `hermes-${generation}` }, dsh: { [`KEY_${generation}`]: `dsh-${generation}` } },
     writes: [],
   }
 }
@@ -40,6 +40,7 @@ function assertGeneration(current, prepared) {
   }
   assert.equal(current.piEnvironment, prepared.environments.pi)
   assert.equal(current.hermesEnvironment, prepared.environments.hermes)
+  assert.equal(current.dshEnvironment, prepared.environments.dsh)
   assert.deepEqual(current.unsetEnv, { [prepared.registry.providers.key.apiKeyEnv]: undefined })
   assert.equal(current.piAgentDir, prepared.registry.runtimes.pi.directory)
   assert.equal(current.centralAuthenticationProvider, prepared.entries.pi[1].provider)
@@ -95,7 +96,7 @@ for (const harness of ['hermes', 'pi', 'dsh']) {
     assert.equal(createConfigurationSnapshot(undefined).current.needsAuthentication('provider', 'model', harness), false)
   })
 }
-for (const field of ['piEnvironment', 'hermesEnvironment', 'unsetEnv']) {
+for (const field of ['piEnvironment', 'hermesEnvironment', 'dshEnvironment', 'unsetEnv']) {
   test(`legacy configuration ${field} is empty`, () => {
     assert.deepEqual(createConfigurationSnapshot(undefined).current[field], {})
   })
@@ -151,7 +152,7 @@ test('legacy Active accessors preserve all original values and activation is a n
     assert.equal(snapshot.activeFor(harness).defaultEntryFor(harness), undefined)
     assert.equal(snapshot.activeFor(harness).needsAuthentication('p', 'm', harness), false)
   }
-  for (const field of ['piEnvironment', 'hermesEnvironment', 'unsetEnv']) assert.deepEqual(startup[field], {})
+  for (const field of ['piEnvironment', 'hermesEnvironment', 'dshEnvironment', 'unsetEnv']) assert.deepEqual(startup[field], {})
   for (const field of ['piAgentDir', 'centralAuthenticationProvider']) assert.equal(startup[field], undefined)
 })
 
