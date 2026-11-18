@@ -81,10 +81,12 @@ is published yet. Configuration and sign-in both happen on the dashboard now:
 3. **Generate and publish your configuration.** In the Setup tab, press
    **Generate and apply configuration**. pshermes validates the plan against the native
    schemas, writes each harness's files, and raises the per-runtime pending holds.
-4. **Restart the Host.** dsh adopts the published generation at startup, so restart
-   `dsh web` after publishing. After the restart the Setup tab is gone and the
-   ordinary Overview, Providers, Models and Runtimes tabs apply; the Runtimes tab's
-   Apply handles later configuration changes.
+4. **Restart the Host, then apply the runtimes.** dsh adopts the published generation only
+   at startup, so restart `dsh web` after publishing. After the restart the Setup tab is gone
+   and the ordinary Overview, Providers, Models and Runtimes tabs apply. Pi and Hermes keep a
+   pending hold until their own runtime picks the files up: in **Runtimes**, press **Apply** —
+   Hermes restarts and Pi applies at next spawn, and each hold badge disappears when its
+   runtime lands. Later configuration changes go through the same **Runtimes** **Apply** step.
 5. **Start a conversation.** Open the WebUI address printed by dsh. In the sidebar's
    harness menu, choose **Hermes**, **Pi** or **DeepSeek Harness**. Pick a model in
    the composer and send a message.
@@ -117,10 +119,12 @@ For Pi, answer supported questions there and inspect recorded changes from suppo
 
 The dashboard's Overview shows your account status without displaying tokens, and its
 sign-in and logout manage local credentials. When you change settings, use the
-Overview's Apply after stopping the affected harnesses; there is no separate CLI to
+**Runtimes** tab's Apply after stopping the affected harnesses; there is no separate CLI to
 check or publish anymore. Managed API keys referenced by `models.yml` are resolved by
-the plugin itself, so the ambient shell environment does not need them.
-Only one running pshermes instance can use a settings folder at a time.
+the plugin itself from the generation dsh adopted at startup, so the ambient shell
+environment does not need them (a newly added central key takes effect after the next
+publish and Host restart; a value you store in dsh's own credential settings meanwhile
+outranks the projection). Only one running pshermes instance can use a settings folder at a time.
 
 <details>
 <summary>How this fits with your Hermes settings</summary>

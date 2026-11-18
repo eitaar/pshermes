@@ -15,23 +15,23 @@ Startup uses the single lock in the canonical configuration directory defined by
 ## Account operations
 
 The pshermes CLI is gone ([ADR-0145](adr/0145-dsh-web-only-startup.md)). Account
-status, sign-in, registration selection and logout run from the running dashboard's
-Overview (or the Setup tab on an uninitialized mount), under [ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md)'s four conditions:
+operations run from the running dashboard under [ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md)'s four conditions:
 owner-authenticated dashboard routes with explicit consent, auth-store transaction
 serialization, affected sessions held at next admission until re-bound, and
-fail-closed uncertain outcomes.
+fail-closed uncertain outcomes. The Overview carries status, sign-in, registration
+selection and logout; an uninitialized mount's Setup tab additionally offers its
+own conditional sign-in (its only account operation). With the CLI removed there
+is no second surface, and the dashboard is also the first-run path: an
+uninitialized mount serves the dashboard before anything exists, so a fresh
+install's first sign-in happens right there. The store directory is created on the
+first status read as well as on sign-in.
 
-[ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md) permits
-account operations while pshermes is running only under those conditions; with the
-CLI removed there is no second surface, and the dashboard is also the first-run path:
-an uninitialized mount serves the dashboard before anything exists, so a fresh
-install's first sign-in happens right there.
-
-`login` from the dashboard opens the official browser authorization flow with explicit
+Sign-in from the dashboard opens the official browser authorization flow with explicit
 consent. URLs and credentials are not printed. There is no device-code selector,
 provider positional argument, `--method`, bearer export or account-selection
 command. Historical planning examples using CLI forms are superseded by this page.
-Ctrl+C cancels the browser flow.
+With the CLI gone there is no terminal to interrupt: closing the browser or leaving
+the flow uncompleted simply leaves the store unchanged.
 
 Registrations have separate stable IDs and labels even when emails match. Selecting a saved registration requires returning browser authorization; identity must match before activation. Switching retains the previous registration's protected tokens but inactive registrations do not infer or refresh. Logout removes local credentials before attempting remote revocation; inspect the returned confirmed/unconfirmed/not-applicable result rather than assuming remote revocation succeeded.
 

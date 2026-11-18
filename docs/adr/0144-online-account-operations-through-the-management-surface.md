@@ -87,8 +87,8 @@ provider, even though local credentials have been removed.
 ## Consequences and trade-offs
 
 - Owners can manage accounts from the running dashboard without stopping pshermes.
-  Store serialization and expected-generation checks remain necessary when CLI and
-  dashboard operations overlap; stale operations can be refused.
+  Store serialization and expected-generation checks remain the safeguards for the
+  dashboard routes themselves; stale operations can be refused.
 - A committed account change invalidates older authorities. Re-binding must succeed
   before the next affected admission, and a signed-out or uncertain store remains a
   hold rather than a fallback to old credentials.

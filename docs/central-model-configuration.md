@@ -6,11 +6,16 @@ ChatGPT authentication is a separate guarded integration; see [managed authentic
 
 ## Delivered boundary
 
-This is a **stopped-runtime startup workflow**, not a live configuration manager. One global `models.yml` and its adjacent canonical `.env` feed the existing native Pi, Hermes and dsh configuration. All inputs and projections must validate before any native output is published or the dsh Host is launched. A bad enabled credential, reference, route, exclusion/default, capability translation, native collision, YAML/JSON or native schema prevents startup; no old-registry fallback and no inference probe.
+> Historical note: this page records the original Phase 1 stopped-runtime workflow.
+> Startup and account surface now follow [ADR-0145](adr/0145-dsh-web-only-startup.md)
+> (`dsh web` + dashboard Setup/publish/Apply); the validator-fail**closed** posture below is
+> current, but CLI references are kept as history.
+
+This is a **stopped-runtime workflow**, not a live configuration manager. One global `models.yml` and its adjacent canonical `.env` feed the existing native Pi, Hermes and dsh configuration. All inputs and projections must validate before any native output is published or the dsh Host is launched. A bad enabled credential, reference, route, exclusion/default, capability translation, native collision, YAML/JSON or native schema prevents publication; no old-registry fallback and no inference probe.
 
 The existing Model–Harness Lookup Table remains separate from distribution eligibility. Routing and native agent loops, picker UI, canonical histories and session management are not replaced. Generated syntax-valid files are **not evidence of Configuration Activation** or provider availability.
 
-Existing installations remain unchanged until they explicitly adopt central mode. Once the adapter has `modelRegistryDir`, invalid central configuration rejects its initialization before storage, services or routes are registered. **Use the startup command below:** dsh itself can continue after an individual plugin fails, so directly launching `dsh` is not the whole-Host fail-fast entry point.
+Existing installations remain unchanged until they explicitly adopt central mode. Once the adapter has `modelRegistryDir`, invalid central configuration rejects its initialization before storage, services or routes are registered; a Mount whose registry is unusable serves only the pshermes dashboard (uninitialized/validation mounts) or holds admissions on drift (stale mounts) rather than starting inference.
 
 ## Installation and first migration
 
@@ -21,14 +26,18 @@ Existing installations remain unchanged until they explicitly adopt central mode
    - `runtimes.pi.directory` is the native Pi agent directory (normally `~/.pi/agent`). The adapter supplies it to its Pi children without replacing extensions, tools or MCP configuration.
    - `runtimes.hermes.directory` must be the existing native Hermes home: the already configured `HERMES_HOME`, otherwise `%LOCALAPPDATA%/hermes` on Windows or `~/.hermes` elsewhere. No second Hermes installation/home is created.
    - `runtimes.dsh.configFile` must be the selected profile's `cordis.patch.yml` under `DSH_HOME/profiles/<profile>` (default `~/.dsh/profiles/<profile>`). Native locations are absolute. Symlinked publication locations and changing locations after ownership has been established are refused; relocation management is deferred.
-   - The profile patch must already contain the enabled `pshermes-hermes-adapter` row and its complete existing configuration, including `sessionId`. Existing managed rows may be top-level or inside an `insert` list, but must not be ambiguous duplicates.
+   - The profile patch must already contain the enabled `pshermes-hermes-adapter` row. A bundle
+     entry alone (`dsh.profile.bundles` in `package.json`) does not create the row the publish
+     validates against — the row must exist in the profile's composed `cordis.patch.yml`, so
+     follow [installing the plugins](install.md#2-install-the-plugins) for the insert-row
+     requirement before the first publish.
    - If other bundle layers/overlays supply custom `llm-pi-ai` provider settings, first consolidate the effective provider settings into that profile's `llm-pi-ai` override. A native patch replaces a row's whole `config`; this workflow preserves that profile's existing fields, not hidden competing overlay authorities. Do not pass additional native configuration overlays through this launcher.
 5. Put each provider API key **only** in `.env` beside `models.yml`, e.g. `EXAMPLE_API_KEY=<your-key>`. Never place real values in YAML. Restrict the canonical directory and files to your account (POSIX directory `0700`, `.env` `0600`; on Windows use an owner-only ACL). Exclude the canonical file, runner copies and private backups from version control. The repository also ignores dotenv and generated ownership artifacts.
    - Credential references must be dedicated secret-variable names, not runtime-location/loader controls such as `HERMES_HOME`, `NODE_OPTIONS` or `PSHERMES_*`.
    - Only adjacent `.env` values resolve registry references. An exported shell key cannot repair a missing canonical key. Empty/whitespace-only values fail.
    - POSIX preflight checks secret-file ownership and rejects group/other-readable canonical/native dotenv or auth-store inputs. Windows source ACLs remain the owner's responsibility; generated files receive restricted ACLs.
    - Dotenv entries are intentionally single-line `KEY=value`, optionally `export`, with quoted or unquoted values and comments. Duplicate keys, malformed entries and multi-line values fail instead of being guessed. Values containing both quote styles are not supported for native dotenv copies.
-6. Copy the desired existing `modelRoutes` table into `models.yml`. Keep native exact model IDs and explicit harness/provider choices; routing does not determine where a model is distributed. Remove duplicate routing authority from installation overrides: the central table is written to the adapter's profile configuration.
+6. Keep per-model native placement via each model's `native` map and `exclude` list (see the [example](examples/central-models.yml)); `defaults.<harness>` names the default. The historical `modelRoutes` table below is retired: a `modelRoutes` key in `models.yml` is an unknown field and is refused.
    - Provider registry keys are stable lower-case namespaces; model dictionary keys are provider-scoped Canonical Model IDs. Provider API model identifiers are separate `model` values.
    - Optional provider `native: { pi: ..., hermes: ..., dsh: ... }` maps provider namespaces; otherwise the registry provider key is used. Hermes uses its native `custom:<namespace>` route spelling while the config provider dictionary uses `<namespace>`.
    - Pi and Hermes routes require explicit `reasoningEfforts` drawn from their exact native maps (`[off]` / `[none]` for non-reasoning models); no universal fallback ladder is supplied.
@@ -57,9 +66,9 @@ Existing installations remain unchanged until they explicitly adopt central mode
 - YAML aliases and nonstandard canonical tags are refused in this first slice. Native dsh `!!js` nodes outside managed changes are retained without executing them during preflight. Managed rows must be literally enabled; dynamic provider values that cannot pass the native schema without evaluation must first be consolidated into literals. Native Hermes managed providers must use dictionary model entries, not legacy list-form model metadata.
 - Distribution defaults to all three runtimes; `exclude` narrows it. Every per-runtime default must reference an enabled eligible canonical model. Unsupported protocols/aliases, invalid references and native identity collisions fail preflight globally.
 - Capabilities: declare text/image inputs, context/output token limits and the provider's actual reasoning values. `native.<harness>.reasoning` maps native effort keys to exact declared provider values. Pi/dsh may express these maps; Hermes currently supports only identity spellings for its session effort API. Unmapped values are not offered. Non-reasoning models get only the native off setting. Every enabled Pi-eligible model needs a nonempty reasoning map, even if its model-first route selects another Harness; an omitted map supplies the explicit native off default, but an empty map is rejected before publication. Pi's default thinking level is the first explicitly represented non-null level, otherwise off; no inferred universal effort ladder or downgrade is introduced.
-- Keys go only to runtimes with an eligible model using that provider, never into YAML, diagnostics or ownership manifests. dsh gets its scoped launch environment and a derived `generated/dsh.env` alongside the registry; Pi/Hermes get managed runner-visible copies preserving unrelated dotenv entries. The dsh Host launch removes all currently registered credential references from the inherited environment before adding only eligible dsh values; Windows matching is case-insensitive. Unrelated parent variables remain unchanged. Canonical provider key names are also unset for excluded Pi/Hermes child environments before eligible values are supplied.
+- Keys go only to runtimes with an eligible model using that provider, never into YAML, diagnostics or ownership manifests. During a launcher-mediated start, dsh received a scoped launch environment and a derived `generated/dsh.env` alongside the registry; with the CLI gone ([ADR-0145](adr/0145-dsh-web-only-startup.md)), a directly started dsh resolves those references through the plugin's `credentials.resolve` override from its adopted generation's projection, and Pi/Hermes still get managed runner-visible copies preserving unrelated dotenv entries. A value the owner stores in dsh's own native credential store outranks the projection; deleting it returns resolution to the central projection, never to an ambient shell value. Canonical provider key names are also unset for excluded Pi/Hermes child environments before eligible values are supplied.
 - `.pshermes-model-ownership.json` stores native target paths, owned field paths and managed environment key names **only**. It enables replacing/removing previously owned fields at a later stopped-runtime startup without deleting unrelated configuration. It is not an Active/Pending record, registry revision history or recovery snapshot. Do not delete it to bypass migration errors.
-- Existing conflicting managed fields are reported by section in check-only, without values. Backups are operator-managed. Outputs are fully prepared first; each is staged on the same filesystem, synced and atomically renamed. POSIX mode is `0600`; Windows staging ACLs are restricted to the current user's SID **before secret bytes are written**. Unmanaged directory ACLs are not rewritten.
+- Existing conflicting managed fields are reported by section in the publish refusal, without values. Backups are operator-managed. Outputs are fully prepared first; each is staged on the same filesystem, synced and atomically renamed. POSIX mode is `0600`; Windows staging ACLs are restricted to the current user's SID **before secret bytes are written**. Unmanaged directory ACLs are not rewritten.
 - Publication is **not a cross-file transaction**. If staging fails, no target is replaced; an OS failure during the rename sequence can leave some targets updated. Startup is refused, temporary files are cleaned up, and the operator must inspect/repair and explicitly retry while stopped. No automatic restoration/fallback is claimed. External writers racing after preflight are not made transactional.
 
 ## One provider, independent model routing
@@ -68,9 +77,12 @@ Do not split a provider into Harness-specific registrations such as `river-dsh`
 and `river-pi` merely because the selected models run on different Harnesses.
 With one chosen River account/key, declare one `providers.river`, use canonical
 model identities such as `river/deepseek` and `river/glm`, and choose execution
-independently:
+independently via each model's `native` placement (harness keys with optional
+provider mapping) and `exclude` lists — the historical `modelRoutes` table shown
+in old records was retired with the harness-selection change (ADR-0142):
 
 ```yaml
+# historical record — this table shape no longer exists in models.yml
 modelRoutes:
   deepseek-ai/DeepSeek-V4.1-Flash-1017:
     harness: dsh
@@ -82,13 +94,14 @@ modelRoutes:
 ```
 
 The explicit **Pi** mode uses all models distributed to Pi, not only models whose
-model-first route prefers Pi. Its stock picker reads that Pi-eligible catalog;
+model-first placement prefers Pi. Its stock picker reads that Pi-eligible catalog;
 selecting DeepSeek creates a fresh **Pi-owned** conversation, with exact Pi
 reasoning options, instead of returning to DeepSeek's default dsh route. The
 configured Pi default still applies when starting Pi without selecting a model.
 Existing conversations are not rebound. In legacy mode without a central
-registry, explicit Pi choices remain limited to explicitly configured Pi routes.
-The **pshermes** mode still follows the global Model–Harness Lookup Table.
+registry, explicit Pi choices remain limited to explicitly configured Pi models.
+The sidebar's harness menu picks the harness directly (ADR-0142); there is no
+`pshermes` mode or global lookup table anymore.
 
 Both models still project to all eligible runtimes under that one provider.
 Changing these routes does not change the provider, credentials, model inventory
@@ -108,7 +121,7 @@ automatic history/session migration is not part of Phase 1.
 
 ## Editing after migration / failure recovery
 
-Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, then publish from the dashboard's Setup tab (uninitialized/stale mounts) or use the Overview's Apply (active mounts) to re-validate, repair all errors, and restart the Host so dsh adopts the generation. Removed/excluded owned fields and scoped secret copies are withdrawn on that publish. Histories are not rewritten or deleted.
+Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, then publish from the dashboard's Setup tab (uninitialized/stale mounts) or use the Runtimes tab's Apply (active mounts) to re-validate, repair all errors, and restart the Host so dsh adopts the generation. Pi and Hermes holds then clear through that same Runtimes Apply after the restart. Removed/excluded owned fields and scoped secret copies are withdrawn on that publish. Histories are not rewritten or deleted.
 
 If a removed or excluded model retains manually added native fields, preflight
 refuses with `withdrawn model retains unmanaged fields; explicitly migrate`.
@@ -122,8 +135,8 @@ If preflight fails, no native targets are changed and no Host is launched. Do no
 
 ## Intentionally not implemented
 
-- **Phase 2:** Active/Pending/Failed/Drift records, exact generation/startup association, safe explicit restart orchestration, runtime admission gates for live registry edits or credential rotation, retiring/historical model policy, drift checks, last-known-good recovery and directory migration management. No automatic restart, hot reload, automatic fallback or cross-runtime recovery transaction.
-- **Phase 3:** the pshermes WebUI dashboard, registry/secret editor, diffs, status and restart controls. No standalone/recovery WebUI or second application.
+- **Phase 2:** Active/Pending/Drift records surfaced in the dashboard's Runtimes tab now exist; exact generation/startup association, safe explicit restart orchestration, runtime admission gates for live registry edits or credential rotation, retiring/historical model policy, last-known-good recovery and directory migration management remain deferred. No automatic restart, hot reload, automatic fallback or cross-runtime recovery transaction.
+- The pshermes dashboard (Overview/Providers/Models/Runtimes and the setup tab) shipped with [ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md) and [ADR-0145](adr/0145-dsh-web-only-startup.md); no standalone/recovery WebUI or second application exists.
 - No paid inference, provider credential-validity/reachability/entitlement test, automated owner-profile rollout, automatic native import or native session/history migration.
 
 This bounded startup implementation does not claim all Q1–Q66 behavior. In particular, running-instance invalidation/rotation is not enforced until Phase 2; operators must use the stopped workflow above.

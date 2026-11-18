@@ -49,12 +49,12 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 
 - `models.yml` — the model/provider inventory
 - `.env` — adjacent keys for any provider that needs one
-- `.pshermes-auth/` — the managed ChatGPT credential store (created on sign-in)
+- `.pshermes-auth/` — the managed ChatGPT credential store (created by the first status read or sign-in)
 - `.pshermes-startup/` — the startup lock
 
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
 written by the plugin's publish step (the Setup tab on an uninitialized/stale mount, or the
-Overview's Apply when active), never by hand.
+Runtimes tab's Apply when active), never by hand.
 
 There is no model-to-harness routing table. A harness carries every model whose
 `native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
