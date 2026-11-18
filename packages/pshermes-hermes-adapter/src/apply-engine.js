@@ -122,29 +122,28 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         // dsh's volatile namespaces can be written live through the Host's settings seam; a row-level
         // difference cannot, and then the whole plan publishes raw and waits for the next restart.
         const sections = deps.liveDshApply === undefined ? undefined : liveDshSections(fresh)
-        let liveDsh = false
         let dsh = 'pending-host-restart'
         if (sections !== undefined) {
           try {
-            liveDsh = await deps.liveDshApply(sections) === 'applied'
+            if (await deps.liveDshApply(sections) === 'applied') dsh = 'applied'
           } catch (error) {
             // The owner edited dsh settings concurrently: refused before anything is published.
             if (error.code === 'settings/conflict') throw error
-            // Else dsh may already have serialized its own bytes, which no rollback undoes: the hold
-            // stays and the report says so rather than promising a next-restart adoption.
+            // dsh may already have serialized its own bytes, which no rollback undoes (spec §4.6): the
+            // hold stands, and this apply must neither rewrite its profile nor promise a restart.
             dsh = 'failed'
           }
         }
-        // The live seam owns the dsh profile bytes; the raw publication still carries Pi, Hermes,
-        // dsh.env and the ownership manifest it alone can write.
-        await (deps.publish ?? publishModelConfiguration)(liveDsh
+        // Once the seam has touched the profile, only the remaining writes publish raw: a plan that
+        // still carried the dsh write would be refused as changed after preflight.
+        const seamOwnsDsh = dsh !== 'pending-host-restart'
+        await (deps.publish ?? publishModelConfiguration)(seamOwnsDsh
           ? { ...fresh, writes: fresh.writes.filter(write => write.file !== fresh.targets.dsh) } : fresh)
         committed = true
         let dshCleared = false
-        if (liveDsh) {
-          dshCleared = (await clearPending(directory, 'dsh', captured.generations.dsh)).cleared
-          dsh = 'applied'
-        } else await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
+        if (dsh === 'applied') dshCleared = (await clearPending(directory, 'dsh', captured.generations.dsh)).cleared
+        // Only an untouched profile waits for a restart; a failed live write is no evidence of adoption.
+        else if (!seamOwnsDsh) await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
         // Gated on the hold alone: without one a live conversation clears natively, so a
         // verification child would be a wasted spawn.
         if (captured.holds.pi !== 'none') {
