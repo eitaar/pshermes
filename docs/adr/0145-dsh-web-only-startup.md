@@ -39,7 +39,6 @@ first-run initialization.
   **Validation defect** — the registry itself is unusable; a *relative*
   configuration directory mounts only a diagnostic, read-only Overview, while an
   absolute directory with a broken registry keeps reads and repair available.
-  Admissions never mount on a non-active install.
 - **First-run configuration publishes from the dashboard** (Tasks 3-4): a
   `POST /api/pshermes/dashboard/setup/publish` route exists exactly for uninitialized and stale mounts. It
   refuses a chatgpt-referencing plan without a stored account, foreign profiles, an
