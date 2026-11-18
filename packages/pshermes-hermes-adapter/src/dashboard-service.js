@@ -71,16 +71,26 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
           && !(needsChoice && registrations.some(row => row.id === input.registrationId))) {
           return respond({ error: 'Choose an account in the dashboard to sign in.' }, 409)
         }
-        // The transaction checks this generation; a concurrent change is never retried.
+        // Re-read immediately before the transaction: a pending row committed by another sign-in must be
+        // reused, so the auto-selection cannot fall back to an explicit new registration.
+        const current = operation === 'login' ? await auth.status() : before
+        // A concurrent change between the gate and this read invalidates the choice above, and the fresh
+        // generation would let the transaction commit an account the user never chose.
+        if (current.generation !== before.generation) throw authError('adoption-required')
+        const rows = current.registrations ?? []
+        // The gate above judged `before`; a registration that appeared since must not be skipped silently.
+        if (operation === 'login' && current.active === null && rows.length > 1 && input.registrationId === undefined) {
+          return respond({ error: 'Choose an account in the dashboard to sign in.' }, 409)
+        }
         const status = operation === 'login'
-          ? await auth.login({ registrationId: before.active ?? input.registrationId ?? registrations[0]?.id,
-            expectedGeneration: before.generation, onAuthorization: async url => {
+          ? await auth.login({ registrationId: current.active ?? input.registrationId ?? rows[0]?.id,
+            expectedGeneration: current.generation, onAuthorization: async url => {
             const parsed = new URL(url)
             if (parsed.origin !== 'https://auth.openai.com' || parsed.pathname !== '/api/accounts/authorize'
               || parsed.username || parsed.password) throw authError('provider-invalid')
             await openBrowser(url)
           } })
-          : await auth.logout({ expectedGeneration: before.generation })
+          : await auth.logout({ expectedGeneration: current.generation })
         return respond(display(status))
       } catch (error) {
         if (error?.code === 'auth/adoption-required') {

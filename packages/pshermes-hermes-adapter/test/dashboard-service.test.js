@@ -504,10 +504,20 @@ test('dashboard re-admits the current registration on three sign-ins and refuses
   const f = await fixture(t)
   const request = routes(f.directory, { createAuth: f.createAuth, openBrowser() {} })
   const login = () => request('login', { consent: true })
-  await login()
+  const signIns = []
+  for (let index = 0; index < 3; index++) {
+    const response = await login()
+    assert.equal(response.status, 200)
+    signIns.push(response.body)
+    if (index) {
+      assert.equal(response.body.active, signIns[0].active)
+      assert.notEqual(response.body.generation, signIns[index - 1].generation)
+      assert.ok(response.body.registrations.some(row => row.id === signIns[0].active))
+    }
+  }
   const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
   const first = await authority.admit()
-  await login(); await login()
+  assert.equal(first.registrationId, signIns[0].active)
   assert.equal((await f.auth.status()).registrations.length, 1)
   await request('logout', {})
   assert.equal((await login()).body.registrations.length, 1)
@@ -516,6 +526,102 @@ test('dashboard re-admits the current registration on three sign-ins and refuses
   f.provider.subject = 'other'
   assert.equal((await login()).status, 409)
   assert.ok((await f.auth.status()).generation === before.generation)
+})
+
+test('dashboard reuses a pending registration left by a failed concurrent sign-in instead of creating a duplicate', async t => {
+  const f = await fixture(t)
+  let reads = 0
+  // A snapshot taken before the concurrent sign-in commits is what the handler would act on without a fresh read.
+  const createAuth = async () => ({
+    status: async () => {
+      const snapshot = await f.auth.status()
+      if (++reads === 1) {
+        const login = f.provider.login
+        f.provider.login = async ({ onRegistration }) => {
+          await onRegistration('oaiapp_fixture_pending')
+          throw new Error('simulated interrupted sign-in')
+        }
+        try { await f.auth.login({ expectedGeneration: (await f.auth.status()).generation }) } catch {}
+        finally { f.provider.login = login }
+      }
+      return snapshot
+    },
+    login: options => f.auth.login(options), logout: options => f.auth.logout(options),
+  })
+  const request = routes(f.directory, { createAuth, openBrowser() {} })
+  const before = await f.auth.status()
+  assert.equal(before.registrations.length, 0)
+  const result = await request('login', { consent: true })
+  assert.equal(result.status, 200)
+  assert.equal(result.body.registrations.length, 1, 'the pending row is reused, never duplicated')
+  assert.deepEqual(result.body.registrations.map(row => row.pending), [false])
+  assert.notEqual(result.body.generation, before.generation)
+  assert.equal((await f.auth.status()).registrations.length, 1)
+})
+
+test('dashboard refuses an un-pinned login when a concurrent logout lands between the choice gate and the fresh read', async t => {
+  const f = await fixture(t)
+  const x = await f.login(); const y = await f.login()
+  assert.deepEqual((await f.auth.status()).registrations.map(row => row.id), [x.active, y.active])
+  let reads = 0
+  let loggedOut
+  const createAuth = async () => ({
+    // The choice gate sees the pre-logout snapshot; the fresh read sees what the concurrent logout left.
+    status: async () => {
+      const snapshot = await f.auth.status()
+      if (++reads === 1) loggedOut = await f.auth.logout({ registrationId: y.active, expectedGeneration: snapshot.generation })
+      return snapshot
+    },
+    login: options => f.auth.login(options), logout: options => f.auth.logout(options),
+  })
+  const opened = []
+  const request = routes(f.directory, { createAuth, openBrowser: url => opened.push(url) })
+  const result = await request('login', { consent: true })
+  assert.equal(result.status, 409)
+  assert.deepEqual(result.body, { error: 'Authentication changed in another operation. Reload and try again.' })
+  assert.deepEqual(opened, [], 'a stale auto-selection must not open the browser for an unchosen account')
+  const after = await f.auth.status()
+  assert.equal(after.active, null)
+  assert.equal(after.registrations.length, 2)
+  assert.equal(after.generation, loggedOut.generation, 'the refused login commits nothing')
+})
+
+test('dashboard refuses a login that reaches a multi-record state between the choice gate and the fresh read', async t => {
+  const f = await fixture(t)
+  const x = await f.login()
+  await f.auth.logout({ registrationId: x.active, expectedGeneration: (await f.auth.status()).generation })
+  const signedOut = await f.auth.status()
+  assert.equal(signedOut.active, null)
+  assert.equal(signedOut.registrations.length, 1)
+  let reads = 0
+  const createAuth = async () => ({
+    // The choice gate sees one registration; the fresh read sees the pending row the concurrent sign-in left.
+    status: async () => {
+      const snapshot = await f.auth.status()
+      if (++reads === 1) {
+        const login = f.provider.login
+        f.provider.login = async ({ onRegistration }) => {
+          await onRegistration('oaiapp_fixture_pending')
+          throw new Error('simulated interrupted sign-in')
+        }
+        try { await f.auth.login({ expectedGeneration: snapshot.generation }) } catch {}
+        finally { f.provider.login = login }
+      }
+      return snapshot
+    },
+    login: options => f.auth.login(options), logout: options => f.auth.logout(options),
+  })
+  const opened = []
+  const request = routes(f.directory, { createAuth, openBrowser: url => opened.push(url) })
+  const result = await request('login', { consent: true })
+  assert.equal(result.status, 409)
+  assert.deepEqual(result.body, { error: 'Choose an account in the dashboard to sign in.' })
+  assert.deepEqual(opened, [], 'an unchosen account must not start a browser sign-in')
+  const after = await f.auth.status()
+  assert.equal(after.active, null)
+  assert.equal(after.registrations.length, 2)
+  assert.equal(after.generation, signedOut.generation, 'the refused login commits nothing')
+  assert.deepEqual(after.registrations.map(row => row.pending), [false, true])
 })
 
 test('dashboard requires an explicit listed choice when signed out with several accounts', async t => {

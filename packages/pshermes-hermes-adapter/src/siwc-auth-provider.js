@@ -81,7 +81,11 @@ export function createSiwcProvider({ fetch: transport = globalThis.fetch } = {})
       scopes, earliestRefreshAt: earliest }
   }
   async function safe(fn) {
-    try { return await fn() } catch { throw authError('provider-failed') }
+    try { return await fn() } catch (error) {
+      // A verified-subject refusal is a deliberate post-verification decision, not a transport failure.
+      if (error?.code === 'auth/identity-mismatch') throw error
+      throw authError('provider-failed')
+    }
   }
   return {
     login: ({ registration, hostId, onAuthorization, onRegistration, signal } = {}) => safe(async () => {

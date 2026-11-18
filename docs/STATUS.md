@@ -11,11 +11,23 @@ conversation is pinned to the account that was current when it was established, 
 pinned conversation refuses a different account before any credential work. A genuinely
 new conversation adopts whatever account is current at the time, so a Host started under
 one account can serve another after a dashboard login without a Host restart. Two
-account boundaries remain: signing in again from the dashboard mints a new OAuth client,
-so a same-human re-login makes previously pinned conversations refuse until they are
-recreated (an existing-registration selector is not passed; see `dashboard-service.js`),
-and the Hermes check pins the turn rather than the credential mint, because Hermes'
-`key_cmd` is global. The stock model picker is unchanged.
+account boundaries remain: the Hermes check pins the turn rather than the credential
+mint, because Hermes' `key_cmd` is global. The stock model picker is unchanged.
+
+Subsequent fixes landed after this section was first written. Dashboard sign-ins no
+longer mint a new OAuth client per request: the login passes the active registration
+(or the only record after logout), a same-client same-subject re-login keeps the
+registration and its pinned conversations usable, and a same-client different-subject
+login is refused with 409 `Sign in with the same account as the selected registration.`
+before anything is written. The real SIWC provider's deliberate identity-mismatch
+refusal now reaches that 409 instead of collapsing into a 500. The login performs a
+fresh status read immediately before the transaction: a concurrent logout or committed
+change between the choice gate and that read is refused with the authenticated-change
+409, and a pending registration left by a failed concurrent sign-in is reused instead
+of duplicating. Two exact review scenarios are pinned by tests (a logout landing between
+the reads; a multi-record state reached between the reads, which requires an explicit
+choice). A stale auto-selection can no longer open the browser for an account the user
+never chose.
 
 **The HTTP contract changed from the plan.** The installed dsh Fetch seam matches exact
 paths only, and `ConnectionFetchMethod = 'GET' | 'HEAD' | 'POST'`. The planned
@@ -82,8 +94,8 @@ version checked for this handoff. The keyed `main` slot, `sidebar.panellist`,
 function-valued label and `{ size }` icon contract are pinned to that generation and
 need rechecking on a dsh upgrade.
 
-Verification is the package suites, not a live rollout: the adapter reports 1067 tests,
-909 pass, 0 fail and 158 skipped; the session package reports 11 tests, all passing.
+Verification is the package suites, not a live rollout: the adapter reports 1085 tests,
+927 pass, 0 fail and 158 skipped; the session package reports 11 tests, all passing.
 The mocked client and route tests passed. No browser acceptance ran: there is no
 existing runnable disposable-profile dashboard setup with a fake auth store, and the
 browser runner entry/session opt-ins are unset. Sidebar reachability, panel selection,

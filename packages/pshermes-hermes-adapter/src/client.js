@@ -275,6 +275,8 @@ window.__ModuleLoader__.load({
           const response = await request('overview')
           if (!response.ok) throw new Error(accessError(response.status) || 'ダッシュボードを取得できませんでした')
           const value = await response.json()
+          // An overview whose auth shape cannot be rendered is not adopted as authoritative state.
+          if (value?.auth && typeof value.auth === 'object' && !Array.isArray(value.auth.registrations)) throw new Error('unusable overview')
           if (!lifetime.current.signal.aborted && current === revision.current) {
             setState(value); setObservedAt(new Date().toISOString()); setLoadError(''); setNotice(null)
             return value
@@ -392,7 +394,8 @@ window.__ModuleLoader__.load({
       if (tab === 'Overview') content = jsxs('div', { children: [
         jsxs('dl', { children: [
           jsx('dt', { children: 'Registry:' }), jsx('dd', { children: loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…' }),
-          jsx('dt', { children: '未登録のキー' }), jsx('dd', { children: state?.incomplete?.length ? jsx('ul', { children: state.incomplete.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }) : state?.registryValid ? 'なし' : '未確認' }),
+          jsx('dt', { children: '未登録のキー' }), jsx('dd', { children: !Array.isArray(state?.incomplete) ? '未確認'
+            : state.incomplete.length ? jsx('ul', { children: state.incomplete.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }) : state?.registryValid ? 'なし' : '未確認' }),
           jsx('dt', { children: '認証:' }), jsx('dd', { children: loadError ? '未確認' : state?.auth?.state ?? '確認中…' }),
         ] }),
         state?.auth?.state === 'signed-out' && jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),

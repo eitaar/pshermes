@@ -794,6 +794,25 @@ test('provider form explains the required reference and displays the sanitized v
   assert.match(reference.props['aria-label'], /環境変数名.*必須/)
 })
 
+test('dashboard refuses a parsed overview whose auth registrations are not an array instead of rendering an exception', async t => {
+  const h = await dashboardHarness(t, async () => Response.json({ ...overview(), auth: { state: 'signed-out' } }))
+  assert.doesNotThrow(() => h.render())
+  const text = textOf(h.render())
+  assert.match(text, /ダッシュボードを取得できませんでした。再読み込みしてください/)
+  assert.doesNotMatch(text, /Registry: Valid|認証: signed-out/)
+  assert.ok(nodes(h.render()).some(n => n.props?.role === 'alert'))
+  assert.equal(nodes(h.render()).some(n => n.props?.['data-runtime']), false)
+})
+
+test('dashboard shows unverified key state when the overview omits the incomplete list', async t => {
+  const value = overview()
+  delete value.incomplete
+  const h = await dashboardHarness(t, async () => Response.json(value))
+  const summary = nodes(h.render()).find(n => n.type === 'dl')
+  const facts = nodes(summary).filter(n => n.type === 'dt' || n.type === 'dd')
+  assert.equal(textOf(facts[facts.findIndex(n => textOf(n) === '未登録のキー') + 1]), '未確認')
+})
+
 test('dashboard overview pairs status labels with values and scopes its interactive styles', async t => {
   const h = await dashboardHarness(t)
   const tree = h.render()
