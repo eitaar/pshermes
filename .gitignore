@@ -7,3 +7,4 @@ node_modules/
 .pshermes-ownership/
 .auth-*.tmp
 generated/
+.superpowers/verification
