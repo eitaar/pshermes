@@ -433,9 +433,15 @@ window.__ModuleLoader__.load({
         jsx('p', { children: 'Failed はこの画面で観測した結果のみです。再読み込み後は保留状態のみ確認できます。保留なしでも未観測の適用は未確認です' }),
         button('Apply', () => mutate('apply', {})),
       ] })
+      // A Host with no published configuration shows why before it shows any panel: the panel
+      // itself needs a registry, so this banner is the first thing an owner reads.
+      const readiness = !loadError && state?.ready && state.ready.state !== 'active' && state.ready.state !== 'stale'
+        ? jsx('p', { role: 'alert', 'data-pshermes-readiness': state.ready.state, children:
+          state.ready.state === 'validation' ? state.ready.defect : '設定が未初期化です。ダッシュボードで初期化してください' }) : null
       return jsxs('section', { 'aria-label': 'pshermes dashboard', 'data-pshermes-dashboard': '',
         children: [jsx('style', { children: dashboardStyles }),
-          jsx('h1', { children: 'pshermes' }), jsx('nav', { 'aria-label': 'Dashboard tabs', children: ['Overview', 'Providers', 'Models', 'Runtimes'].map(name =>
+          jsx('h1', { children: 'pshermes' }), readiness,
+          jsx('nav', { 'aria-label': 'Dashboard tabs', children: ['Overview', 'Providers', 'Models', 'Runtimes'].map(name =>
             jsx('button', { type: 'button', 'aria-pressed': tab === name, onClick: () => setTab(name), children: name }, name)) }),
           jsx('h2', { children: tab }), loadError && jsx('p', { role: 'alert', children: loadError }),
           jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt ? `最終取得成功: ${observedAt}` : 'まだ状態を取得できていません'}` }),

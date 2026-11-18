@@ -4,10 +4,12 @@ import { join } from 'node:path'
 import { defect, harnesses } from './model-registry.js'
 
 const fileName = '.pshermes-pending.json'
-const kinds = ['none', 'credential', 'model']
+const kinds = ['none', 'startup-drift', 'credential', 'model']
 // A later edit may raise a hold but never lower it; only verified activation clears one.
-const rank = { none: 0, credential: 1, model: 2 }
+// Drift ranks lowest so the first apply's own hold outranks it and inherits its clear.
+const rank = { none: 0, 'startup-drift': 1, credential: 2, model: 3 }
 const messages = {
+  'startup-drift': 'ネイティブ設定が適用内容と異なります。ダッシュボードで適用してください',
   credential: 'キー変更の適用待ちです。ダッシュボードで適用してください',
   model: 'モデル構成の適用待ちです',
 }
@@ -80,6 +82,14 @@ export async function setPending(directory, harness, kind) {
   })
 }
 
+/**
+ * Drift is a Host-wide fact: every runtime's projected native files are behind the registry, so
+ * every runtime is held instead of only the one whose file was edited.
+ */
+export async function raiseStartupDrift(directory) {
+  for (const harness of harnesses) await setPending(directory, harness, 'startup-drift')
+}
+
 /** Associate the published bytes with the generation captured before apply preflight. */
 export async function stageDshActivation(directory, generation, fingerprint) {
   try {
@@ -107,5 +117,5 @@ export async function clearPending(directory, harness, expectedGeneration) {
 /** Composer-facing refusal for a held runtime; an unaffected or unknown runtime is never held. */
 export function admissionHoldMessage(holds, harness) {
   const kind = holds?.[harness]
-  return kind === 'credential' || kind === 'model' ? { kind, message: messages[kind] } : undefined
+  return kind === 'startup-drift' || kind === 'credential' || kind === 'model' ? { kind, message: messages[kind] } : undefined
 }

@@ -554,6 +554,26 @@ async function dashboardHarness(t, respond = async () => Response.json(overview(
   return { ...h, render, click, calls, timers, flush }
 }
 
+test('dashboard banner states why an unpublished or defective configuration cannot run', async t => {
+  for (const [ready, copy] of [
+    [{ state: 'uninitialized' }, '設定が未初期化です。ダッシュボードで初期化してください'],
+    [{ state: 'validation', defect: 'Model configuration: providers: invalid object or unknown field' }, 'Model configuration: providers: invalid object or unknown field'],
+  ]) {
+    const h = await dashboardHarness(t, async () => Response.json({ ...overview(), ready }))
+    const banner = nodes(h.render()).filter(n => n.props?.['data-pshermes-readiness'])
+    assert.equal(banner.length, 1, ready.state)
+    assert.equal(banner[0].props['data-pshermes-readiness'], ready.state)
+    assert.equal(banner[0].props.role, 'alert')
+    assert.equal(textOf(banner[0]), copy)
+  }
+  // A settled or repairable-by-apply state needs no banner; only the two blocked states do.
+  for (const state of ['active', 'stale']) {
+    const h = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state } }))
+    assert.deepEqual(nodes(h.render()).filter(n => n.props?.['data-pshermes-readiness']), [], state)
+    h.dispose()
+  }
+})
+
 test('dashboard registers a sized brand icon and keyed main, polls overview without raw source', async t => {
   const h = await dashboardHarness(t)
   const icon = h.registrations.get('sidebar.panellist:pshermes-dashboard')

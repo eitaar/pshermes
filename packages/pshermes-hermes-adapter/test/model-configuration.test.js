@@ -473,10 +473,26 @@ test('managed defaults keep native session selection but never persist picker ch
   assert.equal(saves, 0)
 })
 
-test('adapter rejects central defects before registering any managed service or opening storage', async t => {
+test('adapter reports a central defect through the dashboard and registers no managed service', async t => {
   const f = await fixture(t)
   await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=')
-  await assert.rejects(apply({}, { sessionId: 'test', modelRegistryDir: f.directory }), /missing or empty/)
+  // A defective registry is a state the dashboard reports, not a start-up throw: nothing
+  // inference-facing registers, no harness storage opens, and the sanitized defect reaches the owner.
+  const routes = new Map(), services = []
+  const ctx = { get: () => undefined, provide: (key, value) => services.push([key, value]), effect: setup => { setup() },
+    connection: { fetch: { register: route => routes.set(route.path, route) } }, logger: () => ({ warn() {} }) }
+  const nativeFiles = () => Promise.all([join(f.pi, 'models.json'), join(f.pi, 'settings.json'), join(f.hermes, 'config.yaml'), f.dsh]
+    .map(path => readFile(path, 'utf8')))
+  const before = await nativeFiles()
+  await apply(ctx, { sessionId: 'test', modelRegistryDir: f.directory })
+  assert.ok(routes.size > 0, 'the dashboard is the only surface a defective configuration exposes')
+  for (const path of routes.keys()) assert.ok(path.startsWith('/api/pshermes/dashboard/'), path)
+  assert.deepEqual(services, [], 'no managed service may register from a defective configuration')
+  const body = await (await routes.get('/api/pshermes/dashboard/overview').fetch(
+    new Request('http://localhost/api/pshermes/dashboard/overview'))).json()
+  assert.deepEqual(body.ready.state, 'validation')
+  assert.match(body.ready.defect, /missing or empty/)
+  assert.deepEqual(await nativeFiles(), before)
 })
 
 test('CLI configuration failure has a nonzero exit and cannot run the Host entry', async t => {

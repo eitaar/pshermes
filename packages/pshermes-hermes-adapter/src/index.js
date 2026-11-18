@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
 import { createApplyEngine, publishedConfigurationIdentity } from './apply-engine.js'
 import { installDashboardService } from './dashboard-service.js'
@@ -9,6 +10,7 @@ import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
+import { verifyPiSpawn } from './pi-verification.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
@@ -16,11 +18,12 @@ import { prepareModelConfiguration } from './model-configuration.js'
 import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
 export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 import { openHostAdmissions } from './native-auth.js'
-import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
+import { guardDshAdmission, installDshAuthentication, installDshHoldGate } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
-import { readPending, clearPending, admissionHoldMessage } from './pending-holds.js'
+import { readPending, clearPending, admissionHoldMessage, raiseStartupDrift } from './pending-holds.js'
+import { defaultModelRegistryDir, readinessOf, orUndefined, referencedChatgptProviders } from './readiness.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -30,59 +33,76 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
-  const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
-  const pendingHold = registryDirectory === undefined ? undefined
-    : harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
+  // Resolved once, before anything acquires state on it: an empty value names nothing and a
+  // relative one names a different directory per working directory, so neither may take the lock.
+  const candidate = orUndefined(config.modelRegistryDir) ?? orUndefined(process.env.PSHERMES_MODEL_CONFIG_DIR)
+  const registryDirectory = candidate ?? defaultModelRegistryDir()
   // One pshermes per configuration directory. A lock whose holder is gone is free,
-  // so a crash, an aborted sign-in and a reboot all start the same way.
-  const startupLock = registryDirectory === undefined ? undefined : await openStartupLock(registryDirectory)
+  // so a crash, an aborted sign-in and a reboot all start the same way. A relative candidate is
+  // never locked: readiness classifies it as a defect and the dashboard shows it.
+  const startupLock = isAbsolute(registryDirectory) ? await openStartupLock(registryDirectory) : undefined
+  // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
+  // a plugin loaded into a dsh started any other way takes the lock itself.
+  const inheritedLock = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
   if (startupLock) {
-    // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
-    // a plugin loaded into a dsh started any other way takes the lock itself.
-    const inherited = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
-    if (inherited) await startupLock.adopt(inherited)
+    if (inheritedLock) await startupLock.adopt(inheritedLock)
     else await startupLock.acquire()
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
-  let authority
-  const dshActivation = registryDirectory === undefined ? undefined : (await readPending(registryDirectory)).dshActivation
-  let dshActivationVerified = false
-  const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
-  const snapshot = createConfigurationSnapshot(central)
-  if (central) {
-    if (central.writes.some(output => output.content !== output.before)) {
-      throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
-    }
-    // These on-disk bytes also produced the snapshot's construction-frozen dsh model list.
-    dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
-      central.writes.map(({ file, before }) => ({ file, content: before })))
-    if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
-      authority = await openHostAdmissions(registryDirectory)
-      const models = snapshot.current.chatgptModelsForDsh
-      if (models.length) {
-        const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
-        const dshMappings = await openMappings(ctx, 'dsh')
-        ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
-        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate: pendingHold, mappings: dshMappings })
-        ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
-      }
-    }
-    const piConfig = config.pi
-    config = { ...config, get pi() {
-      const current = snapshot.current
-      return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
-        centralAuthentication: false,
-        centralAuthenticationProvider: current.centralAuthenticationProvider }
-    } }
+  // Classify before mounting: an unpublished environment must expose no inference at all.
+  let prepared
+  const readiness = await readinessOf({ modelRegistryDir: registryDirectory },
+    { prepare: async directory => (prepared = await prepareModelConfiguration(directory)) })
+  const ready = readiness.state === 'validation' ? { state: readiness.state, defect: readiness.defect } : { state: readiness.state }
+  if (readiness.state !== 'active' && readiness.state !== 'stale') {
+    // Sign-in, repair and initialization all start here, so the dashboard is the one service
+    // that exists before a configuration is applied; model routes and admissions wait for it.
+    installDashboardService(ctx, { directory: registryDirectory, ready })
+    return
   }
+  // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
+  if (readiness.state === 'stale') await raiseStartupDrift(registryDirectory)
+  const pendingHold = harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
+  let authority
+  const dshActivation = (await readPending(registryDirectory)).dshActivation
+  let dshActivationVerified = false
+  const central = prepared
+  const snapshot = createConfigurationSnapshot(central)
+  // These on-disk bytes also produced the snapshot's construction-frozen dsh model list.
+  dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
+    central.writes.map(({ file, before }) => ({ file, content: before })))
+  let dshGated = false
+  // Only a plan whose projected entries reference the managed provider needs an authority: a
+  // registered-but-unreferenced ChatGPT provider would otherwise open admissions and, while signed
+  // out, throw here before the dashboard could mount.
+  if (referencedChatgptProviders(central).length) {
+    authority = await openHostAdmissions(registryDirectory)
+    const models = snapshot.current.chatgptModelsForDsh
+    if (models.length) {
+      const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
+      const dshMappings = await openMappings(ctx, 'dsh')
+      ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
+      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate: pendingHold, mappings: dshMappings })
+      ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
+      dshGated = true
+    }
+  }
+  // An install with no managed credential has no authority hook, so its holds need their own listener.
+  if (!dshGated) installDshHoldGate(ctx, pendingHold)
+  const piConfig = config.pi
+  config = { ...config, get pi() {
+    const current = snapshot.current
+    return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
+      centralAuthentication: false,
+      centralAuthenticationProvider: current.centralAuthenticationProvider }
+  } }
   await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
   const piMappings = await openMappings(ctx, 'pi')
   ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
   let hermesEnvironment = { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }
-  const backend = shareBackend(central
-    ? (...args) => startBackend(...args, hermesEnvironment) : startBackend, discoverBackend)
+  const backend = shareBackend((...args) => startBackend(...args, hermesEnvironment), discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   const pendingChildren = new Map()
   const restartHermesBackend = async freshEnvironment => {
@@ -99,8 +119,17 @@ export async function apply(ctx, config = {}) {
   const pendingAtStartup = table => new Set(table.entries().filter(([, row]) => row.pending).map(([id]) => id))
   const inheritedHermes = pendingAtStartup(mappings)
   const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
-  const applyEngine = registryDirectory === undefined ? undefined : createApplyEngine({ directory: registryDirectory, snapshot,
-    deps: { restartHermesBackend, isIdle: async () => {
+  const applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
+    deps: { restartHermesBackend, verifyPiSpawn: route => {
+      // The route is the plan this apply published, supplied by the engine: reading the snapshot
+      // here would verify a default the apply just replaced.
+      if (!route) return false
+      // The same installation resolution a real Pi conversation child uses, so an install whose
+      // only valid Pi lives at an explicit cliPath verifies instead of failing.
+      return verifyPiSpawn({ cwd: config.cwd ?? process.cwd(), modelRoute: route,
+        environment: { ...snapshot.current.unsetEnv, ...snapshot.current.piEnvironment },
+        agentDir: snapshot.current.piAgentDir, cliPath: config.pi?.cliPath, managedRoot: config.pi?.managedRoot })
+    }, isIdle: async () => {
       const agents = ctx.get('agents')
       if (typeof agents?.list !== 'function' || !agents.list().every(agent => agent.status === 'idle')) return false
       // A lost adapter promise (or a disposed view) does not establish native settlement.
@@ -109,12 +138,10 @@ export async function apply(ctx, config = {}) {
           && !piMappings.entries().some(([id, row]) => row.pending && !isInheritedPiWorkOnly(id, row, inheritedPi, pendingChildren))
       } catch { return false }
     } } })
-  if (applyEngine) {
-    ctx.provide('pshermesApplyEngine', applyEngine)
-    installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine })
-  }
+  ctx.provide('pshermesApplyEngine', applyEngine)
+  installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine, ready })
   // Conversation creation shares the refusal message; dsh keeps its original pending-only gate.
-  const holdGate = !applyEngine ? undefined : async harness => {
+  const holdGate = async harness => {
     if (applyEngine.admissionHold) return applyEngine.admissionHold
     const hold = await pendingHold(harness)
     return applyEngine.admissionHold ?? hold

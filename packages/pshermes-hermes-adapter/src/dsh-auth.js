@@ -137,6 +137,20 @@ async function observeResponse(response, request) {
   })), { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
+/**
+ * Hold refusal for a dsh that needs no managed credential: an API-key-only install has no
+ * authority to mount, but a pending hold must still refuse every turn.
+ */
+export function installDshHoldGate(ctx, holdGate) {
+  if (typeof holdGate !== 'function') throw authError('arguments-invalid')
+  const stop = ctx.on('llm/stream', async function* (options, next) {
+    const hold = await holdGate('dsh')
+    if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
+    yield* next()
+  })
+  ctx.effect(() => () => stop(), 'pshermes-dsh.hold-gate')
+}
+
 /** Private Host integration. Native dsh resolves credentials inside its stream waterfall. */
 export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings }) {
   if (typeof isAgentLoopRequest !== 'function' || (holdGate !== undefined && !mappings)) throw authError('arguments-invalid')

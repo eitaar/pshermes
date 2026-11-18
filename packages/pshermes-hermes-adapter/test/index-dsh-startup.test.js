@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, isAbsolute } from 'node:path'
 import { stringify } from 'yaml'
 import { randomBytes } from 'node:crypto'
 import { createRuntime } from '../src/runtime.js'
@@ -12,7 +12,8 @@ import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import * as pending from '../src/pending-holds.js'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
-import { installDshAuthentication } from '../src/dsh-auth.js'
+import { installDshAuthentication, installDshHoldGate } from '../src/dsh-auth.js'
+import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 
 // Exercise the complete installed entry with Host services substituted, as in index-apply.test.js.
@@ -29,12 +30,19 @@ async function start(t, directory, overrides = {}) {
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => disposers.push(setup()), logger: () => ({ warn() {} }) }
   const mappings = queuedMappings({ entries: () => [], views: () => [], rememberView: async () => {} })
   mappings.close = () => {}
+  // Installed fixtures model an owner who already signed in; P1-3 classifies a missing sign-in as uninitialized.
+  const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, ...pending, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
+    readinessOf: signedIn, orUndefined, isAbsolute, referencedChatgptProviders,
+    defaultModelRegistryDir: () => assert.fail('only an unset-directory start derives the default'),
     openStartupLock: async () => ({ acquire() {}, release() {} }),
     openHostAdmissions: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
       binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),
     hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
     installDshAuthentication: (ctx, options) => { frozenModels = options.models; installDshAuthentication(ctx, options) },
+    installDshHoldGate,
+    // No real Pi child in this harness: the verification spawn is proved in pi-verification.test.js.
+    verifyPiSpawn: async () => false,
     guardDshAdmission: () => () => {}, registerHermesModelRoutes: async () => {},
     shareBackend: () => ({ dispose() {} }), startBackend() {}, discoverBackend() {}, connectGateway() {},
     installDashboardService() {}, installConversations: async () => ({ release() {} }),
@@ -42,9 +50,9 @@ async function start(t, directory, overrides = {}) {
     ...overrides }
   await new Function(...Object.keys(dependencies), `${body}; return apply`)(...Object.values(dependencies))(ctx,
     directory === undefined ? {} : { modelRegistryDir: directory })
-  return { frozenModels, async stream() {
+  return { frozenModels, async stream(options = { provider: 'openai', model: frozenModels[0], sessionId: 'session' }) {
     let dispatched = false
-    for await (const _ of stream({ provider: 'openai', model: frozenModels[0], sessionId: 'session' }, async function* () { dispatched = true })) {}
+    for await (const _ of stream(options, async function* () { dispatched = true })) {}
     return dispatched
   } }
 }
@@ -128,9 +136,18 @@ test('index dsh startup refuses corrupt pending state before exposing managed se
   await assert.rejects(start(t, f.directory, { installDashboardService: () => assert.fail('must not expose services') }), /pending: invalid JSON/)
 })
 
-test('index legacy startup does not read or clear pending state', async t => {
-  const unexpected = () => assert.fail('legacy startup must not touch canonical configuration')
-  await start(t, undefined, { prepareModelConfiguration: unexpected, readPending: unexpected, clearPending: unexpected })
+test('index default-directory startup mounts the dashboard without reading or clearing pending state', async t => {
+  const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-default-dir-'))
+  t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
+  const unexpected = () => assert.fail('an unpublished default directory must not touch canonical configuration')
+  const services = []
+  const missing = await start(t, undefined, { prepareModelConfiguration: unexpected, readPending: unexpected,
+    clearPending: unexpected, defaultModelRegistryDir: () => defaultDirectory,
+    installDashboardService: (_ctx, deps) => services.push(deps) })
+  assert.equal(missing.frozenModels, undefined)
+  assert.equal(services.length, 1)
+  assert.equal(services[0].directory, defaultDirectory)
+  assert.deepEqual(services[0].ready, { state: 'uninitialized' })
 })
 
 test('index dsh startup preserves old pending files without activation evidence', async t => {
@@ -143,18 +160,74 @@ test('index dsh startup preserves old pending files without activation evidence'
   await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
 })
 
-for (const failure of ['preflight mismatch', 'unreadable registry', 'installation', 'clear']) test(`index dsh startup fails closed on ${failure}`, async t => {
+for (const failure of ['installation', 'clear']) test(`index dsh startup fails closed on ${failure}`, async t => {
   const f = await fixture(t)
   const overrides = {}
-  if (failure === 'preflight mismatch') await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: sol', 'model: other'))
-  if (failure === 'unreadable registry') await rm(join(f.directory, 'models.yml'))
   if (failure === 'installation') overrides.installConversations = async () => { throw new Error('installation failed') }
   if (failure === 'clear') overrides.clearPending = async () => { throw new Error('clear failed') }
   await assert.rejects(start(t, f.directory, overrides), {
-    'preflight mismatch': /native files differ/, 'unreadable registry': /registry: cannot read/,
     installation: /installation failed/, clear: /clear failed|could not clear dsh activation/,
   }[failure])
   assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
+})
+
+// A drifted native file and an unreadable registry used to throw. Drift now mounts as Active
+// for inspection while its persisted hold refuses work; an unreadable registry is Uninitialized.
+test('index dsh startup holds admissions on native drift instead of failing to start', async t => {
+  const f = await fixture(t)
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: sol', 'model: other'))
+  const services = []
+  const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps) })
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'stale' }])
+  const { holds } = await pending.readPending(f.directory)
+  // The fixture's staged publish already holds dsh at the stronger kind; drift only raises the rest.
+  assert.deepEqual(holds, { pi: 'startup-drift', hermes: 'startup-drift', dsh: 'model' })
+  await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
+})
+
+// An install with no managed credential has no authority hook, so its holds need a listener of their own.
+test('index dsh startup refuses API-key-only turns while a hold stands', async t => {
+  const f = await fixture(t, registry => {
+    delete registry.providers.openai
+    registry.models = { basic: registry.models.basic }
+    registry.defaults = { pi: 'basic', hermes: 'basic', dsh: 'basic' }
+  })
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('id: basic', 'id: other'))
+  const services = []
+  const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps),
+    installDshAuthentication: () => assert.fail('an API-key-only install must not mount managed authentication') })
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'stale' }])
+  assert.deepEqual((await pending.readPending(f.directory)).holds,
+    { pi: 'startup-drift', hermes: 'startup-drift', dsh: 'model' })
+  // The refusal is the hold, not a missing credential: next must never be reached.
+  await assert.rejects(host.stream({ provider: 'river', model: 'basic', sessionId: 'session' }), { code: 'auth/pending-hold' })
+})
+
+test('index dsh startup shows an unreadable registry as uninitialized', async t => {
+  const f = await fixture(t)
+  await rm(join(f.directory, 'models.yml'))
+  const services = []
+  const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps),
+    installDshAuthentication: () => assert.fail('uninitialized startup must not mount dsh authentication'),
+    registerHermesModelRoutes: async () => assert.fail('uninitialized startup must not register model routes') })
+  assert.equal(host.frozenModels, undefined)
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'uninitialized' }])
+  // Mounting the dashboard must not disturb the hold an earlier apply left behind.
+  assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
+})
+
+test('index dsh startup sends a signed-out chatgpt install to the dashboard', async t => {
+  const f = await fixture(t)
+  // A full byte match is not readiness while the account its route names is signed out.
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const services = []
+  const host = await start(t, f.directory, {
+    readinessOf: (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'signed-out' }) }),
+    installDashboardService: (_ctx, deps) => services.push(deps),
+    installDshAuthentication: () => assert.fail('a signed-out install must not mount managed authentication'),
+    registerHermesModelRoutes: async () => assert.fail('a signed-out install must not register model routes') })
+  assert.equal(host.frozenModels, undefined)
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'uninitialized' }])
 })
 
 test('installed apply lease is shared by Hermes and Pi admissions, never dsh or legacy mounts', async t => {
@@ -177,12 +250,14 @@ test('installed apply lease is shared by Hermes and Pi admissions, never dsh or 
     }
     assert.equal(await dshGate('dsh'), undefined)
   } finally { await apply }
-  await start(t, undefined, options)
-  assert.equal(services.length, 1)
-  for (const deps of [...mounts.slice(2), ...captures.slice(2)]) {
-    assert.equal(deps.holdGate, undefined)
-    assert.equal(deps.applyEngine, undefined)
-  }
+  const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-default-dir-'))
+  t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
+  await start(t, undefined, { ...options, defaultModelRegistryDir: () => defaultDirectory })
+  // An unpublished default directory adds the dashboard and nothing else: no apply engine, no harness.
+  assert.equal(services.length, 2)
+  assert.equal(services[1], undefined)
+  assert.equal(mounts.length, 2)
+  assert.equal(captures.length, 2)
 })
 
 
@@ -275,4 +350,58 @@ for (const atInstall of [false, true]) test(`installed Hermes admission for ${at
     assert.deepEqual(requests, [])
     assert.equal(saved, undefined)
   }
+})
+
+// R2-6: an empty value names nothing, so it must resolve to the documented default before the lock.
+test('index startup resolves an empty registry directory to the default before locking', async t => {
+  const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-empty-env-'))
+  t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
+  const previous = process.env.PSHERMES_MODEL_CONFIG_DIR
+  process.env.PSHERMES_MODEL_CONFIG_DIR = ''
+  t.after(() => { if (previous === undefined) delete process.env.PSHERMES_MODEL_CONFIG_DIR
+    else process.env.PSHERMES_MODEL_CONFIG_DIR = previous })
+  const locked = []
+  const services = []
+  await start(t, undefined, { defaultModelRegistryDir: () => defaultDirectory,
+    openStartupLock: async directory => { locked.push(directory); return { acquire() {}, release() {} } },
+    installDashboardService: (_ctx, deps) => services.push(deps) })
+  assert.deepEqual(locked, [defaultDirectory], 'the default is what gets locked, never the empty string')
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'uninitialized' }])
+  assert.equal(services[0].directory, defaultDirectory)
+})
+
+// A relative candidate names a different directory per working directory: classification, no state.
+test('index startup never locks a relative registry directory and still shows the defect', async t => {
+  const registered = []
+  // The real service, so this proves the mounted route set and not just the `ready` value it receives.
+  const ctx = { effect: fn => fn(), connection: { fetch: { register: route => registered.push(route.path) } } }
+  let received
+  const ready = await start(t, './relative-config', {
+    openStartupLock: () => assert.fail('a relative directory must not acquire state'),
+    installDashboardService: (context, deps) => {
+      received = deps
+      return installDashboardService({ ...context, ...ctx }, { ...deps, applyEngine: undefined })
+    } })
+  assert.equal(ready.frozenModels, undefined, 'no inference is exposed for an unclassifiable directory')
+  assert.deepEqual(received.ready, { state: 'validation', defect: absoluteDirectoryDefect })
+  assert.equal(received.directory, './relative-config')
+  assert.deepEqual(registered, ['/api/pshermes/dashboard/overview'], 'only the diagnostic overview is mounted')
+})
+
+// R2-5: an enabled-but-unreferenced chatgpt provider must not open admissions before the dashboard.
+test('index startup mounts an unreferenced chatgpt provider without opening admissions', async t => {
+  const f = await fixture(t, registry => {
+    delete registry.models.sol
+    registry.defaults = { pi: 'basic', hermes: 'basic', dsh: 'basic' }
+  })
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const services = []
+  const host = await start(t, f.directory, {
+    // Signed out: the old gate opened admissions here and threw before the dashboard could mount.
+    readinessOf: (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'signed-out' }) }),
+    openHostAdmissions: () => assert.fail('an unreferenced provider needs no authority'),
+    installDashboardService: (_ctx, deps) => services.push(deps) })
+  assert.equal(host.frozenModels, undefined)
+  // It IS applied — the provider is merely unreferenced, so the install is active, not uninitialized.
+  assert.deepEqual(services.map(deps => deps.ready), [{ state: 'active' }])
 })

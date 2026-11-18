@@ -3,6 +3,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { createCentralAuth } from './central-auth.js'
 import { authError } from './central-auth-store.js'
 import { openOsBrowser } from './account-cli.js'
+import { absoluteDirectoryDefect } from './readiness.js'
 import { addProvider, writeProviderSecret, addModel, updateModel, removeModel, setRuntimeDefault,
   saveRegistry, readDashboardState } from './dashboard-registry.js'
 
@@ -41,10 +42,21 @@ function display(status) {
       ({ id, label, pending, connected, remoteRevocation })) }
 }
 
-export function installDashboardService(ctx, { directory, applyEngine }, {
+export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' } }, {
   createAuth = createCentralAuth, openBrowser = openOsBrowser,
 } = {}) {
   const respond = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+  // A relative location names a different directory per working directory, so it must never be
+  // read or written: the owner sees the defect and the transport 404s every absent route.
+  if (ready.state === 'validation' && ready.defect === absoluteDirectoryDefect) {
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/pshermes/dashboard/overview', methods: ['GET'], requestBody: 'buffered',
+      // Unknown rather than empty, so the client renders 未確認 instead of an invented registry.
+      fetch: async () => respond({ ready, registryValid: false, registry: null, incomplete: undefined,
+        auth: { state: 'signed-out', active: null, registrations: [] }, pending: {} }),
+    }), 'pshermes-dashboard.overview')
+    return
+  }
   const json = async (request, handle) => {
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
       return respond({ error: 'Expected application/json' }, 415)
@@ -121,7 +133,7 @@ export function installDashboardService(ctx, { directory, applyEngine }, {
       const state = await readDashboardState(directory)
       const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
       return respond({ registryValid: state.valid, registry: registryDisplay(state.registry), incomplete: state.incomplete,
-        auth: display(await auth.status()), pending: state.pending.holds })
+        auth: display(await auth.status()), pending: state.pending.holds, ready })
     }],
     ['providers', 'POST', input => shape(input, ['id', 'baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native', 'secret'])
       && text(input.id) && text(input.baseUrl) && text(input.api)

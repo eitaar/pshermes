@@ -9,7 +9,6 @@ export function publishedConfigurationIdentity(writes) {
 
 const busyError = 'Managed runtimes must be idle before applying configuration'
 const waitMessage = 'Configuration apply is running; wait for the apply to finish'
-
 /** Legacy runtimes have no managed publication to exclude. */
 export function withRuntimeWork(engine, operation, options) {
   return engine ? engine.withWork(operation, options) : operation()
@@ -21,6 +20,31 @@ export function createApplyEngine({ directory, snapshot, deps }) {
   let activeWork = 0
   let piGeneration = 0
   let piPendingGeneration
+  // The post-release verification has no caller to await it, so tests observe it through here.
+  let verifyAfterRelease = Promise.resolve()
+  // Every path that clears Pi's hold passes the same fence: current generation, no apply running.
+  const spawnVerified = async generation => {
+    if (applying || !piGeneration || generation !== piGeneration) return
+    const verified = snapshot.current
+    const result = await clearPending(directory, 'pi', piPendingGeneration)
+    if (result.cleared && !applying && generation === piGeneration) {
+      snapshot.activate('pi', verified)
+      await deps.piSpawnVerified?.()
+    }
+  }
+  /**
+   * Verification counts as work: a second apply waits for it rather than racing it, and two
+   * verification children never overlap. Queued behind the previous one so nothing is overwritten.
+   * The caller has already taken the lease synchronously, so the refusal is not a microtask late.
+   */
+  const verifyReleased = (generation, route) => {
+    const run = async () => {
+      try { if (await deps.verifyPiSpawn?.(route)) await spawnVerified(generation) }
+      finally { activeWork-- }
+    }
+    verifyAfterRelease = verifyAfterRelease.then(run, run)
+    return verifyAfterRelease
+  }
   return {
     get applying() { return Boolean(applying) },
     get admissionHold() { return applying ? { message: waitMessage } : undefined },
@@ -35,47 +59,66 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       try { return await operation() } finally { activeWork-- }
     },
     get piGeneration() { return piGeneration },
-    async piSpawnVerified(generation) {
-      if (applying || !piGeneration || generation !== piGeneration) return
-      const verified = snapshot.current
-      const result = await clearPending(directory, 'pi', piPendingGeneration)
-      if (result.cleared && !applying && generation === piGeneration) {
-        snapshot.activate('pi', verified)
-        await deps.piSpawnVerified?.()
-      }
-    },
+    get verifyAfterRelease() { return verifyAfterRelease },
+    piSpawnVerified: spawnVerified,
     async requestApply() {
       if (applying) return { ok: false, error: 'Configuration apply is already running' }
       if (activeWork) return { ok: false, error: busyError }
       applying = Promise.withResolvers()
       let committed = false
+      let verifyGeneration, verifyRoute, thisGeneration
       try {
         if (!await deps.isIdle()) return { ok: false, error: busyError }
-        // Capture before preflight: any later edit must keep its hold, even during restart.
-        const { generations } = await readPending(directory)
+        // One capture for holds and generations: a re-read could observe an edit mid-apply and
+        // decide on a state this apply never published against.
+        const captured = await readPending(directory)
         const fresh = await (deps.prepare ?? prepareModelConfiguration)(directory)
         await (deps.publish ?? publishModelConfiguration)(fresh)
         committed = true
-        await stageDshActivation(directory, generations.dsh, publishedConfigurationIdentity(fresh.writes))
+        await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
+        // Gated on the hold alone: without one a live conversation clears natively, so a
+        // verification child would be a wasted spawn.
+        if (captured.holds.pi !== 'none') {
+          verifyGeneration = captured.generations.pi
+          // From the plan just published, not the pre-activation snapshot: a default change would
+          // otherwise be verified against the model this apply replaced.
+          verifyRoute = publishedPiDefault(fresh)
+        }
         let hermes = 'failed'
         try {
           const result = await deps.restartHermesBackend(fresh.environments.hermes)
           if (result.ok) {
-            const { cleared } = await clearPending(directory, 'hermes', generations.hermes)
+            const { cleared } = await clearPending(directory, 'hermes', captured.generations.hermes)
             hermes = cleared ? 'applied' : 'applied-hold-remains'
           }
         } catch { /* Failed activation keeps its hold; published Pi files remain usable. */ }
         snapshot.swap(fresh)
         if (hermes === 'applied') snapshot.activate('hermes', snapshot.current)
-        piPendingGeneration = generations.pi
+        piPendingGeneration = captured.generations.pi
         piGeneration++
+        thisGeneration = piGeneration
         return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
       } catch (error) {
         return { ok: false, error: error.message, ...(committed ? { committed: true } : {}) }
       } finally {
         applying.resolve()
         applying = undefined
+        // Released before spawning: start() waits for this transaction, so spawning inside deadlocks.
+        // This apply's own generation, not the disk one: spawnVerified compares in-host counters.
+        if (verifyGeneration !== undefined && thisGeneration !== undefined) {
+          const generation = thisGeneration
+          const route = verifyRoute
+          // Leased here, not inside the queued job: an apply issued next must refuse at once.
+          activeWork++
+          verifyReleased(generation, route).catch(() => {})
+        }
       }
     },
   }
+}
+
+/** The published plan's own Pi default entry, which is the claim this apply verifies. */
+function publishedPiDefault(fresh) {
+  const entry = fresh.entries?.pi?.find(entry => entry.id === fresh.registry?.defaults?.pi)
+  return entry === undefined ? undefined : { model: entry.model, provider: entry.provider }
 }

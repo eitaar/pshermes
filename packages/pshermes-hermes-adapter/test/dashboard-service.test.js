@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { authError } from '../src/central-auth-store.js'
@@ -256,7 +257,8 @@ const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'a
 // Fixed per-position allowlists: new fields at any depth fail, even if not named like a credential.
 function allowlistedData(body) {
   const schemas = {
-    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending'],
+    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending', 'ready'],
+    ready: ['state', 'defect'],
     registry: ['providers', 'models', 'defaults'],
     'registry.providers.*': ['baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native'],
     'registry.providers.*.native': ['hermes', 'pi', 'dsh'],
@@ -323,6 +325,25 @@ async function dataFixture(t) {
   }
   return { ...f, request, applyEngine, registered }
 }
+
+test('dashboard overview reports the readiness state and only a validation defect', async t => {
+  const f = await dataFixture(t)
+  // The fixture mounts with no explicit state, which is an applied configuration.
+  assert.deepEqual((await f.request('overview')).ready, { state: 'active' })
+  const states = [{ state: 'uninitialized' },
+    { state: 'stale' },
+    { state: 'validation', defect: 'Model configuration: providers: invalid object or unknown field' }]
+  for (const ready of states) {
+    const registered = new Map()
+    installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) { registered.set(route.path, route) } } } },
+      { directory: f.directory, applyEngine: f.applyEngine, ready }, { createAuth: f.createAuth, openBrowser: async () => {} })
+    const response = await registered.get(dashboard + 'overview').fetch(new Request('http://localhost' + dashboard + 'overview'))
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.deepEqual(body.ready, ready)
+    allowlistedData(body)
+  }
+})
 
 test('dashboard overview reads current registry, incomplete credentials, holds and redacted auth', async t => {
   const f = await dataFixture(t)
@@ -646,4 +667,63 @@ test('provider add reports sanitized credential-reference and auth-field diagnos
   assert.deepEqual(missing.errors, ['Model configuration: providers[2]: supported api and apiKeyEnv reference required'])
   const explicit = await f.request('providers', { ...missingReference, auth: 'api-key' }, 400)
   assert.deepEqual(explicit.errors, ['Model configuration: provider: omit auth for API-key providers and set apiKeyEnv'])
+})
+
+// fix-28 R3-1: a relative directory is a defect the owner must SEE, and it must own no write path.
+// The transport 404s unregistered exact paths as plain text with no cache-control header
+// (docs/verification/2026-11-17-dashboard-handoff.md: "returns a plain-text `not found` 404
+// without a `no-store` header for an unmatched endpoint"), so absence is what the seam yields.
+function installDiagnostic(directory, ready, deps) {
+  const registered = new Map()
+  installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) {
+    registered.set(route.path, route) } } } }, { directory, ready }, deps)
+  return registered
+}
+
+test('dashboard relative directory shows the defect and registers no writable route', async t => {
+  const original = process.cwd()
+  const root = await fs.mkdtemp(join(tmpdir(), 'pshermes-relative-'))
+  t.after(async () => { process.chdir(original); await fs.rm(root, { recursive: true, force: true }) })
+  // The directory exists under cwd and already holds a registry: the write hole is reachable.
+  await fs.mkdir(join(root, 'relative-config'))
+  const registry = join(root, 'relative-config', 'models.yml')
+  await fs.writeFile(registry, 'version: 1\nproviders: {}\n')
+  process.chdir(root)
+  const ready = { state: 'validation', defect: 'Model configuration: readiness: configuration directory must be absolute' }
+  const reached = []
+  const unwritable = () => assert.fail('a relative directory has no readable or editable registry')
+  const registered = installDiagnostic('./relative-config', ready, {
+    createAuth: () => { reached.push('auth'); return unwritable() },
+    openBrowser: async () => {},
+  })
+  assert.deepEqual([...registered.keys()], [dashboard + 'overview'], 'only the overview is mounted')
+  await fs.writeFile(registry, 'version: 1\nproviders: {}\n')
+  const overview = await registered.get(dashboard + 'overview').fetch(new Request('http://localhost' + dashboard + 'overview'))
+  assert.equal(overview.status, 200, 'the owner sees the defect instead of a 500')
+  assert.equal(overview.headers.get('cache-control'), 'no-store')
+  const body = await overview.json()
+  assert.deepEqual(body.ready, ready, 'the exact defect text reaches the alert the client renders')
+  assert.equal(body.registryValid, false)
+  assert.equal(body.registry, null)
+  assert.deepEqual(body.auth, { state: 'signed-out', active: null, registrations: [] })
+  assert.deepEqual(body.pending, {})
+  assert.equal(body.incomplete, undefined, 'an unverifiable registry omits incomplete rather than inventing it')
+  allowlistedData(body)
+  assert.deepEqual(reached, [], 'no auth store is opened on an unclassifiable directory')
+  // The mutation route is absent, so the transport's exact-path lookup misses and answers its
+  // plain-text 404 (no-store is the transport's, not ours): nothing can reach a write.
+  const before = await fs.readFile(registry)
+  const deliver = (path, method, body) => {
+    const route = registered.get(path)
+    if (!route) return new Response('not found', { status: 404 })
+    return route.fetch(new Request('http://localhost' + path, { method, body }))
+  }
+  for (const path of ['registry', 'providers', 'models', 'defaults', 'apply']) {
+    const response = deliver(dashboard + path, 'POST', JSON.stringify({ source: 'version: 2\nproviders: {}\n' }))
+    assert.equal(response.status, 404, path + ' must not be mounted')
+    assert.equal(await response.text(), 'not found')
+  }
+  const registryGet = deliver(dashboard + 'registry', 'GET')
+  assert.equal(registryGet.status, 404, 'a relative registry is not readable either')
+  assert.deepEqual(await fs.readFile(registry), before, 'the cwd models.yml is byte-identical')
 })
