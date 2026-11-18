@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createApplyEngine } from '../src/apply-engine.js'
+import { createApplyEngine, firstPublishError } from '../src/apply-engine.js'
 import { readPending, setPending } from '../src/pending-holds.js'
-import { prepareModelConfiguration } from '../src/model-configuration.js'
+import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { stringify } from 'yaml'
 
@@ -142,6 +142,8 @@ for (const changedAfterPreflight of [false, true]) {
     await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
     const snapshot = createConfigurationSnapshot(await prepareModelConfiguration(directory))
     const previous = snapshot.current
+    // Rotating a credential recovers a published configuration, so publish one first.
+    await publishModelConfiguration(await prepareModelConfiguration(directory))
     await writeFile(join(directory, '.env'), 'KEY=fresh\n', { mode: 0o600 })
     for (const harness of ['pi', 'hermes', 'dsh']) await setPending(directory, harness, 'credential')
     const before = await readPending(directory)
@@ -288,4 +290,56 @@ test('a second setup publication refuses the running copy while the first holds 
     'the apply names the holder: a publication, so the busy copy, not the apply-running copy')
   await first
   assert.equal(f.engine.busy, false, 'both the claim and the lease are released')
+})
+
+// A real directory, so the ownership manifest seen by `prepare` is the one on disk. The published
+// shape is what the Apply route is for: a stale mount that recovers a configuration it already
+// activated. The unpublished shape is Setup's, which owns the live-location identity Apply lacks.
+async function landscape(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-first-publish-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const pi = join(directory, 'pi'), hermes = join(directory, 'hermes'), dsh = join(directory, 'dsh.yml')
+  await mkdir(pi); await mkdir(hermes)
+  const registry = { version: 1,
+    providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
+    models: { basic: { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
+    defaults: { pi: 'basic', hermes: 'basic', dsh: 'basic' },
+    runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }
+  await writeFile(join(directory, 'models.yml'), stringify(registry))
+  await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
+  await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
+  return directory
+}
+
+function landscapeEngine(directory, calls) {
+  const snapshot = { current: {}, swap(plan) { this.current = plan }, activate() {} }
+  return createApplyEngine({ directory, snapshot, deps: {
+    isIdle: async () => true,
+    publish: async plan => { calls.push('publish'); await publishModelConfiguration(plan) },
+    restartHermesBackend: async () => ({ ok: true }),
+  } })
+}
+
+test('apply refuses a configuration that was never published and publishes nothing', async t => {
+  const directory = await landscape(t)
+  const plan = await prepareModelConfiguration(directory)
+  const ownership = plan.writes.find(write => write.file.endsWith('.pshermes-model-ownership.json'))
+  assert.ok(ownership, 'the ownership manifest is always part of the plan')
+  assert.equal(ownership.before, undefined, 'nothing published yet, so the manifest has no before bytes')
+  const calls = []
+  const result = await landscapeEngine(directory, calls).requestApply()
+  assert.deepEqual(result, { ok: false, error: firstPublishError })
+  assert.deepEqual(calls, [], 'the publish dep must never be reached for a first publication')
+})
+
+test('apply keeps serving a configuration that was already published', async t => {
+  const directory = await landscape(t)
+  const calls = []
+  const engine = landscapeEngine(directory, calls)
+  // Setup publishes the first time; that path keeps working, so drive it directly.
+  await publishModelConfiguration(await prepareModelConfiguration(directory))
+  assert.deepEqual(await engine.requestApply(), { ok: true, perRuntime: {
+    hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart',
+  } })
+  assert.deepEqual(calls, ['publish'])
 })

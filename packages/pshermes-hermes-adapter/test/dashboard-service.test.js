@@ -7,7 +7,7 @@ import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { authError } from '../src/central-auth-store.js'
 import { installDashboardService } from '../src/dashboard-service.js'
-import { publishedConfigurationIdentity, createApplyEngine } from '../src/apply-engine.js'
+import { publishedConfigurationIdentity, createApplyEngine, firstPublishError } from '../src/apply-engine.js'
 import { prepareModelConfiguration, runtimeTargets } from '../src/model-configuration.js'
 import { readPending } from '../src/pending-holds.js'
 import { openOsBrowser } from '../src/open-browser.js'
@@ -686,6 +686,23 @@ test('dashboard setup publish refuses a target that is not this running profile 
   const homeRefused = await foreignHome.request('setup/publish', {}, 409)
   assert.deepEqual(homeRefused.body, { error: setupForeignHermesHome })
   await assertUnwritten(foreignHome, 'a second Hermes home writes nothing')
+})
+
+// Final review P0: both entry points on one unpublished, stale, foreign-profile fixture. Setup knows
+// the live profile to check and refuses as foreign; apply cannot check and must refuse the first
+// publication itself. Neither entry may write the target file.
+test('dashboard setup and apply both refuse a first publication that targets a foreign profile', async t => {
+  const f = await setupFixture(t, { ready: { state: 'stale' },
+    liveLocations: { profilePatch: '/elsewhere/profiles/web/cordis.patch.yml', hermesHome: join('/elsewhere', 'hermes') } })
+  // The real engine on the same directory, so the refusal is the one apply actually produces.
+  const engine = createApplyEngine({ directory: f.directory,
+    snapshot: { current: {}, swap() {}, activate() {} },
+    deps: { isIdle: async () => true, restartHermesBackend: async () => ({ ok: true }) } })
+  const applied = await engine.requestApply()
+  assert.deepEqual(applied, { ok: false, error: firstPublishError })
+  const setup = await f.request('setup/publish', {}, 409)
+  assert.deepEqual(setup.body, { error: setupForeignProfile })
+  await assertUnwritten(f, 'neither entry publishes a first configuration to a foreign profile')
 })
 
 // One route per state: an active or unclassified mount has no first publication to offer.

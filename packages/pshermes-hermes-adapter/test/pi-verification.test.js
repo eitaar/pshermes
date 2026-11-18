@@ -151,7 +151,7 @@ test('a first apply verification that returns late cannot clear after a second a
 test('the verification route is the published plan default, not the replaced one', async t => {
   const f = await fixture(t)
   // Publish a second default without activating it: snapshot.activeFor('pi') still names 'basic'.
-  const next = { ...f.plan, entries: { ...f.plan.entries, pi: [{ ...f.plan.entries.pi[0], id: 'next', model: 'next' }] },
+  const next = { ...(await prepareModelConfiguration(f.directory)), entries: { ...f.plan.entries, pi: [{ ...f.plan.entries.pi[0], id: 'next', model: 'next' }] },
     registry: { ...f.plan.registry, defaults: { ...f.plan.registry.defaults, pi: 'next' } } }
   await pending.raiseStartupDrift(f.directory)
   const routes = []

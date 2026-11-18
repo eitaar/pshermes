@@ -76,7 +76,10 @@ async function fixture(t, configure) {
   await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
   await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
   await pending.setPending(directory, 'dsh', 'model')
-  const snapshot = createConfigurationSnapshot(await prepareModelConfiguration(directory))
+  const plan = await prepareModelConfiguration(directory)
+  const snapshot = createConfigurationSnapshot(plan)
+  // Setup publishes the first configuration; apply only ever recovers a published one.
+  await publishModelConfiguration(plan)
   const applyEngine = engine.createApplyEngine({ directory, snapshot, deps: { isIdle: async () => true,
     restartHermesBackend: async () => ({ ok: true }) } })
   assert.equal((await applyEngine.requestApply()).ok, true)

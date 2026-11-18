@@ -34,3 +34,5 @@ CLI を削除し、`dsh web` 直接起動とダッシュボードだけで初回
 
 - `dsh web`（=`--profile web`）の仕様上、使い捨て検証には `DSH_HOME` を使い捨てパスに向けるだけでなく、プロファイル名を `web` にする必要がある。
 - 公開前の `foreignHermesHome` 検査は env `HERMES_HOME` → 既定 `%LOCALAPPDATA%\hermes` の順で「このマシンの Hermes ho家」と比較する。使い捨て検証では `HERMES_HOME` を使い捨て側に向ければ通る（検査自体は本番で正しく機能していることを 409 で確認済み）。
+
+- **final-review addendum (P0 fix)**: stale マウントの Apply は「公開済み構成の修復」のみを担う。初回公開は Setup 専用（`requestApply` が ownership manifest の `before === undefined` を検出して拒否、400）。

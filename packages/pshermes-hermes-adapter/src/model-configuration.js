@@ -13,6 +13,8 @@ import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
 const ownershipName = '.pshermes-model-ownership.json'
+/** The manifest that tells Apply a first publication from a recovery of an activated one. */
+export const ownershipManifestName = ownershipName
 // The root Pi and dsh already read; Hermes needs it declared explicitly to resolve those skills.
 const SHARED_SKILL_ROOT = '~/.agents/skills'
 

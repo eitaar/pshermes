@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { prepareModelConfiguration, publishModelConfiguration } from './model-configuration.js'
+import { basename } from 'node:path'
+import { ownershipManifestName, prepareModelConfiguration, publishModelConfiguration } from './model-configuration.js'
 import { clearPending, readPending, stageDshActivation } from './pending-holds.js'
 
 /** Hash exact publication bytes and their targets, not a second model projection. */
@@ -10,6 +11,18 @@ export function publishedConfigurationIdentity(writes) {
 const busyError = 'Managed runtimes must be idle before applying configuration'
 /** The apply route and the setup route refuse a concurrent publication with the same two copies. */
 export const applyRunningError = 'Configuration apply is already running'
+/**
+ * Apply recovers a configuration this Host already activated. The first publication belongs to the
+ * Setup route, which locates the live profile and Hermes home and checks the target against them;
+ * apply has no live-location identity to check, so it could publish to a foreign one.
+ */
+export const firstPublishError = 'Configuration has never been published; use Setup to publish it first'
+/**
+ * Every plan writes the ownership manifest, and its `before` holds the bytes already on disk. Those
+ * bytes are absent exactly when no manifest exists yet -- nothing has been published.
+ */
+const isFirstPublication = plan => Array.isArray(plan?.writes) && plan.writes.some(write =>
+  basename(write.file) === ownershipManifestName && write.before === undefined)
 export const applyBusyError = busyError
 const waitMessage = 'Configuration apply is running; wait for the apply to finish'
 /** Legacy runtimes have no managed publication to exclude. */
@@ -102,6 +115,9 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         // decide on a state this apply never published against.
         const captured = await readPending(directory)
         const fresh = await (deps.prepare ?? prepareModelConfiguration)(directory)
+        // Refused before publishing. A first publication has no live identity to check, so Setup must
+        // publish it; an already-published configuration keeps this route as its recovery path.
+        if (isFirstPublication(fresh)) return { ok: false, error: firstPublishError }
         await (deps.publish ?? publishModelConfiguration)(fresh)
         committed = true
         await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
