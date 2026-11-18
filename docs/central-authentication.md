@@ -30,8 +30,9 @@ Sign-in from the dashboard opens the official browser authorization flow with ex
 consent. URLs and credentials are not printed. There is no device-code selector,
 provider positional argument, `--method`, bearer export or account-selection
 command. Historical planning examples using CLI forms are superseded by this page.
-With the CLI gone there is no terminal to interrupt: closing the browser or leaving
-the flow uncompleted simply leaves the store unchanged.
+With the direct launch the first sign-in persists a pending registration before the token
+exchange: if authorization does not complete, no new tokens are activated, and a pending
+registration row may remain until the next sign-in reuses it.
 
 Registrations have separate stable IDs and labels even when emails match. Selecting a saved registration requires returning browser authorization; identity must match before activation. Switching retains the previous registration's protected tokens but inactive registrations do not infer or refresh. Logout removes local credentials before attempting remote revocation; inspect the returned confirmed/unconfirmed/not-applicable result rather than assuming remote revocation succeeded.
 

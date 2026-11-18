@@ -45,7 +45,10 @@ npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-
 
 In that profile's `package.json`, keep its existing `dsh.profile.bundles` entries and
 append `@pshermes/session`, then `@pshermes/hermes-adapter`, in that order.
-The session plugin must load first. The adapter cannot start on its own.
+The session plugin must load first. The adapter cannot start on its own. The first
+publish also requires a live `pshermes-hermes-adapter` row in the profile's composed
+`cordis.patch.yml` — see [mounting the plugin rows](docs/install.md#2-mount-the-plugin-rows);
+a bundle list entry alone does not create that row.
 
 ## Quickstart
 

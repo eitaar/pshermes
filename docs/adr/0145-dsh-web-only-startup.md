@@ -36,10 +36,10 @@ first-run initialization.
   account is not stored; **Stale** — native files drifted from the projection, held
   by a persisted `startup-drift` hold that keeps admissions refused while the full
   dashboard (including the apply engine and repair) stays mounted for recovery;
-  **Validation defect** — the registry itself is unusable, and a *relative*
-  configuration directory mounts only a diagnostic, read-only Overview (an absolute
-  directory with a broken registry keeps reads and repair available). No inference
-  surface exists on any non-active mount.
+  **Validation defect** — the registry itself is unusable; a *relative*
+  configuration directory mounts only a diagnostic, read-only Overview, while an
+  absolute directory with a broken registry keeps reads and repair available.
+  Admissions never mount on a non-active install.
 - **First-run configuration publishes from the dashboard** (Tasks 3-4): a
   `POST /api/pshermes/dashboard/setup/publish` route exists exactly for uninitialized and stale mounts. It
   refuses a chatgpt-referencing plan without a stored account, foreign profiles, an
@@ -79,7 +79,8 @@ so dsh adopts the generation → **Runtimes → Apply** so Pi and Hermes land th
   surface to happen on.
 - Fail-closed postures are unchanged: missing credentials for enabled providers fail
   preflight ([ADR-0137](0137-central-model-provider-configuration-projection.md) Q25),
-  an invalid_registry yields a diagnostic-only dashboard (no reads, no mutations), and
-  relative configuration directories never reach file-writing paths.
+  a *relative* configuration directory yields a diagnostic-only Overview with no
+  reads or mutations (an absolute one keeps repair available), and relative
+  directories never reach file-writing paths.
 - Guided-startup, startup-lock and schema tests moved to the readiness state machine
   and the setup route; the CLI contract tests were re-pointed, not lost.

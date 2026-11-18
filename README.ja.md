@@ -49,6 +49,9 @@ npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-
 プロファイルの`package.json`を開き、`dsh.profile.bundles`の末尾に`@pshermes/session`、`@pshermes/hermes-adapter`の順で追加してください。
 もともとある項目は残します。
 `session`を先に読み込む必要があり、アダプタだけでは起動できません。
+初回の公開には、対象プロファイルの`cordis.patch.yml`に有効な`pshermes-hermes-adapter`行が必要です
+（[プラグイン行の取り付け](docs/install.md#2-mount-the-plugin-rows)を参照。
+bundleへの追加だけではこの行は作られません）。
 
 ## 設定と起動
 

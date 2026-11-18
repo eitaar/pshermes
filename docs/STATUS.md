@@ -6,7 +6,7 @@ The pshermes CLI is deleted; `dsh web` is the sole start path and the dashboard 
 the sole configuration and sign-in surface. The plugin classifies the install before
 mounting (Active / Uninitialized / Stale / Validation defect, [ADR-0145](adr/0145-dsh-web-only-startup.md)):
 a fresh install mounts uninitialized with only the dashboard, its Setup tab carries
-sign-in and first-run publication (`POST /setup/publish`, exclusive with the apply
+sign-in and first-run publication (`POST /api/pshermes/dashboard/setup/publish`, exclusive with the apply
 engine), and the operator restarts the Host to adopt the published generation. Native
 drift no longer kills the Host at mount: a stale mount holds admissions via a persisted
 `startup-drift` hold and keeps the dashboard for repair. A directly started dsh
