@@ -14,6 +14,7 @@ import { prepareModelConfiguration, publishModelConfiguration } from '../src/mod
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDshAuthentication, installDshHoldGate } from '../src/dsh-auth.js'
 import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
+import { fixture as dashboardAuth, routeMethods as dashboardRouteMethods } from '../fixtures/dashboard-auth.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 
 // Exercise the complete installed entry with Host services substituted, as in index-apply.test.js.
@@ -203,8 +204,47 @@ test('index dsh startup refuses API-key-only turns while a hold stands', async t
   await assert.rejects(host.stream({ provider: 'river', model: 'basic', sessionId: 'session' }), { code: 'auth/pending-hold' })
 })
 
-test('index dsh startup shows an unreadable registry as uninitialized', async t => {
-  const f = await fixture(t)
+test('index dsh startup lets the owner sign in from an uninitialized dashboard', async t => {
+  // A fresh install: no models.yml anywhere, so this Host mounts the dashboard only.
+  const f = await dashboardAuth(t)
+  const routes = new Map()
+  let opened
+  await start(t, f.directory, {
+    installDashboardService(ctx, options) {
+      ctx.connection = { fetch: { register(route) { routes.set(route.path.split('/dashboard/')[1], route.fetch) } } }
+      installDashboardService(ctx, options, { createAuth: f.createAuth, openBrowser: url => { opened = url } })
+    },
+    // The dashboard's own routes open the store they need; an uninitialized Host has no consumer
+    // for an admissions object, so nothing may be opened for it at mount time.
+    openHostAdmissions: () => assert.fail('an uninitialized Host has no admission consumer yet'),
+    installDshAuthentication: () => assert.fail('an uninitialized Host must not mount dsh authentication'),
+    registerHermesModelRoutes: async () => assert.fail('an uninitialized Host must not register model routes'),
+    installConversations: async () => assert.fail('an uninitialized Host must not mount conversations'),
+  })
+  const post = (route, body) => routes.get(route)(new Request('http://localhost', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+  assert.deepEqual([...routes.keys()].sort(), [...Object.keys(dashboardRouteMethods)].sort())
+  // The fresh store reports signed-out and holds no registration before the sign-in.
+  assert.deepEqual((await f.auth.status()).registrations, [])
+  const response = await post('auth/login', { consent: true })
+  assert.equal(response.status, 200)
+  // The route validated the provider's authorization URL and handed exactly that one to the browser.
+  assert.equal(opened, f.authorization)
+  const after = await f.auth.status()
+  assert.equal(after.state, 'stored')
+  assert.equal(after.registrations.length, 1, 'fix-27/28 acceptance: one sign-in is one registration')
+  assert.equal(after.active, after.registrations[0].id)
+  // The SIWC authorization check still refuses an untrusted URL and changes no registration.
+  f.provider.login = async ({ onAuthorization }) => onAuthorization('https://other.invalid/private')
+  opened = undefined
+  const refused = await post('auth/login', { consent: true })
+  assert.equal(refused.status, 500)
+  assert.deepEqual(await refused.json(), { error: 'Authentication operation failed. Please try again.' })
+  assert.equal(opened, undefined, 'an untrusted URL never reaches the browser')
+  assert.equal((await f.auth.status()).registrations.length, 1)
+})
+
+test('index dsh startup shows an unreadable registry as uninitialized', async t => {  const f = await fixture(t)
   await rm(join(f.directory, 'models.yml'))
   const services = []
   const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps),

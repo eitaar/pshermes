@@ -42,11 +42,48 @@ function boundAuthority(auth, admitted) {
   }
 }
 
+/**
+ * A Host mounted before any account exists holds no credential: only a binding a login just
+ * stored can mint one, so a signed-out store admits nothing through this object.
+ */
+function unboundAdmissions(auth) {
+  let binding, authority
+  return {
+    binding: auth.binding,
+    bindingInitiallyMissing: true,
+    // Nothing is bound yet, so there is no verified generation to be configured for.
+    isConfigured: async () => false,
+    // The right to mint the first authority is the store's, not the argument's: a binding captured
+    // before a logout is refused because the live store no longer holds that generation.
+    async forBinding(current) {
+      // A real binding always names a generation and a registration; anything else is not one.
+      if (!current?.generation || !current.registrationId) throw authError('login-required')
+      if (!authority || current.generation !== binding.generation || current.registrationId !== binding.registrationId) {
+        // A signed-out store throws login-required here, which is the answer for this call too.
+        const stored = await auth.binding()
+        if (current.generation !== stored.generation || current.registrationId !== stored.registrationId) throw authError('login-required')
+        // The argument only names the binding; the identity the authority carries comes from the store.
+        verifyAccountIdentity(current, stored)
+        binding = stored
+        authority = boundAuthority(auth, stored)
+      }
+      verifyAccountIdentity(current, authority.accountIdentity)
+      return authority
+    },
+  }
+}
+
 // A Host serves multiple conversations. Cache preflight only within the verified generation;
 // never change an issued authority's admitted identity to serve another conversation.
-export async function openHostAdmissions(directory, { createAuth = createCentralAuth } = {}) {
+// `required: false` is for a Host that mounts its dashboard before any account exists.
+export async function openHostAdmissions(directory, { createAuth = createCentralAuth, required = true } = {}) {
   const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
-  let binding = await auth.binding()
+  let binding
+  try { binding = await auth.binding() } catch (error) {
+    // A fresh or signed-out store has nothing to bind; only a dashboard-first mount continues.
+    if (required || error?.code !== 'auth/login-required') throw error
+    return unboundAdmissions(auth)
+  }
   let authority = boundAuthority(auth, binding)
   return {
     binding: auth.binding,
@@ -66,7 +103,7 @@ export async function conversationAdmission(source, expectedIdentity) {
   const binding = await source.binding()
   verifyAccountIdentity(binding, expectedIdentity)
   const { clientId, subject } = binding
-  return { accountIdentity: { clientId, subject }, authority: source.forBinding?.(binding) ?? source }
+  return { accountIdentity: { clientId, subject }, authority: await (source.forBinding?.(binding) ?? source) }
 }
 
 export const initializeHostAuthentication = (directory, deps) => open(directory, deps)
