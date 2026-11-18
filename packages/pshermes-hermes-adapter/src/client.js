@@ -247,7 +247,8 @@ window.__ModuleLoader__.load({
       }`
 
     function DashboardPanel() {
-      const [tab, setTab] = React.useState('Overview')
+      // Null until the owner picks a tab: a Host that cannot run yet leads with Setup instead.
+      const [tab, setTab] = React.useState(null)
       const [state, setState] = React.useState(null)
       const [observedAt, setObservedAt] = React.useState(null)
       const [loadError, setLoadError] = React.useState('')
@@ -255,6 +256,8 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState(null)
       const [busy, setBusy] = React.useState('')
       const [results, setResults] = React.useState({})
+      // Which route produced `results`: a setup publish only writes files, an apply restarts.
+      const [resultOperation, setResultOperation] = React.useState('')
       const [provider, setProvider] = React.useState({ id: '', baseUrl: '', api: 'openai-completions', apiKeyEnv: '' })
       const [secret, setSecret] = React.useState({ providerId: '', value: '' })
       const [modelId, setModelId] = React.useState('')
@@ -312,10 +315,13 @@ window.__ModuleLoader__.load({
             setError(accessError(response.status) || 'サーバーの応答を確認できませんでした。変更が保存されたか不明です。この画面を再読み込みして状態を確認してください')
             return
           }
-          if (result.perRuntime) setResults(result.perRuntime)
+          if (result.perRuntime) { setResults(result.perRuntime); setResultOperation(path) }
           let message = ''
           if (!response.ok) {
-            message = accessError(response.status) || (result.committed
+            // The setup route's refusals are already fixed, owner-facing copies (sign-in, defect,
+            // busy); the publish retry stays available, so the copy is the whole prompt.
+            message = accessError(response.status) || (path === 'setup/publish' && response.status === 409
+              && typeof result.error === 'string' ? result.error : result.committed
               ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
               : response.status === 409 ? path.startsWith('auth/')
                 ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
@@ -363,7 +369,7 @@ window.__ModuleLoader__.load({
           value, required: true, autoComplete: 'off', spellCheck: false, rows: type === 'textarea' ? 8 : undefined,
           onChange: event => onChange(event.target.value), style: { color: 'inherit', background: 'var(--dsw-alias-bg-base)', padding: '6px', border: '1px solid currentColor', borderRadius: '4px' } }),
       ] }, name)
-      const button = (label, onClick) => jsx('button', { type: 'button', disabled: !!busy || !!loadError, onClick, children: label })
+      const button = (label, onClick, disabled) => jsx('button', { type: 'button', disabled: !!busy || !!loadError || !!disabled, onClick, children: label })
       const form = (label, fields, submit) => jsxs('form', { 'aria-label': label,
         onSubmit: event => { event.preventDefault(); return submit() }, style: { display: 'grid', gap: '10px', margin: '16px 0' },
         children: [jsx('fieldset', { disabled: !!busy, style: { display: 'grid', gap: '10px' }, children: [jsx('legend', { children: label }), ...fields,
@@ -372,8 +378,11 @@ window.__ModuleLoader__.load({
         const hold = state?.pending?.[harness]
         const applied = results[harness]
         const status = applied === 'applied-hold-remains' ? 'Applied — Hold remains'
-          : applied === 'failed' ? 'Failed' : applied === 'pending-host-restart' || hold && hold !== 'none' ? 'Pending'
-            : hold === 'none' && ['applied', 'applied-at-next-spawn'].includes(applied) ? 'Active' : '未確認'
+          : applied === 'failed' ? 'Failed'
+            : applied === 'pending-host-restart' || hold && hold !== 'none'
+              // A publish only writes Hermes' files, so its 'applied' never proves a restart ran.
+              || harness === 'hermes' && applied === 'applied' && resultOperation === 'setup/publish' ? 'Pending'
+              : hold === 'none' && ['applied', 'applied-at-next-spawn'].includes(applied) ? 'Active' : '未確認'
         return jsxs('li', { 'data-runtime': harness, children: [
           `${harness}: ${status} · hold: ${hold ?? '未確認'}`,
           hold === 'credential' && ' — キー変更の適用待ちです。ダッシュボードで適用してください',
@@ -390,8 +399,44 @@ window.__ModuleLoader__.load({
         return mutate(operation, { ...value, id: modelId })
       }
       const chooseAccount = state?.auth?.state === 'signed-out' && state.auth.registrations.length > 1
+      // The overview already carries every provider's auth mode and every model's provider, so the
+      // publish route's ChatGPT precondition is decidable here without another server field.
+      const needsSignIn = Object.values(state?.registry?.models ?? {}).some(model => {
+        const provider = state.registry.providers[model.provider]
+        return provider?.auth === 'chatgpt' && provider.enabled !== false
+          && !['hermes', 'pi', 'dsh'].every(harness => model.exclude?.includes(harness))
+      })
+      const setupState = ['uninitialized', 'stale'].includes(state?.ready?.state)
+      // index.js mounts the dashboard without an applyEngine unless readiness is active/stale, so
+      // Apply on such a mount is a guaranteed 500 until the restart that recomputes readiness.
+      const noApplyEngine = state?.ready?.state === 'uninitialized' || state?.ready?.state === 'validation'
+      const publishedBeforeRestart = noApplyEngine && resultOperation === 'setup/publish' && Object.keys(results).length > 0
+      const tabs = setupState ? ['Setup', 'Overview', 'Providers', 'Models', 'Runtimes'] : ['Overview', 'Providers', 'Models', 'Runtimes']
+      const activeTab = tabs.includes(tab) ? tab : tabs[0]
       let content
-      if (tab === 'Overview') content = jsxs('div', { children: [
+      // The same tab serves the first publish and the drift re-publish; only the reason differs.
+      if (activeTab === 'Setup') content = jsxs('div', { children: [
+        jsx('p', { children: publishedBeforeRestart ? '設定を公開しました。まず Host を再起動してください'
+          : state?.ready?.state === 'stale'
+          ? '公開済みの設定がレジストリと一致していません（ドリフト）。生成して適用すると、現在のレジストリの内容で再公開されます。'
+          : '設定がまだ公開されていません。生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。' }),
+        state?.auth?.state === 'signed-out' && needsSignIn && jsxs('div', { children: [
+          jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),
+          // Several registrations need a registrationId, which only Overview's account list can pick.
+          chooseAccount ? jsx('p', { children: 'Overview の認証欄からアカウントを選んでログインしてください' })
+            : button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })),
+        ] }),
+        button('設定を生成して適用', () => mutate('setup/publish', {})),
+        Object.keys(results).length > 0 && jsxs('div', { 'data-pshermes-setup-outcome': '', children: [
+          jsx('ul', { children: runtimeLines }),
+          // Nothing here restarts Hermes, so its files land while the hold stands; a real apply
+          // that cleared the hold is the one case where this qualifier would not be true.
+          resultOperation === 'setup/publish' && results.hermes === 'applied' && state?.pending?.hermes !== 'none'
+            && !noApplyEngine
+            && jsx('p', { children: 'Hermes の設定ファイルを公開しました。反映には適用 (Apply) が必要です' }),
+        ] }),
+      ] })
+      if (activeTab === 'Overview') content = jsxs('div', { children: [
         jsxs('dl', { children: [
           jsx('dt', { children: 'Registry:' }), jsx('dd', { children: loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…' }),
           jsx('dt', { children: '未登録のキー' }), jsx('dd', { children: !Array.isArray(state?.incomplete) ? '未確認'
@@ -407,7 +452,7 @@ window.__ModuleLoader__.load({
         source !== null && form('Save registry', [jsx('p', { children: 'models.yml の内容（生のファイル）をそのまま編集します。キーは Providers の専用欄で登録してください' }),
           field('source', 'Registry YAML', source, setSource, 'textarea')], () => mutate('registry', { source })),
       ] })
-      if (tab === 'Providers') content = jsxs('div', { children: [
+      if (activeTab === 'Providers') content = jsxs('div', { children: [
         jsx('p', { children: 'API キーの値ではなく環境変数名を指定してください。値は登録後に Save secret で保存できます。' }),
         form('Add provider', Object.keys(provider).map(key => field(key, key === 'apiKeyEnv' ? 'API キーの環境変数名（必須）' : key, provider[key], value => setProvider(current => ({ ...current, [key]: value })))),
           () => mutate('providers', provider, provider.id)),
@@ -416,7 +461,7 @@ window.__ModuleLoader__.load({
           const body = secret; setSecret(current => ({ ...current, value: '' })); return mutate('providers/secret', body, body.providerId)
         }),
       ] })
-      if (tab === 'Models') content = jsxs('div', { children: [
+      if (activeTab === 'Models') content = jsxs('div', { children: [
         jsx('ul', { children: Object.entries(state?.registry?.models ?? {}).map(([id, model]) => jsx('li', { children:
           button(id, () => { setModelId(id); setDefinition(JSON.stringify(model, null, 2)) }) }, id)) }),
         field('modelId', 'Canonical model ID', modelId, setModelId), field('definition', 'Model definition (JSON)', definition, setDefinition, 'textarea'),
@@ -429,9 +474,9 @@ window.__ModuleLoader__.load({
                 && state.registry.providers[model.provider]?.enabled !== false).map(([id]) => jsx('option', { value: id, children: id }, id)) }),
         ] })], () => mutate('defaults', { harness, id: defaults[harness] ?? state?.registry?.defaults?.[harness] ?? '' }))),
       ] })
-      if (tab === 'Runtimes') content = jsxs('div', { children: [jsx('ul', { children: runtimeLines }),
+      if (activeTab === 'Runtimes') content = jsxs('div', { children: [jsx('ul', { children: runtimeLines }),
         jsx('p', { children: 'Failed はこの画面で観測した結果のみです。再読み込み後は保留状態のみ確認できます。保留なしでも未観測の適用は未確認です' }),
-        button('Apply', () => mutate('apply', {})),
+        button('Apply', () => mutate('apply', {}), noApplyEngine),
       ] })
       // A Host with no published configuration shows why before it shows any panel: the panel
       // itself needs a registry, so this banner is the first thing an owner reads.
@@ -441,9 +486,9 @@ window.__ModuleLoader__.load({
       return jsxs('section', { 'aria-label': 'pshermes dashboard', 'data-pshermes-dashboard': '',
         children: [jsx('style', { children: dashboardStyles }),
           jsx('h1', { children: 'pshermes' }), readiness,
-          jsx('nav', { 'aria-label': 'Dashboard tabs', children: ['Overview', 'Providers', 'Models', 'Runtimes'].map(name =>
-            jsx('button', { type: 'button', 'aria-pressed': tab === name, onClick: () => setTab(name), children: name }, name)) }),
-          jsx('h2', { children: tab }), loadError && jsx('p', { role: 'alert', children: loadError }),
+          jsx('nav', { 'aria-label': 'Dashboard tabs', children: tabs.map(name =>
+            jsx('button', { type: 'button', 'aria-pressed': activeTab === name, onClick: () => setTab(name), children: name }, name)) }),
+          jsx('h2', { children: activeTab }), loadError && jsx('p', { role: 'alert', children: loadError }),
           jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt ? `最終取得成功: ${observedAt}` : 'まだ状態を取得できていません'}` }),
           error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
           notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children:

@@ -843,3 +843,192 @@ test('dashboard overview pairs status labels with values and scopes its interact
   const css = nodes(tree).find(n => n.type === 'style')?.props.children
   for (const rule of ['[data-pshermes-dashboard]', '[aria-pressed="true"]', ':disabled', '[role="alert"]']) assert.ok(css.includes(rule))
 })
+
+const chatgptOverview = ready => ({ ...overview(), ready,
+  registry: { providers: { openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
+    models: { 'openai/gpt': { provider: 'openai', model: 'gpt', capabilities: { input: ['text'], contextWindow: 1000, maxTokens: 100, reasoning: [] } } },
+    defaults: { hermes: 'openai/gpt', pi: 'openai/gpt', dsh: 'openai/gpt' } } })
+const setupOverview = state => ({ ...overview(),
+  pending: { hermes: 'model', pi: 'model', dsh: 'none' }, ready: { state } })
+const tabButtons = tree => nodes(tree).filter(n => n.type === 'button' && n.props['aria-pressed'] !== undefined)
+
+test('dashboard Setup tab exists only where a configuration can be published', async t => {
+  for (const state of ['uninitialized', 'stale']) {
+    const h = await dashboardHarness(t, async () => Response.json(setupOverview(state)))
+    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Setup', 'Overview', 'Providers', 'Models', 'Runtimes'], state)
+    assert.equal(tabButtons(h.render())[0].props['aria-pressed'], true, `${state} leads with Setup`)
+    assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Setup')
+    const publish = nodes(h.render()).find(n => n.type === 'button' && textOf(n) === '設定を生成して適用')
+    assert.ok(publish, `${state} offers the generate action`)
+    h.dispose()
+  }
+  // A running configuration and a defective registry have nothing to publish from this tab.
+  for (const ready of [{ state: 'active' }, { state: 'validation', defect: 'Model configuration: providers: invalid object or unknown field' }]) {
+    const h = await dashboardHarness(t, async () => Response.json({ ...overview(), ready }))
+    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Overview', 'Providers', 'Models', 'Runtimes'], ready.state)
+    assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Overview')
+    assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === '設定を生成して適用'), false)
+    if (ready.state === 'validation') {
+      assert.equal(textOf(nodes(h.render()).find(n => n.props?.['data-pshermes-readiness'])), ready.defect)
+    }
+    h.dispose()
+  }
+})
+
+test('dashboard Setup offers sign-in only where a model routes to a ChatGPT provider', async t => {
+  const signedOut = await dashboardHarness(t, async () => Response.json(chatgptOverview({ state: 'uninitialized' })))
+  assert.match(textOf(signedOut.render()), /ChatGPT セッションを作成するには、ダッシュボードでログインしてください。/)
+  await signedOut.click('ChatGPT にログイン')
+  const login = signedOut.calls.find(call => call.url.endsWith('/auth/login'))
+  assert.equal(login.options.method, 'POST')
+  assert.deepEqual(login.body, { consent: true })
+  // A signed-in store and a registry that needs no ChatGPT account both drop the prompt.
+  for (const value of [chatgptOverview({ state: 'uninitialized' }), setupOverview('uninitialized')]) {
+    if (value.registry.providers.openai) value.auth = { state: 'stored', active: 'a', registrations: [] }
+    const h = await dashboardHarness(t, async () => Response.json(value))
+    assert.doesNotMatch(textOf(h.render()), /ChatGPT セッションを作成するには/)
+    assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === 'ChatGPT にログイン'), false)
+    h.dispose()
+  }
+})
+
+test('dashboard Setup publishes configuration, reads the overview once and words each runtime honestly', async t => {
+  let settled = false
+  const h = await dashboardHarness(t, async (_url, options) => options?.method === 'POST'
+    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
+    : Response.json({ ...setupOverview('stale'), ...(settled ? { pending: { hermes: 'none', pi: 'model', dsh: 'none' } } : {}) }))
+  const reads = () => h.calls.filter(call => call.url.endsWith('/overview')).length
+  const before = reads()
+  await h.click('設定を生成して適用')
+  const publish = h.calls.find(call => call.url.endsWith('/setup/publish'))
+  assert.equal(publish.options.method, 'POST')
+  assert.deepEqual(publish.body, {})
+  assert.equal(reads(), before + 1, 'exactly one overview refresh follows the publish')
+  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
+  assert.ok(outcome, 'the per-runtime outcome is rendered in the Setup tab')
+  const text = textOf(outcome)
+  assert.match(text, /hermes: Pending · hold: model/)
+  assert.match(text, /次回Host再起動時に適用されます/)
+  assert.match(text, /次回の子プロセス起動時に適用されます/)
+  assert.match(text, /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
+  assert.equal(nodes(outcome).some(n => n.props?.['data-runtime'] === 'dsh'), true)
+  for (const harness of ['hermes', 'pi', 'dsh']) {
+    assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === harness)), /Pending/, harness)
+  }
+  // A real apply that cleared Hermes' hold must not keep claiming its files wait for one.
+  settled = true
+  await h.timers.at(-1).fn(); await h.flush()
+  assert.doesNotMatch(textOf(h.render()), /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
+})
+
+test('dashboard Setup renders the publish refusal copies without retrying', async t => {
+  for (const [status, body, copy] of [
+    [409, { error: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }, /ChatGPT セッションを作成するには、ダッシュボードでログインしてください。/],
+    [409, { error: 'Hermes is already running; stop it explicitly before generating configuration.' }, /Hermes is already running; stop it explicitly before generating configuration\./],
+    [500, { error: 'Configuration publication did not complete; inspect the native files and pending state before retrying.' }, /操作を完了できませんでした。入力と状態を確認してください/],
+  ]) {
+    const h = await dashboardHarness(t, async url => url.endsWith('/setup/publish')
+      ? Response.json(body, { status }) : Response.json(setupOverview('uninitialized')))
+    await h.click('設定を生成して適用')
+    const alerts = nodes(h.render()).filter(n => n.props?.role === 'alert')
+    assert.ok(alerts.some(alert => copy.test(textOf(alert))), `${status} renders its copy: ${alerts.map(textOf)}`)
+    assert.doesNotMatch(textOf(h.render()), /保存しました/)
+    assert.equal(h.calls.filter(call => call.url.endsWith('/setup/publish')).length, 1, 'a refusal is never retried')
+    const retry = nodes(h.render()).find(n => n.type === 'button' && textOf(n) === '設定を生成して適用')
+    assert.equal(retry.props.disabled, false, `${status} leaves the publish action available`)
+    h.dispose()
+  }
+})
+
+test('dashboard Setup explains the drift re-publish separately from the first publish', async t => {
+  const first = await dashboardHarness(t, async () => Response.json(setupOverview('uninitialized')))
+  assert.match(textOf(first.render()), /設定がまだ公開されていません。生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。/)
+  const stale = await dashboardHarness(t, async () => Response.json(setupOverview('stale')))
+  assert.match(textOf(stale.render()), /公開済みの設定がレジストリと一致していません（ドリフト）。生成して適用すると、現在のレジストリの内容で再公開されます。/)
+  assert.doesNotMatch(textOf(stale.render()), /設定がまだ公開されていません/)
+})
+
+test('dashboard Setup never renders a published-but-unrestarted Hermes as Active', async t => {
+  // A publish only writes Hermes' files, so its result must stay Pending whatever hold the refresh
+  // reports — including the pre-publish 'none' hold paired with the new result. The real-apply step
+  // tail runs on a stale overview: an uninitialized mount has no engine and its Apply is disabled.
+  for (const hold of ['none', 'model']) {
+    let applied = false
+    const h = await dashboardHarness(t, async (url, options) => {
+      if (options?.method === 'POST' && url.endsWith('/apply')) { applied = true; return Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }) }
+      if (options?.method === 'POST') return Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
+      return Response.json({ ...setupOverview(applied ? 'stale' : 'uninitialized'), pending: { hermes: applied ? 'none' : hold, pi: 'model', dsh: 'none' } })
+    })
+    const hermesLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes'))
+    const pendingWith = hold => new RegExp(`^hermes: Pending · hold: ${hold}\\b`)
+    await h.click('設定を生成して適用')
+    assert.match(hermesLine(), pendingWith(hold), `hold ${hold} after publish`)
+    // A later clean refresh cannot promote it either; only a real apply clears the hold.
+    await h.timers.at(-1).fn(); await h.flush()
+    assert.match(hermesLine(), pendingWith(hold), `hold ${hold} after refresh`)
+    await h.click('Runtimes'); await h.click('Apply')
+    assert.match(hermesLine(), /^hermes: Active/, 'a real apply still reaches Active')
+    h.dispose()
+  }
+})
+
+test('dashboard Setup pins the qualifier rendering while the Hermes hold stands', async t => {
+  const h = await dashboardHarness(t, async (_url, options) => Response.json(options?.method === 'POST'
+    ? { ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true }
+    : setupOverview('stale')))
+  await h.click('設定を生成して適用')
+  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
+  assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'hermes')), /hermes: Pending · hold: model/)
+  assert.match(textOf(outcome), /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
+})
+
+test('dashboard Setup points to Overview instead of posting a login that needs an account choice', async t => {
+  const chosen = { ...chatgptOverview({ state: 'uninitialized' }),
+    auth: { state: 'signed-out', active: null, registrations: [{ id: 'a' }, { id: 'b' }] } }
+  const h = await dashboardHarness(t, async () => Response.json(chosen))
+  assert.match(textOf(h.render()), /Overview の認証欄からアカウントを選んでログインしてください/)
+  assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === 'ChatGPT にログイン'), false,
+    'Setup must not post a consent-only login that the server refuses')
+  // The account list itself stays Overview's job; Setup duplicates no per-account buttons.
+  assert.equal(nodes(h.render()).some(n => n.type === 'button' && ['a', 'b'].includes(textOf(n))), false)
+  assert.equal(h.calls.some(call => call.url.endsWith('/auth/login')), false)
+  // A single registration still signs in from Setup as before.
+  const single = { ...chosen, auth: { state: 'signed-out', active: null, registrations: [{ id: 'a' }] } }
+  const one = await dashboardHarness(t, async () => Response.json(single))
+  assert.doesNotMatch(textOf(one.render()), /Overview の認証欄から/)
+  await one.click('ChatGPT にログイン')
+  assert.deepEqual(one.calls.find(call => call.url.endsWith('/auth/login')).body, { consent: true })
+})
+
+// An uninitialized mount installs the dashboard without an applyEngine, so its Apply is a
+// guaranteed 500: the only recovery is the Host restart that recomputes readiness.
+// The Apply-operation tail now runs on a stale overview: an uninitialized mount disables Apply
+// (it has no engine), so the disabled state is asserted separately below.
+const publishThen = state => (_url, options) => options?.method === 'POST'
+  ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
+  : Response.json({ ...overview(), pending: { hermes: 'model', pi: 'model', dsh: 'none' }, ready: { state } })
+
+test('dashboard Setup sends an uninitialized mount to a Host restart instead of Apply', async t => {
+  const h = await dashboardHarness(t, publishThen('uninitialized'))
+  assert.match(textOf(h.render()), /設定がまだ公開されていません/)
+  await h.click('設定を生成して適用')
+  const text = textOf(h.render())
+  assert.match(text, /設定を公開しました。まず Host を再起動してください/, 'restart is the recovery on this mount')
+  assert.doesNotMatch(text, /設定がまだ公開されていません/, 'the pre-publish intro must not survive the publish')
+  assert.doesNotMatch(text, /反映には適用 \(Apply\) が必要です/, 'Apply cannot run on this mount')
+})
+
+test('dashboard Runtimes disables Apply only while the mount has no engine', async t => {
+  const applyButton = tree => nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Apply')
+  const uninitialized = await dashboardHarness(t, publishThen('uninitialized'))
+  await uninitialized.click('Runtimes')
+  assert.equal(applyButton(uninitialized.render()).props.disabled, true, 'no engine exists before the restart')
+  // A stale mount keeps its engine, and a real apply is exactly its recovery.
+  const stale = await dashboardHarness(t, publishThen('stale'))
+  await stale.click('Runtimes')
+  assert.equal(applyButton(stale.render()).props.disabled, false, 'stale mounts still apply')
+  // Active mounts were never gated.
+  const active = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state: 'active' } }))
+  await active.click('Runtimes')
+  assert.equal(applyButton(active.render()).props.disabled, false, 'an applied mount keeps Apply')
+})
