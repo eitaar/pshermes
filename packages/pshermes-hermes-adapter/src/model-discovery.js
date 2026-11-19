@@ -9,29 +9,39 @@ const chatgptCatalog = 'https://api.openai.com/v1/models'
 const refusal = reason => ({ ok: false, reason })
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const identifier = value => typeof value === 'string' && value.length > 0
+// A provider that echoes the credential into an ID would publish it through the caller's response.
+const echoes = (value, credential) => identifier(credential) && value.includes(credential)
 
 /** Pure catalog read: the caller supplies the credential and the transport. */
 export async function discoverProviderModels({ provider, apiKey, accessToken, fetch }) {
   const chatgpt = provider?.auth === 'chatgpt'
+  const credential = chatgpt ? accessToken : apiKey
   let response
   try {
     // A base URL without the trailing slash would resolve 'models' against its last path segment.
     const url = chatgpt ? chatgptCatalog : new URL('models', provider.baseUrl.replace(/\/?$/, '/'))
     response = await fetch(url, {
-      headers: { authorization: `Bearer ${chatgpt ? accessToken : apiKey}`, accept: 'application/json' },
+      headers: { authorization: `Bearer ${credential}`, accept: 'application/json' },
     })
   } catch { return refusal('unreachable') }
   if (!response.ok) return refusal(response.status === 401 || response.status === 403 ? 'unauthorized' : 'unreachable')
   let body
   try { body = await response.json() } catch { return refusal('invalid-catalog') }
+  let candidates
   if (chatgpt) {
     if (!record(body) || !Array.isArray(body.models)) return refusal('invalid-catalog')
-    if (body.models.some(model => !record(model) || !identifier(model.slug))) return refusal('invalid-catalog')
-    return { ok: true, candidates: body.models.filter(model => model.visibility === 'list')
-      .map(model => ({ model: model.slug, name: identifier(model.display_name) ? model.display_name : model.slug })) }
+    const listed = body.models.filter(model => record(model) && model.visibility === 'list')
+    // A hidden model is never offered, so only a listed one needs a name worth displaying.
+    if (listed.some(model => !identifier(model.slug) || !identifier(model.display_name))) return refusal('invalid-catalog')
+    candidates = listed.map(model => ({ model: model.slug, name: model.display_name }))
+  } else {
+    if (!record(body) || !Array.isArray(body.data) || body.data.some(model => !record(model) || !identifier(model.id))) {
+      return refusal('invalid-catalog')
+    }
+    candidates = body.data.map(model => ({ model: model.id, name: model.id }))
   }
-  if (!record(body) || !Array.isArray(body.data) || body.data.some(model => !record(model) || !identifier(model.id))) {
+  if (candidates.some(({ model, name }) => echoes(model, credential) || echoes(name, credential))) {
     return refusal('invalid-catalog')
   }
-  return { ok: true, candidates: body.data.map(model => ({ model: model.id, name: model.id })) }
+  return { ok: true, candidates }
 }

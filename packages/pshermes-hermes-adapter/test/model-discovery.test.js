@@ -28,11 +28,37 @@ test('discovery lists chatgpt models filtered by visibility', async () => {
     { slug: 'sol', display_name: 'Sol', visibility: 'list' },
     { slug: 'hidden-model', display_name: 'Hidden', visibility: 'hidden' },
   ] }) } }
-  const chatgpt = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  const chatgpt = { baseUrl: 'https://ignored.invalid/v2', api: 'openai-responses', auth: 'chatgpt' }
   const result = await discoverProviderModels({ provider: chatgpt, accessToken: 'token-1', fetch })
   assert.deepEqual(result, { ok: true, candidates: [{ model: 'sol', name: 'Sol' }] })
   assert.equal(seen[0].url, 'https://api.openai.com/v1/models')
   assert.equal(seen[0].init.headers.authorization, 'Bearer token-1')
+})
+
+test('discovery refuses a catalog that echoes the supplied credential', async () => {
+  const apiKey = 'sk-live-credential-9f3'
+  const keyed = await discoverProviderModels({ provider, apiKey,
+    fetch: catalog({ data: [{ id: 'm1' }, { id: `echo-${apiKey}` }] }) })
+  assert.deepEqual(keyed, { ok: false, reason: 'invalid-catalog' })
+  assert.equal(JSON.stringify(keyed).includes(apiKey), false)
+  const accessToken = 'siwc-access-token-77c'
+  const chatgpt = { baseUrl: 'https://ignored.invalid/v2', api: 'openai-responses', auth: 'chatgpt' }
+  const tokened = await discoverProviderModels({ provider: chatgpt, accessToken,
+    fetch: catalog({ models: [{ slug: 'sol', display_name: `Sol ${accessToken}`, visibility: 'list' }] }) })
+  assert.deepEqual(tokened, { ok: false, reason: 'invalid-catalog' })
+  assert.equal(JSON.stringify(tokened).includes(accessToken), false)
+})
+
+test('discovery requires a usable display name only for listed chatgpt models', async () => {
+  const chatgpt = { baseUrl: 'https://ignored.invalid/v2', api: 'openai-responses', auth: 'chatgpt' }
+  const hidden = await discoverProviderModels({ provider: chatgpt, accessToken: 'token-1',
+    fetch: catalog({ models: [{ slug: 'hidden-model', visibility: 'hidden' }, { slug: 'sol', display_name: 'Sol', visibility: 'list' }] }) })
+  assert.deepEqual(hidden, { ok: true, candidates: [{ model: 'sol', name: 'Sol' }] })
+  for (const displayName of [undefined, '', 42]) {
+    const listed = await discoverProviderModels({ provider: chatgpt, accessToken: 'token-1',
+      fetch: catalog({ models: [{ slug: 'sol', display_name: displayName, visibility: 'list' }] }) })
+    assert.deepEqual(listed, { ok: false, reason: 'invalid-catalog' })
+  }
 })
 
 test('discovery maps upstream auth failures to a fixed refusal copy', async () => {
