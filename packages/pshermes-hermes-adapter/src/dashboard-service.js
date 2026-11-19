@@ -8,7 +8,8 @@ import { publishedConfigurationIdentity, applyRunningError, applyBusyError } fro
 import { prepareModelConfiguration, publishModelConfiguration, runtimeTargets } from './model-configuration.js'
 import { validateNativeConfiguration } from './native-model-validation.js'
 import { withPendingWriter } from './pending-holds.js'
-import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders } from './readiness.js'
+import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders, foreignProfileRefusal,
+  sameLocation } from './readiness.js'
 import { addProvider, writeProviderSecret, addModel, updateModel, removeModel, setRuntimeDefault,
   saveRegistry, readDashboardState } from './dashboard-registry.js'
 
@@ -27,16 +28,16 @@ const changedOwnFiles = (plan, harness) => {
   const owned = new Set(runtimeTargets(plan.targets)[harness].map(file => resolve(file).toLowerCase()))
   return plan.writes.some(({ file, content, before }) => content !== before && owned.has(resolve(file).toLowerCase()))
 }
-const samePath = (left, right) => process.platform === 'win32'
-  ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right)
 // The first publication is only offered where nothing is published yet or the projection drifted.
 const setupStates = ['uninitialized', 'stale']
+
 const setupCopies = {
   // The copy the dashboard already shows to a signed-out owner; a ChatGPT route cannot publish first.
   signIn: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。',
   hermesRunning: 'Hermes is already running; stop it explicitly before generating configuration.',
   defect: 'Configuration cannot be prepared. Check models.yml and .env, then try again.',
-  foreignProfile: 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.',
+  // Refused by the live apply too, so both routes name the same condition with the same words.
+  foreignProfile: foreignProfileRefusal,
   foreignHermesHome: 'The Hermes directory is not this machine\'s Hermes home; no second installation may be configured.',
   publication: 'Configuration publication did not complete; inspect the native files and pending state before retrying.',
 }
@@ -152,9 +153,9 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
   const setupLocations = liveLocations ?? {}
   const foreignLocation = plan => {
     const dsh = setupLocations.profilePatch
-    if (dsh !== undefined && !samePath(plan.registry.runtimes.dsh.configFile, dsh)) return setupCopies.foreignProfile
+    if (dsh !== undefined && !sameLocation(plan.registry.runtimes.dsh.configFile, dsh)) return setupCopies.foreignProfile
     const hermes = setupLocations.hermesHome ?? liveHermesHome()
-    if (!samePath(plan.registry.runtimes.hermes.directory, hermes)) return setupCopies.foreignHermesHome
+    if (!sameLocation(plan.registry.runtimes.hermes.directory, hermes)) return setupCopies.foreignHermesHome
     return undefined
   }
   const publishSequence = async () => {

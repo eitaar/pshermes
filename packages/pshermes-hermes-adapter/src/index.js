@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
-import { createApplyEngine, publishedConfigurationIdentity } from './apply-engine.js'
+import { createApplyEngine, liveRefusedCode, publishedConfigurationIdentity } from './apply-engine.js'
 import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
@@ -15,7 +15,7 @@ import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
+import { createConfigurationSnapshot, allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 import { openHostAdmissions } from './native-auth.js'
 import { guardDshAdmission, installDshAuthentication, installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
@@ -23,7 +23,8 @@ import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
 import { readPending, clearPending, admissionHoldMessage, raiseStartupDrift } from './pending-holds.js'
-import { defaultModelRegistryDir, readinessOf, orUndefined, referencedChatgptProviders } from './readiness.js'
+import { defaultModelRegistryDir, readinessOf, orUndefined, referencedChatgptProviders, foreignProfileRefusal,
+  sameLocation } from './readiness.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -35,19 +36,54 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
  * dsh's two volatile namespaces are settings rows, so a live Apply writes them through the Host's
  * settings service rather than its profile bytes. The service resolves only on a profile-backed
  * Host, so it is looked up per apply: a required inject would deadlock every other mount.
- * Reported success is the seam write itself; whether a ChatGPT model thereby became reachable is
- * not knowable from here.
  */
-export const liveDshSettingsApply = async (ctx, { providers, default: configured }) => {
+export const liveDshSettingsApply = async (ctx, { providers, default: configured }, { plan, admitChatgpt } = {}) => {
   // An unprojected namespace is not an empty one: the plan has no live path, so neither does this.
   if (providers === undefined || configured === undefined) return 'fallback'
+  // The seam persists to the running profile's patch, so a plan aimed at another file would rewrite
+  // a foreign profile's rows. Setup's own live-location check refuses that; this is the same test.
+  const running = ctx.get?.('profileContext')?.patchPath
+  if (running !== undefined && plan?.registry?.runtimes?.dsh?.configFile !== undefined
+    && !sameLocation(plan.registry.runtimes.dsh.configFile, running)) {
+    throw Object.assign(new Error(foreignProfileRefusal), { code: liveRefusedCode })
+  }
+  // Admission hooks install at boot only. A plan that introduces dsh's first ChatGPT model onto a
+  // Host that never installed the gate cannot admit it live, so the honest answer is a restart.
+  if (admitChatgpt === false) return 'fallback'
   const settings = ctx.get('settings')
   if (settings === undefined) return 'fallback'
-  // Unconditional, because the registry is the authority: the replace passes no expected revision
-  // and reconstructs none.
-  await settings.replace('llm-pi-ai', { providers }, undefined)
-  await settings.replace('agent-default-model', configured, undefined)
+  // Both namespaces are read before either write: the SDK detects a conflict only against a
+  // supplied revision, and a native edit between the two edits is exactly that case.
+  const revisions = new Map((await settings.describe?.() ?? []).map(row => [row.ns, row.revision]))
+  await settings.replace('llm-pi-ai', { providers }, revisions.get('llm-pi-ai'))
+  try {
+    await settings.replace('agent-default-model', configured, revisions.get('agent-default-model'))
+    await verifyDshRegistration(ctx.get('llm'), providers)
+  } catch (error) {
+    // dsh has serialized the first namespace into its own profile: no rollback undoes that, so the
+    // refusal still has to disclose written state.
+    error.landed = true
+    throw error
+  }
   return 'applied'
+}
+
+/**
+ * The routes dsh's registry actually serves after the seam write. A resolved replace proves the
+ * write, not that dsh adopted it: llm-pi-ai catches a route conflict, logs it and keeps the previous
+ * registration, so the registry itself has to read back. An empty model list is the adapter saying
+ * it could not resolve a credential, not that the route is gone, so only a non-empty list is judged.
+ */
+async function verifyDshRegistration(llm, providers) {
+  const registered = new Set((llm?.listProviders?.() ?? []).map(provider => provider.id))
+  const missing = Object.keys(providers).filter(provider => !registered.has(provider))
+  if (missing.length) throw new Error(`Model configuration: dsh registration is missing providers: ${missing.join(', ')}`)
+  for (const [provider, body] of Object.entries(providers)) {
+    const listed = new Set((await llm.listModels(provider)).map(model => model.id))
+    if (listed.size === 0) continue
+    const lacking = (body.models ?? []).map(model => model.id).filter(id => !listed.has(id))
+    if (lacking.length) throw new Error(`Model configuration: dsh registration is missing models for ${provider}: ${lacking.join(', ')}`)
+  }
 }
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
@@ -87,6 +123,14 @@ export async function apply(ctx, config = {}) {
   // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
   if (readiness.state === 'stale') await raiseStartupDrift(registryDirectory)
   const pendingHold = harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
+  // Every admission shares one gate, dsh's included: an apply in flight refuses new work instead of
+  // letting it read the slice it is about to replace. Resolved late, because the engine needs the
+  // snapshot and the snapshot needs this mount.
+  const holdGate = async harness => {
+    if (applyEngine?.admissionHold) return applyEngine.admissionHold
+    const hold = await pendingHold(harness)
+    return applyEngine?.admissionHold ?? hold
+  }
   let authority
   const dshActivation = (await readPending(registryDirectory)).dshActivation
   let dshActivationVerified = false
@@ -111,7 +155,7 @@ export async function apply(ctx, config = {}) {
       ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
       // A hold refuses streams, not credential resolution, so a stale mount must not be able to
       // answer an unadopted key through the override: no projection means no central answer.
-      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate: pendingHold, mappings: dshMappings,
+      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings,
         environments: readiness.state === 'active' ? dshEnvironment : undefined })
       ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
       dshGated = true
@@ -123,7 +167,7 @@ export async function apply(ctx, config = {}) {
   const dshKeysProjected = Object.keys(snapshot.activeFor('dsh').dshEnvironment).length > 0
   if (!dshGated && readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
   // An install with no managed credential has no authority hook, so its holds need their own listener.
-  if (!dshGated) installDshHoldGate(ctx, pendingHold)
+  if (!dshGated) installDshHoldGate(ctx, holdGate)
   const piConfig = config.pi
   config = { ...config, get pi() {
     const current = snapshot.current
@@ -155,7 +199,11 @@ export async function apply(ctx, config = {}) {
   const inheritedHermes = pendingAtStartup(mappings)
   const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
   const applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
-    deps: { liveDshApply: sections => liveDshSettingsApply(ctx, sections), restartHermesBackend, verifyPiSpawn: route => {
+    deps: { liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan,
+      // Admission hooks install at boot only; a Host that booted without any managed dsh model has
+      // no gate, and nothing here may fabricate one mid-apply.
+      admitChatgpt: dshGated || !(plan?.entries?.dsh ?? []).some(needsManagedAuthentication) }),
+    restartHermesBackend, verifyPiSpawn: route => {
       // The route is the plan this apply published, supplied by the engine: reading the snapshot
       // here would verify a default the apply just replaced.
       if (!route) return false
@@ -175,12 +223,6 @@ export async function apply(ctx, config = {}) {
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
   installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine, ready, dshEntry, liveLocations })
-  // Conversation creation shares the refusal message; dsh keeps its original pending-only gate.
-  const holdGate = async harness => {
-    if (applyEngine.admissionHold) return applyEngine.admissionHold
-    const hold = await pendingHold(harness)
-    return applyEngine.admissionHold ?? hold
-  }
   // The managed route uses a native provider row in the user's own home and ambient environment.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()

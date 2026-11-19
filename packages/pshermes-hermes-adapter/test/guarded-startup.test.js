@@ -427,14 +427,22 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
 
 test('liveDshApply writes both dsh namespaces through the host settings service and reports fallback when absent', async () => {
   const { liveDshSettingsApply } = await import('../src/index.js')
-  const providers = { river: { baseURL: 'https://river.invalid/v1', api: 'openai-completions' } }
+  const providers = { river: { baseURL: 'https://river.invalid/v1', api: 'openai-completions',
+    models: [{ id: 'basic' }] } }
   const replaced = []
-  const settings = { replace: async (...args) => { replaced.push(args) } }
-  assert.equal(await liveDshSettingsApply({ get: name => name === 'settings' ? settings : undefined },
-    { providers, default: { provider: 'river', model: 'basic' } }), 'applied')
-  assert.deepEqual(replaced, [['llm-pi-ai', { providers }, undefined],
-    ['agent-default-model', { provider: 'river', model: 'basic' }, undefined]],
-  'each namespace is replaced wholesale with the plan\'s own projected body, unconditionally')
+  const settings = {
+    // Both revisions are read before either write, so a native edit between them is detectable.
+    describe: async () => [{ ns: 'llm-pi-ai', revision: 7 }, { ns: 'agent-default-model', revision: 2 }],
+    replace: async (...args) => { replaced.push(args) },
+  }
+  // dsh's own registry is the evidence the write was adopted: a replaced row is not a served route.
+  const llm = { listProviders: () => [{ id: 'river' }],
+    listModels: async provider => provider === 'river' ? [{ id: 'basic' }] : [] }
+  const ctx = { get: name => ({ settings, llm })[name] }
+  assert.equal(await liveDshSettingsApply(ctx, { providers, default: { provider: 'river', model: 'basic' } }), 'applied')
+  assert.deepEqual(replaced, [['llm-pi-ai', { providers }, 7],
+    ['agent-default-model', { provider: 'river', model: 'basic' }, 2]],
+  'each namespace is replaced wholesale with the plan\'s own projected body and the revision it was read at')
   // A Host without the settings service (no dsh-base, or not booted from a profile) has no live path.
   assert.equal(await liveDshSettingsApply({ get: () => undefined }, { providers, default: { provider: 'river', model: 'basic' } }),
     'fallback')
@@ -451,9 +459,50 @@ test('a live dsh apply reports a namespace the plan does not project as a fallba
   assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: undefined }), 'fallback')
   assert.deepEqual([consulted, replaced], [0, 0], 'a fallback writes nothing and reads nothing')
   // The engine classifies the failure (conflict ⇒ refusal, anything else ⇒ failed live apply).
-  const failure = Object.assign(new Error('settings/conflict'), { code: 'settings/conflict' })
-  await assert.rejects(liveDshSettingsApply({ get: () => ({ replace: async () => { throw failure } }) },
+  const failure = Object.assign(new Error('settings namespace "llm-pi-ai" changed since it was read'), { code: 'SETTINGS_CONFLICT' })
+  const replacing = { get: name => name === 'settings' ? { replace: async () => { throw failure } } : undefined }
+  await assert.rejects(liveDshSettingsApply(replacing,
     { providers: {}, default: { provider: 'river', model: 'basic' } }), error => error === failure)
+})
+
+test('a live dsh apply refuses a plan aimed at another profile before writing anything', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  const replaced = []
+  const ctx = { get: name => name === 'settings' ? { describe: async () => [], replace: async (...args) => { replaced.push(args) } }
+    : name === 'profileContext' ? { patchPath: join('somewhere', 'else', 'cordis.patch.yml') } : undefined }
+  const plan = { registry: { runtimes: { dsh: { configFile: join('this', 'profile', 'cordis.patch.yml') } } } }
+  // The seam persists to the running profile, so this plan would rewrite a foreign profile's rows.
+  await assert.rejects(liveDshSettingsApply(ctx, { providers: {}, default: { provider: 'river', model: 'basic' } }, { plan }),
+    { code: 'pshermes/live-refused' })
+  assert.deepEqual(replaced, [], 'a refusal writes nothing')
+  // The same file named two ways is the same profile, so a matching target goes ahead.
+  assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: { provider: 'river', model: 'basic' } },
+    { plan: { registry: { runtimes: { dsh: { configFile: join('somewhere', 'else', '.', 'cordis.patch.yml') } } } } }), 'applied')
+})
+
+test('a live dsh apply falls back rather than adopt a ChatGPT model this Host never gated', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  let replaced = 0
+  const ctx = { get: () => ({ replace: async () => { replaced++ } }) }
+  // Admission hooks install at boot; nothing may fabricate one mid-apply, so the owner is told to restart.
+  assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: { provider: 'river', model: 'basic' } },
+    { admitChatgpt: false }), 'fallback')
+  assert.equal(replaced, 0, 'a fallback writes nothing')
+})
+
+test('a live dsh apply reports the plan failed when dsh did not adopt the registration', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  // llm-pi-ai catches a route conflict, logs it and keeps the old registration, so a resolved
+  // replace is not evidence of adoption: the registry itself has to answer.
+  const sections = { providers: { river: { models: [{ id: 'basic' }] } }, default: { provider: 'river', model: 'basic' } }
+  const ctxWith = llm => ({ get: name => ({ settings: { describe: async () => [], replace: async () => {} }, llm })[name] })
+  await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [], listModels: async () => [] }), sections),
+    { message: /dsh registration is missing providers: river/ })
+  await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [{ id: 'other' }] }),
+    sections), { message: /dsh registration is missing models for river: basic/ })
+  // An empty model list is the adapter failing to resolve a credential, not a missing route.
+  assert.equal(await liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [] }),
+    sections), 'applied')
 })
 
 test('the dsh settings service is resolved per apply rather than injected', async () => {
@@ -461,6 +510,6 @@ test('the dsh settings service is resolved per apply rather than injected', asyn
   // Only a profile-backed Host provides it; a required inject would deadlock every other mount.
   assert.equal(inject.includes('settings'), false)
   const source = await fs.readFile(new URL('../src/index.js', import.meta.url), 'utf8')
-  assert.ok(source.includes('liveDshApply: sections => liveDshSettingsApply(ctx, sections)'),
-    'the apply engine live-applies dsh through the settings seam')
+  assert.ok(source.includes('liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan,'),
+    'the apply engine live-applies dsh through the settings seam, handing it the plan it is applying')
 })

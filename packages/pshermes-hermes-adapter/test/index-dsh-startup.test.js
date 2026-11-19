@@ -330,7 +330,7 @@ test('index dsh startup sends a signed-out chatgpt install to the dashboard', as
   assert.deepEqual(services.map(deps => deps.ready), [{ state: 'uninitialized' }])
 })
 
-test('installed apply lease is shared by Hermes and Pi admissions, never dsh or legacy mounts', async t => {
+test('installed apply lease is shared by Hermes, Pi and dsh admissions, never legacy mounts', async t => {
   const f = await fixture(t)
   const services = [], mounts = [], captures = []
   let dshGate
@@ -348,7 +348,8 @@ test('installed apply lease is shared by Hermes and Pi admissions, never dsh or 
       assert.equal(mounts[i].applyEngine, managed)
       assert.match((await captures[i].holdGate(name)).message, /wait for the apply to finish/i)
     }
-    assert.equal(await dshGate('dsh'), undefined)
+    // dsh shares the same lease: a stream admitted mid-apply would answer from the slice being replaced.
+    assert.match((await dshGate('dsh')).message, /wait for the apply to finish/i)
   } finally { await apply }
   const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-default-dir-'))
   t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
