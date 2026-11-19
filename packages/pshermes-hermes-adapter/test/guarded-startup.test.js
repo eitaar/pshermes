@@ -424,3 +424,43 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
     'refused requests must preserve the exact old credential tuple')
   }
 })
+
+test('liveDshApply writes both dsh namespaces through the host settings service and reports fallback when absent', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  const providers = { river: { baseURL: 'https://river.invalid/v1', api: 'openai-completions' } }
+  const replaced = []
+  const settings = { replace: async (...args) => { replaced.push(args) } }
+  assert.equal(await liveDshSettingsApply({ get: name => name === 'settings' ? settings : undefined },
+    { providers, default: { provider: 'river', model: 'basic' } }), 'applied')
+  assert.deepEqual(replaced, [['llm-pi-ai', { providers }, undefined],
+    ['agent-default-model', { provider: 'river', model: 'basic' }, undefined]],
+  'each namespace is replaced wholesale with the plan\'s own projected body, unconditionally')
+  // A Host without the settings service (no dsh-base, or not booted from a profile) has no live path.
+  assert.equal(await liveDshSettingsApply({ get: () => undefined }, { providers, default: { provider: 'river', model: 'basic' } }),
+    'fallback')
+  assert.equal(await liveDshSettingsApply({ get: () => ({ replace: async () => {} }) }, { providers, default: undefined }),
+    'fallback')
+})
+
+test('a live dsh apply reports a namespace the plan does not project as a fallback and a failed replace as a throw', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  let consulted = 0, replaced = 0
+  const ctx = { get: () => { consulted++; return { replace: async () => { replaced++ } } } }
+  // An unprojected namespace is not an empty one: writing it would erase the owner's managed rows.
+  assert.equal(await liveDshSettingsApply(ctx, { providers: undefined, default: { provider: 'river', model: 'basic' } }), 'fallback')
+  assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: undefined }), 'fallback')
+  assert.deepEqual([consulted, replaced], [0, 0], 'a fallback writes nothing and reads nothing')
+  // The engine classifies the failure (conflict ⇒ refusal, anything else ⇒ failed live apply).
+  const failure = Object.assign(new Error('settings/conflict'), { code: 'settings/conflict' })
+  await assert.rejects(liveDshSettingsApply({ get: () => ({ replace: async () => { throw failure } }) },
+    { providers: {}, default: { provider: 'river', model: 'basic' } }), error => error === failure)
+})
+
+test('the dsh settings service is resolved per apply rather than injected', async () => {
+  const { inject } = await import('../src/index.js')
+  // Only a profile-backed Host provides it; a required inject would deadlock every other mount.
+  assert.equal(inject.includes('settings'), false)
+  const source = await fs.readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.ok(source.includes('liveDshApply: sections => liveDshSettingsApply(ctx, sections)'),
+    'the apply engine live-applies dsh through the settings seam')
+})

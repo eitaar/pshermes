@@ -31,6 +31,25 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
   'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments',
   'sessionProjections']
 
+/**
+ * dsh's two volatile namespaces are settings rows, so a live Apply writes them through the Host's
+ * settings service rather than its profile bytes. The service resolves only on a profile-backed
+ * Host, so it is looked up per apply: a required inject would deadlock every other mount.
+ * Reported success is the seam write itself; whether a ChatGPT model thereby became reachable is
+ * not knowable from here.
+ */
+export const liveDshSettingsApply = async (ctx, { providers, default: configured }) => {
+  // An unprojected namespace is not an empty one: the plan has no live path, so neither does this.
+  if (providers === undefined || configured === undefined) return 'fallback'
+  const settings = ctx.get('settings')
+  if (settings === undefined) return 'fallback'
+  // Unconditional, because the registry is the authority: a concurrent hand edit shows up as drift
+  // in the next plan's comparison rather than as a revision this apply has to reconstruct.
+  await settings.replace('llm-pi-ai', { providers }, undefined)
+  await settings.replace('agent-default-model', configured, undefined)
+  return 'applied'
+}
+
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
   // Resolved once, before anything acquires state on it: an empty value names nothing and a
@@ -136,7 +155,7 @@ export async function apply(ctx, config = {}) {
   const inheritedHermes = pendingAtStartup(mappings)
   const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
   const applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
-    deps: { restartHermesBackend, verifyPiSpawn: route => {
+    deps: { liveDshApply: sections => liveDshSettingsApply(ctx, sections), restartHermesBackend, verifyPiSpawn: route => {
       // The route is the plan this apply published, supplied by the engine: reading the snapshot
       // here would verify a default the apply just replaced.
       if (!route) return false
