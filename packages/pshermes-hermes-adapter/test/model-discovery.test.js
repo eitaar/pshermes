@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { discoverProviderModels, discoveryCopies } from '../src/model-discovery.js'
+
+const provider = { baseUrl: 'https://x/v1', api: 'openai-completions', apiKeyEnv: 'KEY' }
+const catalog = body => async () => ({ ok: true, status: 200, json: async () => body })
+
+test('discovery composes the catalog URL for trailing-slash variants', async () => {
+  const seen = []
+  const fetch = async (url, init) => { seen.push({ url: String(url), init }); return { ok: true, status: 200, json: async () => ({ data: [] }) } }
+  for (const baseUrl of ['https://x/v1', 'https://x/v1/']) {
+    await discoverProviderModels({ provider: { ...provider, baseUrl }, apiKey: 'key-1', fetch })
+  }
+  assert.deepEqual(seen.map(call => call.url), ['https://x/v1/models', 'https://x/v1/models'])
+})
+
+test('discovery lists api-key provider models from an OpenAI-shaped catalog', async () => {
+  const seen = []
+  const fetch = async (url, init) => { seen.push(init); return { ok: true, status: 200, json: async () => ({ data: [{ id: 'm1' }, { id: 'm2' }] }) } }
+  const result = await discoverProviderModels({ provider, apiKey: 'key-1', fetch })
+  assert.deepEqual(result, { ok: true, candidates: [{ model: 'm1', name: 'm1' }, { model: 'm2', name: 'm2' }] })
+  assert.equal(seen[0].headers.authorization, 'Bearer key-1')
+})
+
+test('discovery lists chatgpt models filtered by visibility', async () => {
+  const seen = []
+  const fetch = async (url, init) => { seen.push({ url: String(url), init }); return { ok: true, status: 200, json: async () => ({ models: [
+    { slug: 'sol', display_name: 'Sol', visibility: 'list' },
+    { slug: 'hidden-model', display_name: 'Hidden', visibility: 'hidden' },
+  ] }) } }
+  const chatgpt = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  const result = await discoverProviderModels({ provider: chatgpt, accessToken: 'token-1', fetch })
+  assert.deepEqual(result, { ok: true, candidates: [{ model: 'sol', name: 'Sol' }] })
+  assert.equal(seen[0].url, 'https://api.openai.com/v1/models')
+  assert.equal(seen[0].init.headers.authorization, 'Bearer token-1')
+})
+
+test('discovery maps upstream auth failures to a fixed refusal copy', async () => {
+  for (const status of [401, 403]) {
+    const fetch = async () => ({ ok: false, status, json: async () => ({ error: 'upstream-rejected-key-1' }) })
+    const result = await discoverProviderModels({ provider, apiKey: 'key-1', fetch })
+    assert.deepEqual(result, { ok: false, reason: 'unauthorized' })
+    assert.equal(JSON.stringify(result).includes('upstream-rejected-key-1'), false)
+  }
+  assert.equal(discoveryCopies.unauthorized, '候補の取得に失敗しました。資格が拒否されました')
+})
+
+test('discovery refuses non-OpenAI-shaped catalog responses without echoing them', async () => {
+  const html = async () => new Response('<html><body>not-a-catalog-secret-body</body></html>', { status: 200, headers: { 'content-type': 'text/html' } })
+  const result = await discoverProviderModels({ provider, apiKey: 'key-1', fetch: html })
+  assert.deepEqual(result, { ok: false, reason: 'invalid-catalog' })
+  assert.equal(JSON.stringify(result).includes('not-a-catalog-secret-body'), false)
+  assert.deepEqual(await discoverProviderModels({ provider, apiKey: 'key-1', fetch: catalog({ data: 'not-a-list' }) }),
+    { ok: false, reason: 'invalid-catalog' })
+})
+
+test('discovery maps network failures to unreachable', async () => {
+  const fetch = async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND x'), { code: 'ENOTFOUND' }) }
+  assert.deepEqual(await discoverProviderModels({ provider, apiKey: 'key-1', fetch }), { ok: false, reason: 'unreachable' })
+  const upstream = async () => ({ ok: false, status: 500, json: async () => ({ error: 'upstream-internal' }) })
+  assert.deepEqual(await discoverProviderModels({ provider, apiKey: 'key-1', fetch: upstream }), { ok: false, reason: 'unreachable' })
+})
