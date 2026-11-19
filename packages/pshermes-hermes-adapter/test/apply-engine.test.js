@@ -8,6 +8,7 @@ import { readPending, setPending } from '../src/pending-holds.js'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDashboardService } from '../src/dashboard-service.js'
+import { foreignProfileRefusal } from '../src/readiness.js'
 import { stringify } from 'yaml'
 
 async function fixture(t, overrides = {}) {
@@ -595,4 +596,33 @@ test('dashboard apply route still answers a landed-then-failed settings conflict
   assert.equal(status, 500, 'a landed write is a failure, never a refusal')
   assert.deepEqual(body, { error: 'Configuration operation failed. Check the configuration and try again.', committed: true })
   assert.equal(body.refused, undefined)
+})
+
+// I4's missing regression: the real path-check seam, the real engine and the real /apply handler.
+// A plan aimed at another profile must reach the owner as a 409 refusal in its own fixed copy.
+test('dashboard apply route answers a foreign-profile plan as a 409 refusal before any write', async t => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  const replaced = []
+  // Only `profileContext` is the running profile's identity; the settings row is never reached,
+  // because the plan's own dsh target is another file.
+  const ctx = { get: name => name === 'profileContext' ? { patchPath: join('/elsewhere', 'profiles', 'web', 'cordis.patch.yml') }
+    : name === 'settings' ? { describe: async () => [], replace: async (...args) => { replaced.push(args) } } : undefined }
+  // The seam compares the plan's dsh target to the running profile, so the plan has to name one.
+  const f = await fixture(t, {
+    liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan, admitChatgpt: true }),
+    prepare: async () => ({ ...f.fresh, registry: { runtimes: { dsh: { configFile: join('/this', 'profile', 'cordis.patch.yml') } } } }),
+  })
+  const registered = new Map()
+  installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) { registered.set(route.path, route) } } } },
+    { directory: f.directory, applyEngine: f.engine }, { createAuth: async () => assert.fail('no auth route requested') })
+  const response = await registered.get('/api/pshermes/dashboard/apply').fetch(new Request('http://localhost/api/pshermes/dashboard/apply', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }))
+  const status = response.status
+  const body = await response.json()
+  assert.equal(status, 409, `a refusal before any write is not a failure (${JSON.stringify(body)})`)
+  assert.deepEqual(body, { error: foreignProfileRefusal, refused: true }, 'the seam own copy, not a generic or busy one')
+  assert.deepEqual(replaced, [], 'no settings row was replaced')
+  assert.deepEqual(f.calls, [], 'nothing was published raw either')
+  assert.equal((await readPending(f.directory)).holds.dsh, 'credential', 'the refused apply kept its hold')
+  assert.equal(f.snapshot.current.hermesEnvironment.KEY, 'old', 'and the active slice is unchanged')
 })

@@ -123,13 +123,18 @@ test('dsh credential hold refuses stream admission before authority or native di
 
 // C1, the reverse direction: a stream that already passed admission is work the apply lease
 // excludes, so an apply starting afterwards refuses instead of publishing under it.
-const engagementEngine = () => createApplyEngine({ directory: '/unused',
-  snapshot: { current: {}, swap() {}, activate() {} },
-  deps: { isIdle: async () => true, prepare: async () => ({ writes: [] }), publish: async () => {},
-    restartHermesBackend: async () => ({ ok: true }) } })
+// The engine is real, so its side effects are too: a controlled apply still stages its pending
+// evidence, which belongs to a directory this test owns and removes.
+const engagementEngine = async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-engagement-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  return createApplyEngine({ directory, snapshot: { current: {}, swap() {}, activate() {} },
+    deps: { isIdle: async () => true, prepare: async () => ({ writes: [] }), publish: async () => {},
+      restartHermesBackend: async () => ({ ok: true }) } })
+}
 
 test('a managed dsh stream holds the apply lease for its whole duration', async t => {
-  const engine = engagementEngine()
+  const engine = await engagementEngine(t)
   let staged
   const admitted = Promise.withResolvers()
   const resume = Promise.withResolvers()
@@ -152,7 +157,7 @@ test('a managed dsh stream holds the apply lease for its whole duration', async 
 })
 
 test('a managed dsh stream releases the lease when it throws or is cancelled early', async t => {
-  const engine = engagementEngine()
+  const engine = await engagementEngine(t)
   const failing = requestFixture(t, () => assert.fail('unused transport'), undefined, async () => null, new Map(), undefined, () => engine)
   await assert.rejects(drain(failing.stream(async function* () {
     assert.equal(engine.busy, true)
@@ -168,7 +173,7 @@ test('a managed dsh stream releases the lease when it throws or is cancelled ear
 })
 
 test('an API-key-only dsh stream also holds the apply lease', async t => {
-  const engine = engagementEngine()
+  const engine = await engagementEngine(t)
   let stream, dispose
   const ctx = { get: () => undefined, on: (_event, callback) => { stream = callback; return () => {} },
     effect: setup => { dispose = setup() } }
@@ -190,8 +195,75 @@ test('an API-key-only dsh stream also holds the apply lease', async t => {
   assert.equal(engine.admissionHold, undefined)
 })
 
+// C1 at the mount boundary: index.js exposes both listeners before the engine is constructed, so a
+// stream can begin while the getter still has nothing to hand out. Such a stream outlives the mount
+// and would never register against the engine that arrives, so it must not be admitted at all.
+test('an API-key dsh stream refuses admission while the supplied engine getter is not ready, then admits', async t => {
+  let engine, stream, dispose
+  const ctx = { get: () => undefined, on: (_event, callback) => { stream = callback; return () => {} },
+    effect: setup => { dispose = setup() } }
+  installDshHoldGate(ctx, async () => null, () => engine)
+  t.after(() => dispose())
+  let dispatched = false
+  await assert.rejects(drain(stream({ provider: 'river', model: 'basic' }, async function* () {
+    dispatched = true
+    yield { type: 'text', text: 'unleased' }
+  })), { code: 'auth/admission-required' })
+  assert.equal(dispatched, false, 'an unleased stream never reaches the native chain')
+  // Readiness arrives by construction; the same listener then admits under the real lease.
+  engine = await engagementEngine(t)
+  const admitted = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const turn = drain(stream({ provider: 'river', model: 'basic' }, async function* () {
+    admitted.resolve()
+    await resume.promise
+    yield { type: 'text', text: 'held' }
+  }))
+  await admitted.promise
+  assert.equal(engine.busy, true, 'the retry holds the lease for the stream it admitted')
+  resume.resolve()
+  await turn
+  assert.equal(engine.busy, false)
+  // A legacy mount supplies no getter at all: it has no engine to be unready, so it keeps admitting.
+  let legacyStream, legacyDispose
+  installDshHoldGate({ get: () => undefined, on: (_event, callback) => { legacyStream = callback; return () => {} },
+    effect: setup => { legacyDispose = setup() } }, async () => null)
+  t.after(() => legacyDispose())
+  for await (const _ of legacyStream({ provider: 'river', model: 'basic' },
+    async function* () { yield { type: 'text', text: 'legacy' } })) { dispatched = true }
+  assert.equal(dispatched, true, 'an engine-less mount is still admitted')
+})
+
+test('a managed dsh stream refuses admission while the supplied engine getter is not ready, then admits', async t => {
+  let engine, stream, dispose
+  const reads = [], holds = []
+  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) },
+    sessions: { get: () => ({ header: { cwd: '/private-workspace' } }) } }
+  installDshAuthentication({ get: key => services[key],
+    on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() } },
+  { models: () => { reads.push('models'); return ['fixture-model'] }, isAgentLoopRequest: () => true,
+    holdGate: async () => { holds.push('dsh'); return null },
+    authority: { admit: async () => ({ accessToken: 'fixture-private-access' }),
+      binding: async () => ({ clientId: 'fixture-client', subject: 'fixture-subject' }) },
+    mappings: queuedMappings({ views: () => [], rememberView: async () => {} }), applyEngine: () => engine })
+  t.after(() => dispose())
+  let dispatched = false
+  const turn = () => drain(stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session' },
+    async function* () { dispatched = true }))
+  // Refused synchronously, before the model list, the persisted hold or any authority call.
+  await assert.rejects(turn(), { code: 'auth/admission-required' })
+  assert.deepEqual(reads, [], 'the active slice was never consulted for an unleased stream')
+  assert.deepEqual(holds, [], 'the persisted hold was not consulted either')
+  assert.equal(dispatched, false)
+  engine = await engagementEngine(t)
+  await turn()
+  assert.deepEqual(reads, ['models'])
+  assert.equal(dispatched, true, 'the retry is admitted and dispatched')
+  assert.equal(engine.busy, false)
+})
+
 test('a dsh stream refuses before reading the model list, while an apply holds the lease or a hold stands', async t => {
-  const engine = engagementEngine()
+  const engine = await engagementEngine(t)
   let stream, dispose, held
   const holdGate = async () => held
   const reads = []
@@ -211,7 +283,9 @@ test('a dsh stream refuses before reading the model list, while an apply holds t
   // which belongs to a slice this apply may be replacing -- is never reached.
   const applying = engine.requestApply()
   await assert.rejects(turn(), { code: 'auth/pending-hold', message: /wait for the apply to finish/i })
-  await applying
+  // This first apply is the one the stream is refused under, and it does complete: its staged
+  // pending evidence lands in the test's own directory, never a fixed external path.
+  assert.equal((await applying).ok, true)
   held = { message: 'モデル変更の適用待ちです。ダッシュボードで適用してください' }
   await assert.rejects(turn(), { code: 'auth/pending-hold', message: held.message })
   assert.deepEqual(reads, [], 'neither refusal consulted the active model list')

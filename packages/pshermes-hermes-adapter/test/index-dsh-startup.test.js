@@ -333,7 +333,9 @@ test('index dsh startup sends a signed-out chatgpt install to the dashboard', as
 test('a dsh listener registered mid-mount reads no lease yet instead of a dead binding', async t => {
   const f = await fixture(t)
   // The managed listener registers before the engine exists. Its closure must see `undefined` and
-  // fall through to the persisted hold; a `let` initialized later would throw instead.
+  // fall through to the persisted hold; a `let` initialized later would throw instead. That a stream
+  // arriving in this window is then refused, rather than dispatched unleased, is proved on the real
+  // listeners in test/dsh-auth.test.js: the gate here only reports the not-yet-ready getter.
   const atRegistration = []
   let services
   await start(t, f.directory, {

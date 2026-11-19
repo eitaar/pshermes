@@ -159,9 +159,17 @@ export function installDshHoldGate(ctx, holdGate, applyEngine) {
  * its whole duration, so nothing publishes under a stream reading the slice being replaced. Taken
  * synchronously, before the first await, so the stream's own decision and this registration cannot
  * be split by an apply starting between them.
+ *
+ * Fail closed while the engine is missing. These listeners mount before the engine is constructed,
+ * and a stream admitted in that window outlives the mount: it never registers with the engine that
+ * arrives, so an apply would publish under it. A Host that supplies no getter at all is the legacy
+ * unleased mount and keeps its behavior.
  */
 function holdApplyWork(applyEngine) {
-  try { return applyEngine?.()?.holdWork() } catch (error) {
+  if (applyEngine === undefined) return undefined
+  const engine = applyEngine()
+  if (engine === undefined) throw authError('admission-required')
+  try { return engine.holdWork() } catch (error) {
     // The same refusal a hold gives its callers, in the engine's own words.
     throw Object.assign(authError('pending-hold'), { message: error.message })
   }
