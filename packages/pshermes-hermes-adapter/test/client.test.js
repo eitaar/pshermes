@@ -1095,10 +1095,13 @@ test('dashboard models tab registers discovered candidates and reports the outco
   const row = provider => nodes(h.render()).find(n => n.type === 'li' && textOf(n).startsWith(provider))
   assert.match(textOf(row('river')), /候補を取得して全登録/)
   assert.match(textOf(row('ghost')), /候補を取得して全登録/)
-  await h.click('候補を取得して全登録')
+  // The second row's own button must send the second row's provider, not the first one's.
+  const ghostButton = nodes(row('ghost')).find(n => n.type === 'button' && textOf(n) === '候補を取得して全登録')
+  assert.ok(ghostButton, 'the ghost row owns its own discover button')
+  await ghostButton.props.onClick(); await h.flush()
   const call = h.calls.find(c => c.url.endsWith('/models/discover'))
   assert.equal(call.options.method, 'POST')
-  assert.deepEqual(call.body, { providerId: 'river' })
+  assert.deepEqual(call.body, { providerId: 'ghost' })
   assert.match(textOf(h.render()), /2 件を登録しました（スキップ 0 件）/)
   // Counts only: the added IDs belong to the registry list, not to a copy this client invents.
   assert.doesNotMatch(textOf(h.render()), /river\/m1/)
@@ -1146,4 +1149,48 @@ test('dashboard discover button is disabled while a discovery is in flight', asy
   assert.equal(h.calls.filter(call => call.url.endsWith('/models/discover')).length, 1, 'a double click posts once')
   assert.match(textOf(h.render()), /1 件を登録しました（スキップ 1 件）/)
   assert.equal(discoverButton(h.render()).props.disabled, false)
+})
+
+test('dashboard models tab never renders an unfixed discovery error or malformed save metadata', async t => {
+  // A route that echoes a diagnostic or a credential into `error` must not reach the alert: only
+  // the fixed sentences the route documents are shown, and everything else is replaced.
+  for (const [body, status] of [
+    [{ error: 'upstream exploded: key=sk-live-MARKER-1' }, 400],
+    [{ error: 'MARKER-2' }, 404],
+    [{ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: 'MARKER-3', env: false } }, 500],
+    [{ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: 'MARKER-4' } }, 500],
+    [{ error: 'Configuration operation failed. Check the configuration and try again.', committed: { note: 'MARKER-5' } }, 500],
+  ]) {
+    const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+      ? Response.json(body, { status }) : Response.json(modelsOverview()))
+    await h.click('Models'); await h.click('候補を取得して全登録')
+    const text = textOf(h.render())
+    assert.doesNotMatch(text, /MARKER/, `${status} must not render the payload's own words`)
+    assert.doesNotMatch(text, /件を登録しました/)
+    assert.equal(textOf(nodes(h.render()).find(n => n.props?.role === 'alert')), status === 500
+      ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
+      : '操作を完了できませんでした。入力と状態を確認してください')
+    assert.doesNotMatch(text, /保存結果/, 'malformed commit metadata is not formatted')
+    assert.equal(discoverButton(h.render()).props.disabled, false)
+  }
+  // A well-formed partial save keeps its established line.
+  const valid = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+    ? Response.json({ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: false } }, { status: 500 })
+    : Response.json(modelsOverview()))
+  await valid.click('Models'); await valid.click('候補を取得して全登録')
+  assert.match(textOf(valid.render()), /保存結果: YAML=true, env=false/)
+})
+
+test('dashboard models tab refuses to announce a discovery it cannot confirm', async t => {
+  // Neither shape is the route's success contract, and both could have written models already.
+  for (const body of [{}, { ok: true, added: 'river/m1', skipped: [] }, { ok: true, added: [], skipped: undefined },
+    { ok: false, added: [], skipped: [] }]) {
+    const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+      ? Response.json(body) : Response.json(modelsOverview()))
+    await h.click('Models'); await h.click('候補を取得して全登録')
+    const text = textOf(h.render())
+    assert.doesNotMatch(text, /件を登録しました|保存しました/, JSON.stringify(body))
+    assert.match(text, /操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みして確認してください/)
+    assert.equal(discoverButton(h.render()).props.disabled, false)
+  }
 })

@@ -6,6 +6,24 @@ window.__ModuleLoader__.load({
     const { Menu, BrandWordmark } = require('@deepseek-ai/dsh-client-ui-primitives')
     const exports = {}
     const OWNER_PRESET = 'pshermes-hermes-owned'
+    // The discover route's own refusals, spelled out where the client can see them: an `error` the
+    // route did not mint is a diagnostic, and rendering it would publish whatever it carried.
+    const discoveryRefusals = [
+      '候補の取得に失敗しました。エンドポイントと資格を確認してください',
+      '候補の取得に失敗しました。資格が拒否されました',
+      '候補の取得に失敗しました。応答形式を確認してください',
+      'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。',
+      'Provider API key is missing',
+      'Provider API key has surrounding whitespace',
+      'Unknown provider ID',
+      'Repair the registry before editing models.',
+      // A batch that wrote before failing; the fixed words every mutation route uses.
+      'Configuration operation failed. Check the configuration and try again.',
+    ]
+    // Only a boolean pair is formatted; any other metadata is one this client cannot vouch for.
+    const commitLine = committed => committed === true ? '保存結果: 変更あり'
+      : typeof committed?.yaml === 'boolean' && typeof committed?.env === 'boolean'
+        ? `保存結果: YAML=${committed.yaml}, env=${committed.env}` : ''
     const runtimeFor = summary => summary?.projectionValues?.agentPreset === 'pshermes-pi-owned' ? 'pi'
       : summary?.projectionValues?.agentPreset === OWNER_PRESET ? 'hermes' : undefined
     const BRAND_SRC = '/api/pshermes/hermes/brand.svg'
@@ -322,9 +340,11 @@ window.__ModuleLoader__.load({
             // busy), and so is a seam refusal of the apply route (another profile's plan, a
             // namespace edited since it was read); the retry stays available either way.
             // Discovery answers its refusals (credential, catalog shape, sign-in, unknown provider)
-            // the same way, so that one sentence is shown as written rather than replaced.
+            // the same way, so those sentences are shown as written — but only the route's fixed
+            // copies qualify. Any other string is a diagnostic, never the owner's copy.
             const verbatim = typeof result.error === 'string'
-              && (path === 'models/discover' || response.status === 409 && (path === 'setup/publish' || result.refused))
+              && (path === 'models/discover' ? discoveryRefusals.includes(result.error)
+                : response.status === 409 && (path === 'setup/publish' || result.refused))
             message = accessError(response.status) || (result.committed
               ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
               : verbatim ? result.error
@@ -338,7 +358,8 @@ window.__ModuleLoader__.load({
             }
             if (response.status === 400 && ['providers', 'registry'].includes(path) && Array.isArray(result.errors)) message += '\n' + result.errors.join('\n')
           }
-          if (result.committed) message += `${message ? '\n' : ''}保存結果: ${result.committed === true ? '変更あり' : `YAML=${result.committed.yaml}, env=${result.committed.env}`}`
+          const committedLine = result.committed ? commitLine(result.committed) : ''
+          if (committedLine) message += `${message ? '\n' : ''}${committedLine}`
           const latest = await refresh()
           if (providerId && (result.incomplete || result.committed?.env === false)) {
             message += `${message ? '\n' : ''}${!latest?.registryValid
@@ -348,10 +369,14 @@ window.__ModuleLoader__.load({
                 : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
           }
           // Counts only: the registered IDs are the registry's to show, not a copy to echo here.
-          if (response.ok && path === 'models/discover' && Array.isArray(result.added) && Array.isArray(result.skipped)) {
-            message = `${result.added.length} 件を登録しました（スキップ ${result.skipped.length} 件）`
-          }
-          if (response.ok) setNotice({ message, confirmed: !!latest })
+          // Without the route's own success shape nothing is announced as registered: an empty or
+          // contradictory answer may still follow a write, so it is unconfirmed, not successful.
+          const discovery = path === 'models/discover' && result.ok === true
+            && Array.isArray(result.added) && Array.isArray(result.skipped)
+          if (discovery) message = `${result.added.length} 件を登録しました（スキップ ${result.skipped.length} 件）`
+          if (response.ok && path === 'models/discover' && !discovery) {
+            setNotice(null); setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みして確認してください')
+          } else if (response.ok) setNotice({ message, confirmed: !!latest })
           else { setNotice(null); setError(message) }
         } catch {
           setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてください（自動再試行しません）')
