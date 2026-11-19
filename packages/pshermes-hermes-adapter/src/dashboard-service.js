@@ -199,7 +199,8 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     // The seam is the refuse-capable step, so it runs before any raw write: a refusal leaves nothing
     // published and no hold staged, and the profile bytes it owns are then never republished raw.
     // A marker from an earlier raw request on this same mount owns the restart the owner still waits
-    // on; publishing live would clear it (apply-engine's captured.dshActivation gate, same reason).
+    // on; publishing live would report applied while it stays standing, unadopted (the same
+    // captured.dshActivation gate apply-engine keeps for its own live branch).
     const sections = liveFirstPublishSections(plan)
     if (sections !== undefined && (await readPending(directory)).dshActivation === undefined) {
       try {
