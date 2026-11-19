@@ -321,10 +321,13 @@ window.__ModuleLoader__.load({
             // The setup route's refusals are already fixed, owner-facing copies (sign-in, defect,
             // busy), and so is a seam refusal of the apply route (another profile's plan, a
             // namespace edited since it was read); the retry stays available either way.
+            // Discovery answers its refusals (credential, catalog shape, sign-in, unknown provider)
+            // the same way, so that one sentence is shown as written rather than replaced.
+            const verbatim = typeof result.error === 'string'
+              && (path === 'models/discover' || response.status === 409 && (path === 'setup/publish' || result.refused))
             message = accessError(response.status) || (result.committed
               ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
-              : response.status === 409 && (path === 'setup/publish' || result.refused) && typeof result.error === 'string'
-                ? result.error
+              : verbatim ? result.error
                 : response.status === 409 ? path.startsWith('auth/')
                   ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
                   : '適用できません。実行中の処理が完了してから再試行してください'
@@ -343,6 +346,10 @@ window.__ModuleLoader__.load({
               : latest.incomplete.some(item => item.providerId === providerId)
                 ? 'プロバイダは登録されましたが、キーは登録されていません'
                 : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
+          }
+          // Counts only: the registered IDs are the registry's to show, not a copy to echo here.
+          if (response.ok && path === 'models/discover' && Array.isArray(result.added) && Array.isArray(result.skipped)) {
+            message = `${result.added.length} 件を登録しました（スキップ ${result.skipped.length} 件）`
           }
           if (response.ok) setNotice({ message, confirmed: !!latest })
           else { setNotice(null); setError(message) }
@@ -466,6 +473,9 @@ window.__ModuleLoader__.load({
         }),
       ] })
       if (activeTab === 'Models') content = jsxs('div', { children: [
+        // One row per configured provider: discovery reads that provider's own catalog.
+        jsx('ul', { children: Object.entries(state?.registry?.providers ?? {}).map(([id]) => jsx('li', { children:
+          [id, button('候補を取得して全登録', () => mutate('models/discover', { providerId: id }))] }, id)) }),
         jsx('ul', { children: Object.entries(state?.registry?.models ?? {}).map(([id, model]) => jsx('li', { children:
           button(id, () => { setModelId(id); setDefinition(JSON.stringify(model, null, 2)) }) }, id)) }),
         field('modelId', 'Canonical model ID', modelId, setModelId), field('definition', 'Model definition (JSON)', definition, setDefinition, 'textarea'),

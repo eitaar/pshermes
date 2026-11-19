@@ -1079,3 +1079,71 @@ test('dashboard Runtimes disables Apply only while the mount has no engine', asy
   await active.click('Runtimes')
   assert.equal(applyButton(active.render()).props.disabled, false, 'an applied mount keeps Apply')
 })
+
+const modelsOverview = () => ({ ...overview(), incomplete: [],
+  registry: { providers: {
+    river: { baseUrl: 'https://river.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_KEY' },
+    ghost: { baseUrl: 'https://ghost.invalid/v1', api: 'openai-completions', apiKeyEnv: 'GHOST_KEY' } },
+  models: {}, defaults: { hermes: '', pi: '', dsh: '' } } })
+const discoverButton = tree => nodes(tree).find(n => n.type === 'button' && textOf(n) === '候補を取得して全登録')
+
+test('dashboard models tab registers discovered candidates and reports the outcome', async t => {
+  const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+    ? Response.json({ ok: true, added: ['river/m1', 'river/m2'], skipped: [] })
+    : Response.json(modelsOverview()))
+  await h.click('Models')
+  const row = provider => nodes(h.render()).find(n => n.type === 'li' && textOf(n).startsWith(provider))
+  assert.match(textOf(row('river')), /候補を取得して全登録/)
+  assert.match(textOf(row('ghost')), /候補を取得して全登録/)
+  await h.click('候補を取得して全登録')
+  const call = h.calls.find(c => c.url.endsWith('/models/discover'))
+  assert.equal(call.options.method, 'POST')
+  assert.deepEqual(call.body, { providerId: 'river' })
+  assert.match(textOf(h.render()), /2 件を登録しました（スキップ 0 件）/)
+  // Counts only: the added IDs belong to the registry list, not to a copy this client invents.
+  assert.doesNotMatch(textOf(h.render()), /river\/m1/)
+})
+
+test('dashboard models tab shows a fixed refusal copy when discovery fails', async t => {
+  // Every refusal the route can answer with is rendered as-is; none is invented here.
+  for (const [copy, status] of [
+    ['候補の取得に失敗しました。エンドポイントと資格を確認してください', 400],
+    ['候補の取得に失敗しました。資格が拒否されました', 400],
+    ['候補の取得に失敗しました。応答形式を確認してください', 400],
+    ['ChatGPT セッションを作成するには、ダッシュボードでログインしてください。', 400],
+    ['Provider API key has surrounding whitespace', 400],
+    ['Unknown provider ID', 404],
+  ]) {
+    const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+      ? Response.json({ error: copy }, { status }) : Response.json(modelsOverview()))
+    await h.click('Models'); await h.click('候補を取得して全登録')
+    assert.equal(textOf(nodes(h.render()).find(n => n.props?.role === 'alert')), copy)
+    assert.doesNotMatch(textOf(h.render()), /件を登録しました/)
+    assert.equal(discoverButton(h.render()).props.disabled, false, `${status} leaves the retry available`)
+  }
+  // A batch that wrote before failing is a partial save: the route sends committed and no ok/added.
+  const partial = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+    ? Response.json({ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: false } }, { status: 500 })
+    : Response.json(modelsOverview()))
+  await partial.click('Models'); await partial.click('候補を取得して全登録')
+  const text = textOf(partial.render())
+  assert.match(text, /変更の一部が保存された可能性があります/)
+  assert.match(text, /保存結果: YAML=true, env=false/)
+  assert.doesNotMatch(text, /件を登録しました/)
+})
+
+test('dashboard discover button is disabled while a discovery is in flight', async t => {
+  let finish
+  const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+    ? new Promise(resolve => { finish = resolve }) : Response.json(modelsOverview()))
+  await h.click('Models')
+  const first = discoverButton(h.render()).props.onClick()
+  const second = discoverButton(h.render()).props.onClick()
+  await h.flush()
+  assert.equal(discoverButton(h.render()).props.disabled, true)
+  finish(Response.json({ ok: true, added: ['river/m1'], skipped: ['river/m2'] }))
+  await Promise.all([first, second])
+  assert.equal(h.calls.filter(call => call.url.endsWith('/models/discover')).length, 1, 'a double click posts once')
+  assert.match(textOf(h.render()), /1 件を登録しました（スキップ 1 件）/)
+  assert.equal(discoverButton(h.render()).props.disabled, false)
+})
