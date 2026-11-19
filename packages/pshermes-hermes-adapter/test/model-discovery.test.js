@@ -86,3 +86,20 @@ test('discovery maps network failures to unreachable', async () => {
   const upstream = async () => ({ ok: false, status: 500, json: async () => ({ error: 'upstream-internal' }) })
   assert.deepEqual(await discoverProviderModels({ provider, apiKey: 'key-1', fetch: upstream }), { ok: false, reason: 'unreachable' })
 })
+
+test('discovery refuses a catalog that echoes either supplied credential', async () => {
+  // The API-key request carries the key, but an echoed access token must not slip through either.
+  const a = await discoverProviderModels({ provider: { baseUrl: 'https://x/v1', api: 'openai-completions' },
+    apiKey: 'key-xyz', accessToken: 'tok-abc',
+    fetch: async () => new Response(JSON.stringify({ data: [{ id: 'tok-abc' }] }), { status: 200 }) })
+  assert.deepEqual(a, { ok: false, reason: 'invalid-catalog' })
+  const b = await discoverProviderModels({ provider: { auth: 'chatgpt' }, apiKey: 'key-xyz', accessToken: 'tok-abc',
+    fetch: async () => new Response(JSON.stringify({ models: [{ slug: 'sol', display_name: 'Sol', visibility: 'list', extra: 'key-xyz' }] }), { status: 200 }) })
+  assert.equal(b.ok, true, 'an unused extra field is not an outgoing candidate field')
+})
+
+test('discovery refuses a broken chatgpt catalog entry, not an empty one', async () => {
+  const result = await discoverProviderModels({ provider: { auth: 'chatgpt' }, accessToken: 'tok',
+    fetch: async () => new Response(JSON.stringify({ models: [null] }), { status: 200 }) })
+  assert.deepEqual(result, { ok: false, reason: 'invalid-catalog' })
+})

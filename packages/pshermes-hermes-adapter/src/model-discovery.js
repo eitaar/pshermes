@@ -30,7 +30,9 @@ export async function discoverProviderModels({ provider, apiKey, accessToken, fe
   let candidates
   if (chatgpt) {
     if (!record(body) || !Array.isArray(body.models)) return refusal('invalid-catalog')
-    const listed = body.models.filter(model => record(model) && model.visibility === 'list')
+    // A non-record entry is a broken catalog, not a hidden model.
+    if (body.models.some(model => !record(model))) return refusal('invalid-catalog')
+    const listed = body.models.filter(model => model.visibility === 'list')
     // A hidden model is never offered, so only a listed one needs a name worth displaying.
     if (listed.some(model => !identifier(model.slug) || !identifier(model.display_name))) return refusal('invalid-catalog')
     candidates = listed.map(model => ({ model: model.slug, name: model.display_name }))
@@ -40,7 +42,8 @@ export async function discoverProviderModels({ provider, apiKey, accessToken, fe
     }
     candidates = body.data.map(model => ({ model: model.id, name: model.id }))
   }
-  if (candidates.some(({ model, name }) => echoes(model, credential) || echoes(name, credential))) {
+  // Any supplied credential, not just the one this request used: a catalog field that echoes either escapes.
+  if (candidates.some(({ model, name }) => [apiKey, accessToken].some(credential => echoes(model, credential) || echoes(name, credential)))) {
     return refusal('invalid-catalog')
   }
   return { ok: true, candidates }
