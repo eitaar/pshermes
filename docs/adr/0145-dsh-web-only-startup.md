@@ -70,11 +70,12 @@ first-run initialization.
   the live path still publishes every other write — `generated/dsh.env` included — at
   once, and skips only the dsh profile file, which dsh serializes itself. What a published
   dsh credential then reaches is a conjunction, not a consequence: the projection-reading
-  override must have been installed at boot — an Active mount installs one, a stale mount
-  mounts the admission gate without the projection and answers no central key, and neither
-  is retrofitted mid-run — the apply must have cleared that generation's dsh hold, and the
-  apply must have activated the slice. Missing the first, the published bytes resolve nothing
-  until the Host restarts; publication alone always moves nothing. Walks back this record's
+  override must have been installed at boot, which needs an Active mount and something for it
+  to answer from — a managed dsh model, or a projected key; a mount with neither installs no
+  override even when Active, and a stale one mounts the admission gate without the projection.
+  Neither is retrofitted mid-run. The apply must also have cleared that generation's dsh hold,
+  and activated the slice. Missing the first, the published bytes resolve nothing until the
+  Host restarts; publication alone always moves nothing. Walks back this record's
   earlier blanket reading that dsh adopts anything only when it loads the projected
   configuration.
   Hermes becomes Active only after its backend restarts. Pi applies at next spawn with a
@@ -84,7 +85,9 @@ first-run initialization.
   [the dsh live-apply design](../superpowers/specs/2026-11-19-pshermes-dsh-live-apply.md).
 - **A directly started dsh resolves managed keys through the resolve override**
   (Task 5): on an Active mount the plugin replaces dsh's whole `credentials.resolve` chain
-  so a projected name answers from the currently active slice (`snapshot.activeFor('dsh')`,
+  when the install has something for it to answer from at boot — a managed dsh model
+  (via the admission path) or a projected key (via its own path) — so a projected name
+  answers from the currently active slice (`snapshot.activeFor('dsh')`,
   never the SIWC reference, never a stale mount), a value the owner stored natively
   after mount keeps outranking the projection exactly as it outranked the launcher's
   injected environment, and an unset racing the delegation falls back to the projection
@@ -92,10 +95,11 @@ first-run initialization.
   injection with an admission-time resolution: stored-value and unset changes become
   visible per resolution within the active slice. The override is installed at boot and
   never retrofitted, so a newly published central key answers only when three things hold
-  together — the override was installed at boot (an Active mount, not a stale one, which
-  mounts the admission gate without the projection), the apply cleared the generation's dsh
-  hold, and the apply activated the slice. A raw publication instead waits for the Host
-  restart, the same adoption boundary injection had.
+  together — the override was installed at boot, which needs an Active mount plus a managed
+  dsh model or a projected key to answer from (a mount with neither installs none, and a
+  stale one mounts the admission gate without the projection), the apply cleared the
+  generation's dsh hold, and the apply activated the slice. A raw publication instead waits
+  for the Host restart, the same adoption boundary injection had.
 
 Install/start documentation therefore names only: install the two plugin tarballs into
 a dsh profile (plugin manager or `pnpm add` local tarball), run `dsh web`, then use the
