@@ -1088,6 +1088,46 @@ const publishThen = state => (_url, options) => options?.method === 'POST'
   ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
   : Response.json({ ...overview(), pending: { hermes: 'model', pi: 'model', dsh: 'none' }, ready: { state } })
 
+// The seam path answers with `dsh: 'applied'` and no `hostRestartRequired` at all, while the raw
+// path keeps staging a restart marker. The client's only restart claim is the per-runtime value
+// itself (it never reads `hostRestartRequired`), so the seam shape must read as a live apply.
+test('dashboard Setup renders the seam-path dsh outcome as applied, never as a pending restart', async t => {
+  const h = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
+    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'applied' } })
+    : Response.json(setupOverview('stale')))
+  await h.click('設定を生成して適用')
+  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
+  assert.ok(outcome, 'the per-runtime outcome is rendered in the Setup tab')
+  const dshLine = textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'dsh'))
+  assert.match(dshLine, /Active/)
+  assert.doesNotMatch(dshLine, /次回Host再起動時に適用されます/, 'a live apply cleared the hold; nothing awaits a restart')
+  const text = textOf(h.render())
+  assert.doesNotMatch(text, /まず Host を再起動してください/, 'this mount keeps its apply engine, so a restart is not the recovery')
+  // A seam publish still writes Hermes' own files, so its applied never proves a restart ran.
+  assert.match(text, /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
+})
+
+// Regression pin for the raw path: the legacy shape keeps today's restart suffix, and the client
+// still derives it from `dsh: 'pending-host-restart'` rather than from `hostRestartRequired`.
+test('dashboard Setup keeps the raw-path restart wording when dsh stages a marker', async t => {
+  const h = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
+    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' },
+      hostRestartRequired: true })
+    : Response.json(setupOverview('stale')))
+  await h.click('設定を生成して適用')
+  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
+  const dshLine = textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'dsh'))
+  assert.match(dshLine, /Pending/)
+  assert.match(dshLine, /次回Host再起動時に適用されます/)
+  // The flag alone is not what words the line: dropping it changes nothing the owner reads.
+  const flagless = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
+    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } })
+    : Response.json(setupOverview('stale')))
+  await flagless.click('設定を生成して適用')
+  assert.equal(textOf(nodes(flagless.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))),
+    textOf(outcome))
+})
+
 test('dashboard Setup sends an uninitialized mount to a Host restart instead of Apply', async t => {
   const h = await dashboardHarness(t, publishThen('uninitialized'))
   assert.match(textOf(h.render()), /設定がまだ公開されていません/)
