@@ -1437,3 +1437,31 @@ test('discover names a plan-disabled binding as a credential refusal, not a sign
   assert.equal(fetched, false, 'no catalog request is made without an admitted credential')
   assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
 })
+
+test('discover admits a login that lands after an initially signed-out open', async t => {
+  // The unbound admission wrapper answers isConfigured() from state frozen at open; a login that
+  // lands after would be misdiagnosed as still signed out. The route has no boolean gate: the fresh
+  // binding decides, so the catalog must be reached, not refused.
+  let opened = false
+  const f = await discoverFixture(t, { signedIn: false, deps: {
+    catalogFetch: async () => ({ ok: true, status: 200,
+      json: async () => ({ models: [{ slug: 'sol', display_name: 'Sol', visibility: 'list' }] }) }),
+    createAuth: async () => ({
+      // binding(): throw exactly once — the open that initializes the wrapper. The route's own
+      // fresh bind succeeds because the login landed in between.
+      binding: async () => {
+        if (!opened) { opened = true; throw authError('login-required') }
+        return { generation: 2, registrationId: 'registration', clientId: 'client', subject: 'subject' }
+      },
+      status: async () => ({ state: 'stored', registrations: [] }),
+      // admit grounds a credential through auth.resolve; the store has no tokens, so the stub
+      // answers with exactly the five fields central-request accepts (accessToken, epoch,
+      // expiresAt, generation, registrationId) — the same record central-auth's resolve returns.
+      resolve: async () => ({ accessToken: 'fixture-access', epoch: 0,
+        expiresAt: Date.now() + 3600000, generation: 2, registrationId: 'registration' })
+    })
+  } })
+  const body = await f.request('models/discover', { providerId: 'openai' })
+  assert.deepEqual(body, { ok: true, added: ['openai/sol'], skipped: [] })
+  assert.ok(opened, 'the wrapper opened through a thrown bind before the login landed')
+})

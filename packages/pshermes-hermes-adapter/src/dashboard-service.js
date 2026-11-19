@@ -235,17 +235,13 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     }
     try {
       // A state that needs a sign-in is the answer itself, so it is read as one rather than
-      // escaping as a 500 the owner cannot act on. The gate is only a fast path: a store that flips
-      // between the gate and the binding is answered by the fresh binding's own typed error below,
-      // which is why the credential is built from the binding rather than from isConfigured().
+      // escaping as a 500 the owner cannot act on. There is deliberately no isConfigured() fast
+      // path here: the unbound wrapper caches its bound state, so a login that lands between the
+      // gate and this call reads false while the fresh binding below would succeed, turning a
+      // usable account into a spurious refusal. The fresh binding's typed error classifies every
+      // state instead.
       const host = await openHostAdmissions(directory, { createAuth, required: false })
-      if (!(await host.isConfigured())) {
-        // Still bind: a plan-disabled or re-auth store is signed in but unusable, which is a
-        // credential refusal, not an invitation to sign in again.
-        const typed = await host.binding().catch(error => ({ code: error?.code }))
-        return { error: signInStates.includes(typed?.code) ? setupCopies.signIn : discoveryCopy('unauthorized') }
-      }
-      // Binding throws while signed out; the scoped authority is the one that may mint a credential.
+      // The scoped authority is the one that may mint a credential; binding throws while signed out.
       const authority = await host.forBinding(await host.binding())
       return { accessToken: (await authority.admit({ signal: AbortSignal.timeout(catalogTimeoutMs) })).accessToken }
     } catch (error) {
