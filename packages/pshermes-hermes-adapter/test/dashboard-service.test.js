@@ -987,11 +987,32 @@ test('discover refuses a candidate that embeds another provider key', async t =>
 
 test('discover leaves an unrelated .env setting alone when checking composed IDs', async t => {
   // The same shape as above, but the colliding value belongs to no provider's apiKeyEnv, so it is
-  // not a credential and must not refuse an otherwise valid catalog.
-  const f = await discoverFixture(t, { env: `EXAMPLE_KEY='${plantedKey}'\nUNRELATED='example/fresh'\n`,
+  // not a credential and must not refuse an otherwise valid catalog. A chatgpt provider declares
+  // no apiKeyEnv at all — indexing secrets by 'undefined' would read an unrelated dotenv setting.
+  const registry = dataRegistry()
+  registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  const f = await discoverFixture(t, { registry,
+    env: `EXAMPLE_KEY='${plantedKey}'\nUNRELATED='example/fresh'\nundefined='example/fresh'\n`,
     deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'fresh' }] }) }) } })
   assert.deepEqual(await f.request('models/discover', { providerId: 'example' }),
     { ok: true, added: ['example/fresh'], skipped: [] })
+})
+
+test('discover refuses a composed ID that another provider key merely contains', async t => {
+  // The strict containment direction: the credential is LONGER than the composed ID, so only
+  // secret.includes(id) catches it — the equality and id.includes(secret) branches would not.
+  const registry = dataRegistry()
+  registry.providers.river = { baseUrl: 'https://river.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_KEY' }
+  registry.providers.ghost = { baseUrl: 'https://ghost.invalid/v1', api: 'openai-completions', apiKeyEnv: 'GHOST_KEY' }
+  const f = await discoverFixture(t, { registry,
+    env: `EXAMPLE_KEY='${plantedKey}'\nRIVER_KEY='river-presented-key'\nGHOST_KEY='prefix-river/x-suffix'\n`,
+    deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'x' }] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'river' }, 400)
+  assert.equal(body.error, '候補の取得に失敗しました。応答形式を確認してください')
+  assert(!JSON.stringify(body).includes('river/x'))
+  assert(!JSON.stringify(body).includes('prefix-river'))
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
 })
 
 test('discover maps a non-string error code to the fixed refusal instead of a 500', async t => {

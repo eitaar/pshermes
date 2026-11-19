@@ -268,7 +268,8 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     const composed = catalog.candidates.map(({ model, name }) => ({ id: `${input.providerId}/${model}`, model, name }))
     // A key either equals the composed ID or contains it (`id/suffix` reconstitutes the key); an ID
     // that contains a key is the same leak from the other side, so both directions are refused.
-    const credentials = [...Object.values(state.registry.providers).map(other => secrets[other.apiKeyEnv]),
+    const credentials = [...Object.values(state.registry.providers)
+      .map(other => other.apiKeyEnv).filter(Boolean).map(envKey => secrets[envKey]),
       credential.apiKey, credential.accessToken].filter(value => text(value))
     if (composed.some(({ id }) => credentials.some(secret => secret.includes(id) || id.includes(secret)))) {
       return respond({ error: discoveryCopy('invalid-catalog') }, 400)
