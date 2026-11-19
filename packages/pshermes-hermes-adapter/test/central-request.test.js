@@ -26,6 +26,14 @@ async function fixture(t) {
     advance() { now += 400000 }, refreshes: () => refreshes, now: () => now }
 }
 
+test('plain credential authority remains generation-pinned; only native-auth handles re-admission', async t => {
+  const { createCredentialAuthority } = await import('../src/central-request.js')
+  const f = await fixture(t)
+  const authority = createCredentialAuthority(f)
+  await f.auth.login({ registrationId: f.binding.registrationId, expectedGeneration: f.binding.generation })
+  await assert.rejects(authority.admit(), { code: 'auth/adoption-required' })
+})
+
 test('input admission returns only the account binding and leaves no dispatched provider request', async t => {
   const { createCredentialAuthority } = await import('../src/central-request.js')
   const f = await fixture(t)

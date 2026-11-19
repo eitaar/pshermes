@@ -1,3 +1,4 @@
+import { withRuntimeWork } from './apply-engine.js'
 import { existsSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createProjection } from './projection.js'
@@ -9,6 +10,7 @@ import { appendReferences, omittedNotice } from './session-reference.js'
 import { askHermesClarify, askHermesApproval } from './hermes-questions.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
+import { conversationAdmission, verifyAccountIdentity } from './native-auth.js'
 
 /**
  * Request methods Hermes lets a non-owning client decline with 4404 without settling anything:
@@ -93,6 +95,17 @@ export function createServerRequestHandler({ client, sessionId, askClarify, askA
 /** A missing question service must refuse loudly: a fabricated answer would report a decision nobody made. */
 const unavailableQuestions = () => ({ ask() { throw new Error('dsh question service is unavailable') } })
 
+/** Pending holds refuse work before native hand-off, but never inspection or recovery. */
+export async function assertPendingAdmission(deps, harness) {
+  try {
+    const hold = await deps.holdGate?.(harness)
+    if (hold) throw new Error(hold.message)
+  } catch (error) {
+    error.notDispatched = true
+    throw error
+  }
+}
+
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
   const sessionId = config.sessionId
@@ -113,6 +126,7 @@ export function createRuntime(ctx, config, deps, emit) {
   let nativeSessionId
   let nativeStoredId
   let nativePreparing
+  let admittedAccountIdentity
   let lastTurn
   let revision = 0
   let running = false
@@ -142,8 +156,22 @@ export function createRuntime(ctx, config, deps, emit) {
   // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
   const refuse = message => Object.assign(new Error(message), { notDispatched: true })
   // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
-  const authentication = () => deps.managedAuthentication === undefined ? deps.authentication
-    : deps.managedAuthentication(config.modelRoute) ? deps.authentication : undefined
+  const admit = async (signal, startupIdentity) => {
+    const source = deps.authentication
+    const managed = deps.managedAuthentication?.(config.modelRoute) ?? Boolean(source)
+    if (!managed) return
+    if (!source) throw refuse('Managed Hermes admission is unavailable; restart the Host before continuing')
+    const saved = mappings.get(sessionId)
+    const { authority, accountIdentity } = await conversationAdmission(source, saved?.accountIdentity)
+    verifyAccountIdentity(accountIdentity, startupIdentity)
+    await authority.preflight({ signal })
+    // shortcut: Hermes has a global key_cmd; this pins turn admission, not later mints within the turn.
+    if (saved && !saved.accountIdentity) await mappings.update(sessionId, current => {
+      verifyAccountIdentity(accountIdentity, current.accountIdentity)
+      return { ...current, accountIdentity }
+    })
+    return accountIdentity
+  }
   const prepareInput = async request => {
     try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
   }
@@ -153,9 +181,18 @@ export function createRuntime(ctx, config, deps, emit) {
     // A caller arriving mid-startup must wait for the whole start, including the capability
     // advertisement, or it could prepare a session before the request handler is installed.
     if (connecting) return connecting
-    if (client && !client.closed && !backend?.exited?.()) return client
-    connecting ??= (async () => {
-      await authentication()?.preflight({ signal })
+    if (client && !client.closed && !backend?.exited?.()) {
+      const warm = client
+      admittedAccountIdentity = await admit(signal)
+      if (warm === client && !warm.closed && !backend?.exited?.()) return warm
+      return start(signal)
+    }
+    if (deps.applyEngine?.applying) {
+      await deps.applyEngine.waitForApply()
+      return start(signal)
+    }
+    connecting = withRuntimeWork(deps.applyEngine, async () => {
+      admittedAccountIdentity = await admit(signal)
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -195,7 +232,7 @@ export function createRuntime(ctx, config, deps, emit) {
           deps.askQuestions?.() ?? unavailableQuestions(), deps.askAgent?.(), params, cancellation) })
       stopQuestions = client.onServerRequest(askHandler)
       return client
-    })().finally(() => { connecting = undefined })
+    }).finally(() => { connecting = undefined })
     return connecting
   }
   const verifyModel = info => {
@@ -255,7 +292,7 @@ export function createRuntime(ctx, config, deps, emit) {
     // The fingerprint therefore covers the projection itself, and nothing is fetched to pad it.
     return gateway.request('session.history', params)
   }
-  const prepare = async gateway => {
+  const prepare = async (gateway, accountIdentity = admittedAccountIdentity) => {
     nativePreparing ??= (async () => {
       const { events } = await ctx.sessionQuery.readSession(sessionId)
       const saved = mappings?.get(sessionId)
@@ -293,7 +330,8 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes returned no durable session id')
           }
           await mappings.put(sessionId, { storedId: created.stored_session_id,
-            fingerprint: historyFingerprint(await history(gateway)), pending: false })
+            fingerprint: historyFingerprint(await history(gateway)), pending: false,
+            ...(accountIdentity ? { accountIdentity } : {}) })
         }
       }
       if (config.modelRoute?.reasoningEffort !== undefined) {
@@ -301,11 +339,13 @@ export function createRuntime(ctx, config, deps, emit) {
       }
     })().catch(error => { nativePreparing = undefined; throw error })
     await nativePreparing
+    // A concurrent preparation may have won the first durable pin.
+    if (accountIdentity) verifyAccountIdentity(accountIdentity, mappings?.get(sessionId)?.accountIdentity)
   }
   const checkpoint = async gateway => {
     if (!mappings) return
-    const saved = mappings.get(sessionId)
-    await mappings.put(sessionId, { ...saved, fingerprint: historyFingerprint(await history(gateway)), pending: false })
+    const fingerprint = historyFingerprint(await history(gateway))
+    await mappings.update(sessionId, current => ({ ...current, fingerprint, pending: false }))
   }
   const cancel = (cause = { kind: 'user' }) => {    if (!running || cancelCause) return
     cancelCause = cause
@@ -317,6 +357,7 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const submit = async request => {
     if (request.signal?.aborted) return
+    await assertPendingAdmission(deps, 'hermes')
     if (running) throw refuse('Hermes turn is already running')
     const prepared = await prepareInput({ sessionId, content: request.content ?? [], signal: request.signal })
     const text = prepared.text
@@ -338,9 +379,9 @@ export function createRuntime(ctx, config, deps, emit) {
     const onAbort = () => cancel(request.signal.reason ?? { kind: 'user' })
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      if (client && !client.closed && !backend?.exited?.()) await authentication()?.preflight({ signal: request.signal })
       const gateway = await start(request.signal)
-      await prepare(gateway)
+      const accountIdentity = await admit(request.signal, admittedAccountIdentity)
+      await prepare(gateway, accountIdentity)
       // Built here because expansion is Hermes's own call and needs the live session.
       const dispatched = await dispatchSkillText(gateway, text, request.gestures ?? [])
       const spoken = dispatched?.text ?? kept
@@ -383,16 +424,15 @@ export function createRuntime(ctx, config, deps, emit) {
       const project = async action => {
         action()
         if (mappings) {
-          const saved = mappings.get(sessionId)
           const snapshot = projection.snapshot()
           // Persist before publishing: an observed prefix must survive Host death.
-          if (snapshot) await mappings.put(sessionId, { ...saved, checkpoint: snapshot })
+          if (snapshot) await mappings.update(sessionId, current => ({ ...current, checkpoint: snapshot }))
           else if (frames.some(frame => frame.type === 'end' && frame.outcome.kind === 'committed')) {
             await ctx.sessions.flush(session)
-            if (saved.checkpoint) {
-              const { checkpoint: _checkpoint, ...settled } = saved
-              await mappings.put(sessionId, settled)
-            }
+            await mappings.update(sessionId, current => {
+              const { checkpoint: _checkpoint, ...settled } = current
+              return settled
+            })
           }
         }
         const committed = new Set(frames.filter(frame => frame.type === 'end' && frame.outcome.kind === 'committed').map(frame => frame.attemptId))
@@ -432,7 +472,7 @@ export function createRuntime(ctx, config, deps, emit) {
             else void handle().catch(fail)
           })
           void (async () => {
-            if (mappings) await mappings.put(sessionId, { ...mappings.get(sessionId), pending: true })
+            if (mappings) await mappings.update(sessionId, current => ({ ...current, pending: true }))
             if (terminal || disposed) return
             if (cancelCause) { terminal = true; resolve({ interrupted: true }); return }
             submitted = true
@@ -508,7 +548,7 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
-  return { start, submit, cancel,
+  return { start, submit: request => withRuntimeWork(deps.applyEngine, () => submit(request)), cancel,
     /** Hermes steers only when its own busy-input mode says steer; pshermes never rewrites that setting. */
     async steer() {
       throw new Error('Hermes steering requires display.busy_input_mode=steer; queued follow-ups are supported instead')
@@ -520,6 +560,7 @@ export function createRuntime(ctx, config, deps, emit) {
      * verified read afterwards. A refusal keeps the view needing reconciliation.
      */
     async compact() {
+      await assertPendingAdmission(deps, 'hermes')
       const saved = mappings?.get(sessionId)
       if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -538,12 +579,13 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         const result = await connected.request('session.compress', { session_id: nativeSessionId })
         // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
-        await mappings.put(sessionId, { ...mappings.get(sessionId), fingerprint: historyFingerprint(await history(connected)), pending: false })
+        const fingerprint = historyFingerprint(await history(connected))
+        await mappings.update(sessionId, current => ({ ...current, fingerprint }))
         return { compacted: true, ...(result ?? {}) }
       } finally { running = false }
     },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
-    async discard() {
+    discard: () => withRuntimeWork(deps.applyEngine, async () => {
       const saved = mappings?.get(sessionId)
       if (!saved?.pending) throw new Error('No unknown-outcome Hermes turn to discard')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -562,14 +604,20 @@ export function createRuntime(ctx, config, deps, emit) {
         await closeUnfinishedTurn(ctx, session, sessionId)
         // Adopt the current native history as the baseline so this view can continue; any
         // unobserved divergence stays an acknowledged gap (ADR-0130), never a settled turn.
-        const { checkpoint: prefix, ...rest } = saved
-        await mappings.put(sessionId, { ...rest, fingerprint: historyFingerprint(await history(gateway)),
-          pending: false, abandoned: { at: Date.now(), reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } })
+        const fingerprint = historyFingerprint(await history(gateway))
+        const at = Date.now()
+        await mappings.update(sessionId, current => {
+          const { checkpoint: prefix, ...rest } = current
+          return { ...rest, fingerprint, pending: false,
+            abandoned: { at, reason: 'abandoned by user', ...(prefix ? { checkpoint: prefix } : {}) } }
+        })
+        deps.inheritedPending?.delete(sessionId)
         return { discarded: true }
       } finally { running = false }
-    },
+    }, { wait: true }),
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
     async setModel(selection) {
+      await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       const model = selection?.model
       const provider = selection?.provider
@@ -598,6 +646,9 @@ export function createRuntime(ctx, config, deps, emit) {
           throw new Error('Hermes history is unverified or changed; reconciliation required before changing model')
         }
         // The provider travels in the value: Hermes reads it from there, and keeps the change session-scoped.
+        // Snapshot the model this session runs BEFORE the switch: a session.info arriving during the
+        // config.set await would otherwise rewrite `settings` and become the baseline the readback compares.
+        const previousModel = typeof settings?.model === 'string' && settings.model ? settings.model : undefined
         const reply = await gateway.request('config.set', { key: 'model', session_id: nativeSessionId,
           value: `${model} --provider ${provider} --session`,
           confirm_expensive_model: selection.confirmExpensive === true })
@@ -611,9 +662,20 @@ export function createRuntime(ctx, config, deps, emit) {
         if (reply?.deferred === true) throw new Error('Hermes deferred the model change; no change was made')
         // Read the live session back: the acknowledgement is not the effective model.
         // No matching live row, or one that names another model, is not evidence of the switch.
+        //
+        // Except on a never-prompted session: it has no persisted sessions row yet, so Hermes's own
+        // marker write FK-fails (a harmless upstream WARNING) and active_list keeps naming the
+        // creation model until the first prompt seals the session. A row that still names the model
+        // this session was running BEFORE the switch is that in-place switch -- the one Hermes logged
+        // as 'Model switched in-place' -- and not evidence of a failed one; the acknowledgement above
+        // plus that log semantics is what confirms it. `previousModel` is that pre-switch model, snapshotted
+        // before any await, so a mid-flight session.info cannot rewrite what this guard compares; an
+        // unestablished (absent, null or empty) previous model disables the exception entirely.
+        // Every other gate still applies, and no row at all or a row naming a third model stays a refusal.
         const live = await gateway.request('session.active_list', {})
         const row = (live?.sessions ?? []).find(item => item?.id === nativeSessionId || item?.session_key === nativeStoredId)
-        if (row?.model !== model) throw new Error('Hermes model change was not confirmed')
+        const unsealedSwitch = before.messages.length === 0 && previousModel !== undefined && row?.model === previousModel
+        if (row?.model !== model && !unsealedSwitch) throw new Error('Hermes model change was not confirmed')
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')
         // Hermes already runs this model: the view follows it before the fallible reasoning step,
@@ -622,9 +684,10 @@ export function createRuntime(ctx, config, deps, emit) {
         config.efforts = allowed
         const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
         const settleRoute = async reasoningEffort => {
-          config.modelRoute = { model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+          const modelRoute = { model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+          config.modelRoute = modelRoute
           if (settings) settings.reasoningEffort = reasoningEffort
-          await mappings.rememberView(sessionId, { ...view, modelRoute: config.modelRoute })
+          await mappings.updateView(sessionId, current => ({ ...current, modelRoute }))
         }
         await settleRoute(target)
         if (target !== undefined) {
@@ -648,11 +711,12 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes history changed beyond the model-switch marker; reconciliation required')
           }
         }
-        if (saved) await mappings.put(sessionId, { ...saved, fingerprint: after.fingerprint })
+        if (saved) await mappings.update(sessionId, current => ({ ...current, fingerprint: after.fingerprint }))
         return { ...config.modelRoute }
       } finally { running = false }
     },
     async setReasoning(effort) {
+      await assertPendingAdmission(deps, 'hermes')
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       running = true
@@ -669,7 +733,7 @@ export function createRuntime(ctx, config, deps, emit) {
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')
         const modelRoute = { ...config.modelRoute, reasoningEffort: effort }
-        await mappings.rememberView(sessionId, { ...view, modelRoute })
+        await mappings.updateView(sessionId, current => ({ ...current, modelRoute }))
         config.modelRoute = modelRoute
         return { reasoningEffort: effort }
       } finally { running = false }
@@ -682,7 +746,8 @@ export function createRuntime(ctx, config, deps, emit) {
       return hermesCommands(await gateway.request('commands.catalog', { session_id: nativeSessionId }))
     },
     /** Run one Hermes slash command on this conversation and return its text output. */
-    async runCommand(name, rawInput, signal) {
+    runCommand: (name, rawInput, signal) => withRuntimeWork(deps.applyEngine, async () => {
+      await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is busy or disposed')
       running = true
       try {
@@ -699,7 +764,7 @@ export function createRuntime(ctx, config, deps, emit) {
         if (typeof reply === 'string') return reply
         throw new Error('Hermes returned no text; this command may require its native UI')
       } finally { running = false }
-    },
+    }),
     async readSettings() {
       const saved = mappings?.get(sessionId)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
@@ -711,6 +776,7 @@ export function createRuntime(ctx, config, deps, emit) {
         ...(config.modelRoute ? { selectedModel: config.modelRoute.model } : {}),
         ...(config.modelRoute?.reasoningEffort === undefined ? {} : { selectedReasoningEffort: config.modelRoute.reasoningEffort }),
       }
+      if (deps.applyEngine?.applying) return settings ? { ...settings, ...discarded } : { status: 'not-started', ...discarded }
       const gateway = await start()
       await prepare(gateway)
       if (config.modelRoute && settings && !settings.reasoningEffort) {

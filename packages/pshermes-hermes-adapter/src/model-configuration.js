@@ -13,6 +13,8 @@ import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
 const ownershipName = '.pshermes-model-ownership.json'
+/** The manifest that tells Apply a first publication from a recovery of an activated one. */
+export const ownershipManifestName = ownershipName
 // The root Pi and dsh already read; Hermes needs it declared explicitly to resolve those skills.
 const SHARED_SKILL_ROOT = '~/.agents/skills'
 
@@ -26,6 +28,8 @@ function yamlDocument(source, location, native = false) {
     return document
   } catch { defect(location, 'invalid YAML syntax, duplicate key or alias') }
 }
+/** Registry draft parsing for the dashboard's comment-preserving edits. */
+export function parseRegistryDocument(source) { return yamlDocument(source, 'registry') }
 function json(source, location) {
   try {
     // Match Pi's native JSONC support: line comments and trailing commas only.
@@ -222,6 +226,119 @@ function ownedPaths(value) {
   return value
 }
 
+/** Registry drafts validate exactly as startup does; the name states the pre-write intent. */
+export function validateRegistryDraft(registry, secrets) { return validateRegistry(registry, secrets) }
+
+/** Every native file the projection owns, keyed by output name. */
+function nativeTargets(registry, directory) {
+  return {
+    pi: join(registry.runtimes.pi.directory, 'models.json'),
+    piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
+    piEnv: join(registry.runtimes.pi.directory, '.env'),
+    hermes: join(registry.runtimes.hermes.directory, 'config.yaml'),
+    hermesEnv: join(registry.runtimes.hermes.directory, '.env'),
+    dsh: registry.runtimes.dsh.configFile,
+    dshEnv: join(directory, 'generated', 'dsh.env'),
+  }
+}
+
+/**
+ * Which projected files each runtime serves, so a change is attributed by ownership rather than by
+ * path: a valid registry may nest one runtime's directory inside another's.
+ */
+export const runtimeTargets = targets => ({ pi: [targets.pi, targets.piSettings, targets.piEnv],
+  hermes: [targets.hermes, targets.hermesEnv], dsh: [targets.dsh, targets.dshEnv] })
+
+const dshPlanWrite = plan => plan.writes.find(candidate => candidate.file === plan.targets.dsh)
+const rowWithConfig = (document, id) => {
+  const found = row(document, id, false, false)
+  return found?.get('config', true) === undefined ? undefined : found
+}
+// A namespace is absent when the row has no config node or that config has no such key; a model or
+// provider named toString must not be confused with an absent one.
+const rowHasConfigKey = (document, id, key) => {
+  const config = rowWithConfig(document, id)?.get('config', true)
+  return isMap(config) && config.get(key, true) !== undefined
+}
+
+/**
+ * The plan's managed provider fields for dsh, in entries order, with `models` in the array form dsh
+ * reads. Composing from assignments rather than the projected bytes is what keeps an owner's extra
+ * field inside a managed provider out of the namespace a live Apply writes back.
+ */
+function managedDshProviders(entries) {
+  const tree = { providers: {} }
+  for (const [path, value] of assignments(entries, 'dsh')) {
+    let parent = tree
+    for (const key of path.slice(0, -1)) {
+      // Own keys only: a nested key such as `toString` must create a field, never reach a prototype.
+      if (!Object.hasOwn(parent, key)) parent[key] = {}
+      parent = parent[key]
+    }
+    parent[path.at(-1)] = structuredClone(value)
+  }
+  arrays(tree)
+  return tree.providers
+}
+
+/**
+ * The volatile dsh namespaces the settings seam can carry. Only managed providers are returned: the
+ * central registry is the authority, so a live Apply replaces the namespace instead of adopting
+ * whatever the owner hand-added to the profile. A namespace the plan does not project at all is
+ * undefined rather than a defect, so the caller can fall back.
+ */
+export function dshSettingsSections(fresh) {
+  const write = dshPlanWrite(fresh)
+  if (write === undefined) return { providers: undefined, default: undefined }
+  const document = yamlDocument(write.content, 'native.dsh', true)
+  const defaultRow = rowWithConfig(document, 'agent-default-model')
+  const { provider, model } = defaultRow === undefined ? {} : configOf(defaultRow)
+  return {
+    providers: rowHasConfigKey(document, 'llm-pi-ai', 'providers') ? managedDshProviders(fresh.entries.dsh) : undefined,
+    default: typeof provider === 'string' && typeof model === 'string' ? { provider, model } : undefined,
+  }
+}
+
+// YAML tags are part of the row: a !!js expression and its literal text are not the same row.
+function comparableNode(node) {
+  if (isSeq(node)) return ['seq', node.tag ?? null, node.items.map(comparableNode)]
+  if (isMap(node)) {
+    const pairs = node.items.map(pair => [comparableNode(pair.key), comparableNode(pair.value)])
+    // Key order is not a row difference; dsh's own serialization may reorder it.
+    return ['map', node.tag ?? null, pairs.sort(([left], [right]) => {
+      const a = JSON.stringify(left), b = JSON.stringify(right)
+      return a === b ? 0 : a < b ? -1 : 1
+    })]
+  }
+  return ['scalar', node?.tag ?? null, node?.toJSON?.() ?? null]
+}
+
+/** Every dsh row except the two volatile namespaces, so only row-level edits remain comparable. */
+function withoutVolatileDshNamespaces(document) {
+  const strip = value => {
+    if (!isSeq(value)) return value
+    for (const entry of value.items) {
+      if (isMap(entry) && entry.get('id') === 'llm-pi-ai') {
+        const config = entry.get('config', true)
+        if (isMap(config)) config.delete('providers')
+      } else if (isMap(entry) && entry.get('id') === 'agent-default-model') entry.delete('config')
+      const inserted = entry?.get?.('insert', true)
+      if (inserted !== undefined) strip(inserted)
+    }
+    return value
+  }
+  return strip(document.contents)
+}
+
+/** Whether the plan's dsh write has a difference a volatile settings replacement cannot express. */
+export function hasNonVolatileDshDrift(fresh) {
+  const write = dshPlanWrite(fresh)
+  if (write === undefined || write.content === write.before) return false
+  if (write.before === undefined) return true
+  const rows = source => comparableNode(withoutVolatileDshNamespaces(yamlDocument(source, 'native.dsh', true)))
+  return !isDeepStrictEqual(rows(write.before), rows(write.content))
+}
+
 /** Read and prepare every output before any write or service registration. */
 export async function prepareModelConfiguration(directory) {
   directory = resolve(directory)
@@ -232,15 +349,7 @@ export async function prepareModelConfiguration(directory) {
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
   const hermesAuthentication = prepareHermesAuthentication(directory)
-  const targets = {
-    pi: join(registry.runtimes.pi.directory, 'models.json'),
-    piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
-    piEnv: join(registry.runtimes.pi.directory, '.env'),
-    hermes: join(registry.runtimes.hermes.directory, 'config.yaml'),
-    hermesEnv: join(registry.runtimes.hermes.directory, '.env'),
-    dsh: registry.runtimes.dsh.configFile,
-    dshEnv: join(directory, 'generated', 'dsh.env'),
-  }
+  const targets = nativeTargets(registry, directory)
   for (const harness of harnesses) {
     const path = registry.runtimes[harness][harness === 'dsh' ? 'configFile' : 'directory']
     if (!isAbsolute(path)) defect(`runtimes.${harness}`, 'native locations must be absolute')
@@ -390,7 +499,7 @@ export async function prepareModelConfiguration(directory) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
-  return { registry, entries, environments, writes, hermesAuthentication, conflicts: [...conflicts], directory,
+  return { registry, entries, environments, writes, targets, hermesAuthentication, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
   }

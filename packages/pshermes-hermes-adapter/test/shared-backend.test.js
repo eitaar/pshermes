@@ -66,3 +66,46 @@ test('late readiness after plugin disposal releases the owned process', async ()
   await rejected
   assert.equal(stopped, 1)
 })
+
+test('shared backend restart waits for exit and retains original launch arguments', async () => {
+  const events = []
+  let environment = 'old'
+  const pool = shareBackend(async (...args) => {
+    events.push(['start', ...args, environment])
+    return { owned: true, port: events.length, stopAndWait: async () => { events.push(['stop']) } }
+  }, async () => undefined)
+  await pool.start('binary', 'token', 'log')
+  environment = 'fresh'
+  const next = await pool.restart('ignored', 'ignored', 'ignored')
+  assert.deepEqual(events, [['start', 'binary', 'token', 'log', 'old'], ['stop'], ['start', 'binary', 'token', 'log', 'fresh']])
+  assert.equal(next.owned, false, 'borrowers cannot stop the shared process')
+  await pool.dispose()
+  await assert.rejects(pool.restart(), /disposed/)
+})
+
+test('shared backend restart refuses an external owner without stopping it', async () => {
+  let starts = 0
+  const pool = shareBackend(async () => {
+    starts++
+    return { owned: false, stop: () => assert.fail('must not stop external owner') }
+  }, async () => undefined)
+  await pool.start('binary', 'token', {})
+  await assert.rejects(pool.restart(), /Externally owned/)
+  assert.equal(starts, 1)
+})
+
+test('shared backend cannot certify a fresh environment when first start attaches externally', async () => {
+  const pool = shareBackend(async () => ({ owned: false, stop() {} }), async () => undefined)
+  await assert.rejects(pool.restart('binary', 'token', {}), /Externally owned/)
+})
+
+test('shared backend restart does not launch a replacement after an unverified exit', async () => {
+  let starts = 0
+  const pool = shareBackend(async () => {
+    starts++
+    return { owned: true, stopAndWait: async () => { throw new Error('exit unverified') } }
+  }, async () => undefined)
+  await pool.start('binary', 'token', {})
+  await assert.rejects(pool.restart(), /exit unverified/)
+  assert.equal(starts, 1)
+})

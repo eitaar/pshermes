@@ -1,20 +1,30 @@
+import { randomBytes } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
+import { createApplyEngine, liveRefusedCode, publishedConfigurationIdentity } from './apply-engine.js'
+import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
 import { openMappings } from './mapping.js'
 import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
-import { createPiRuntime } from './pi-runtime.js'
+import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
+import { verifyPiSpawn } from './pi-verification.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { initializeHostAuthentication } from './native-auth.js'
-import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
+import { createConfigurationSnapshot, allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
+export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
+import { openHostAdmissions } from './native-auth.js'
+import { guardDshAdmission, installDshAuthentication, installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
+import { readPending, clearPending, admissionHoldMessage, raiseStartupDrift } from './pending-holds.js'
+import { defaultModelRegistryDir, readinessOf, orUndefined, referencedChatgptProviders, foreignProfileRefusal,
+  sameLocation } from './readiness.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -22,63 +32,219 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
   'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments',
   'sessionProjections']
 
+/**
+ * dsh's two volatile namespaces are settings rows, so a live Apply writes them through the Host's
+ * settings service rather than its profile bytes. The service resolves only on a profile-backed
+ * Host, so it is looked up per apply: a required inject would deadlock every other mount.
+ */
+export const liveDshSettingsApply = async (ctx, { providers, default: configured }, { plan, admitChatgpt } = {}) => {
+  // An unprojected namespace is not an empty one: the plan has no live path, so neither does this.
+  if (providers === undefined || configured === undefined) return 'fallback'
+  // The seam persists to the running profile's patch, so a plan aimed at another file would rewrite
+  // a foreign profile's rows. Setup's own live-location check refuses that; this is the same test.
+  const running = ctx.get?.('profileContext')?.patchPath
+  if (running !== undefined && plan?.registry?.runtimes?.dsh?.configFile !== undefined
+    && !sameLocation(plan.registry.runtimes.dsh.configFile, running)) {
+    throw Object.assign(new Error(foreignProfileRefusal), { code: liveRefusedCode })
+  }
+  // Admission hooks install at boot only. A plan that introduces dsh's first ChatGPT model onto a
+  // Host that never installed the gate cannot admit it live, so the honest answer is a restart.
+  if (admitChatgpt === false) return 'fallback'
+  const settings = ctx.get('settings')
+  if (settings === undefined) return 'fallback'
+  // Both namespaces are read before either write: the SDK detects a conflict only against a
+  // supplied revision, and a native edit between the two edits is exactly that case.
+  const revisions = new Map((await settings.describe?.() ?? []).map(row => [row.ns, row.revision]))
+  await settings.replace('llm-pi-ai', { providers }, revisions.get('llm-pi-ai'))
+  try {
+    await settings.replace('agent-default-model', configured, revisions.get('agent-default-model'))
+    await verifyDshRegistration(ctx.get('llm'), providers)
+  } catch (error) {
+    // dsh has serialized the first namespace into its own profile: no rollback undoes that, so the
+    // refusal still has to disclose written state.
+    error.landed = true
+    throw error
+  }
+  return 'applied'
+}
+
+/**
+ * The routes dsh's registry actually serves after the seam write. A resolved replace proves the
+ * write, not that dsh adopted it: llm-pi-ai catches a route conflict, logs it and keeps the previous
+ * registration, so the registry itself has to read back. An empty model list is NOT proof of either
+ * outcome -- dsh answers `[]` for a missing credential as readily as for a missing route -- so a
+ * provider whose expected models cannot be enumerated is unverified, and unverified keeps the hold.
+ */
+async function verifyDshRegistration(llm, providers) {
+  const registered = new Set((llm?.listProviders?.() ?? []).map(provider => provider.id))
+  const missing = Object.keys(providers).filter(provider => !registered.has(provider))
+  if (missing.length) throw new Error(`Model configuration: dsh registration is missing providers: ${missing.join(', ')}`)
+  for (const [provider, body] of Object.entries(providers)) {
+    const expected = (body.models ?? []).map(model => model.id)
+    // Nothing to confirm: the plan projects the provider without models, so its presence is the claim.
+    if (!expected.length) continue
+    const listed = new Set((await llm.listModels(provider)).map(model => model.id))
+    if (!listed.size) throw new Error(`Model configuration: dsh registration could not confirm models for ${provider}: ${expected.join(', ')}`)
+    const lacking = expected.filter(id => !listed.has(id))
+    if (lacking.length) throw new Error(`Model configuration: dsh registration is missing models for ${provider}: ${lacking.join(', ')}`)
+  }
+}
+
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
 export async function apply(ctx, config = {}) {
-  const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
+  // Resolved once, before anything acquires state on it: an empty value names nothing and a
+  // relative one names a different directory per working directory, so neither may take the lock.
+  const candidate = orUndefined(config.modelRegistryDir) ?? orUndefined(process.env.PSHERMES_MODEL_CONFIG_DIR)
+  const registryDirectory = candidate ?? defaultModelRegistryDir()
   // One pshermes per configuration directory. A lock whose holder is gone is free,
-  // so a crash, an aborted sign-in and a reboot all start the same way.
-  const startupLock = registryDirectory === undefined ? undefined : await openStartupLock(registryDirectory)
+  // so a crash, an aborted sign-in and a reboot all start the same way. A relative candidate is
+  // never locked: readiness classifies it as a defect and the dashboard shows it.
+  const startupLock = isAbsolute(registryDirectory) ? await openStartupLock(registryDirectory) : undefined
+  // One pshermes per configuration directory, taken by the Host that loaded this plugin; the
+  // launcher-nonce handover died with the CLI, so acquiring is the only path left.
   if (startupLock) {
-    // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
-    // a plugin loaded into a dsh started any other way takes the lock itself.
-    const inherited = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
-    if (inherited) await startupLock.adopt(inherited)
-    else await startupLock.acquire()
+    await startupLock.acquire()
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
-  let authority
-  const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
-  if (central) {
-    if (central.writes.some(output => output.content !== output.before)) {
-      throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
-    }
-    if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
-      authority = await initializeHostAuthentication(registryDirectory)
-      const models = central.entries.dsh.filter(entry => entry.definition.auth === 'chatgpt').map(entry => entry.model)
-      if (models.length) {
-        const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
-        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest })
-        ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
-      }
-    }
-    const unset = Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
-    config = { ...config, pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory,
-        centralAuthentication: false,
-        centralAuthenticationProvider: central.entries.pi.find(entry => entry.definition.auth === 'chatgpt')?.provider } }
+  // Classify before mounting: an unpublished environment must expose no inference at all.
+  let prepared
+  const readiness = await readinessOf({ modelRegistryDir: registryDirectory },
+    { prepare: async directory => (prepared = await prepareModelConfiguration(directory)) })
+  const ready = readiness.state === 'validation' ? { state: readiness.state, defect: readiness.defect } : { state: readiness.state }
+  // The Host's own entry is what dsh modules resolve against, exactly as `host-modules.js` does;
+  // the setup route's native schema preflight needs the same root.
+  const dshEntry = process.argv[1]
+  // F4: dsh's profile boot provides `profileContext` (`patchPath` = this profile's cordis.patch.yml)
+  // before any entry mounts, so the first publish can compare against the profile actually running.
+  // A Host not booted from a profile has no live identity to compare, so the check is skipped there.
+  const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
+  if (readiness.state !== 'active' && readiness.state !== 'stale') {
+    // Sign-in, repair and initialization all start here, so the dashboard is the one service
+    // that exists before a configuration is applied; model routes and admissions wait for it.
+    installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations })
+    return
   }
+  // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
+  if (readiness.state === 'stale') await raiseStartupDrift(registryDirectory)
+  const pendingHold = harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
+  // Declared before any listener consults it: a stream or apply arriving mid-mount must read
+  // `undefined` (no lease yet), not hit an uninitialized binding. Assigned where the engine mounts.
+  let applyEngine
+  // Every admission shares one gate, dsh's included: an apply in flight refuses new work instead of
+  // letting it read the slice it is about to replace. Resolved late, because the engine needs the
+  // snapshot and the snapshot needs this mount.
+  const holdGate = async harness => {
+    if (applyEngine?.admissionHold) return applyEngine.admissionHold
+    const hold = await pendingHold(harness)
+    return applyEngine?.admissionHold ?? hold
+  }
+  let authority
+  const dshActivation = (await readPending(registryDirectory)).dshActivation
+  let dshActivationVerified = false
+  const central = prepared
+  const snapshot = createConfigurationSnapshot(central)
+  // These on-disk bytes also produced the snapshot's construction-frozen dsh model list.
+  dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
+    central.writes.map(({ file, before }) => ({ file, content: before })))
+  let dshGated = false
+  // Publication alone does not change the active slice — adoption happens at activate() — so dsh's
+  // own credential answers come from the slice it actually activated, not from the latest publish.
+  const dshEnvironment = () => snapshot.activeFor('dsh').dshEnvironment
+  // Only a plan whose projected entries reference the managed provider needs an authority: a
+  // registered-but-unreferenced ChatGPT provider would otherwise open admissions and, while signed
+  // out, throw here before the dashboard could mount.
+  if (referencedChatgptProviders(central).length) {
+    authority = await openHostAdmissions(registryDirectory)
+    const models = () => snapshot.activeFor('dsh').chatgptModelsForDsh
+    if (models().length) {
+      const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
+      const dshMappings = await openMappings(ctx, 'dsh')
+      ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
+      // A hold refuses streams, not credential resolution, so a stale mount must not be able to
+      // answer an unadopted key through the override: no projection means no central answer.
+      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings,
+        environments: readiness.state === 'active' ? dshEnvironment : undefined,
+        // Resolved per stream: the engine mounts after this install.
+        applyEngine: () => applyEngine })
+      ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
+      dshGated = true
+    }
+  }
+  // An API-key route needs no authority, but its key still has to come from the central .env when
+  // dsh was started without it, so the resolve override installs on its own here. A stale mount is
+  // mid-drift and its hold refuses every turn, so only the verified generation gets the override.
+  const dshKeysProjected = Object.keys(snapshot.activeFor('dsh').dshEnvironment).length > 0
+  if (!dshGated && readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
+  // An install with no managed credential has no authority hook, so its holds need their own listener.
+  if (!dshGated) installDshHoldGate(ctx, holdGate, () => applyEngine)
+  const piConfig = config.pi
+  config = { ...config, get pi() {
+    const current = snapshot.current
+    return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
+      centralAuthentication: false,
+      centralAuthenticationProvider: current.centralAuthenticationProvider }
+  } }
   await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
-  const unset = central && Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
-  const backend = shareBackend(central
-    ? (...args) => startBackend(...args, { ...unset, ...central.environments.hermes }) : startBackend, discoverBackend)
+  const piMappings = await openMappings(ctx, 'pi')
+  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
+  let hermesEnvironment = { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }
+  const backend = shareBackend((...args) => startBackend(...args, hermesEnvironment), discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
-  // The managed route is a native provider row, so the gateway runs in the user's own home with
-  // the ambient environment: no projected home and no scrubbed-environment variant.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
+  const pendingChildren = new Map()
+  const restartHermesBackend = async freshEnvironment => {
+    hermesEnvironment = { ...snapshot.current.unsetEnv, ...freshEnvironment }
+    try {
+      const started = await backend.restart(config.hermesBinary ?? process.env.PSHERMES_HERMES_BIN,
+        randomBytes(24).toString('hex'), ctx.logger('pshermes'))
+      const gateway = await connectGateway(started)
+      gateway.close()
+      return { ok: true }
+    } catch (error) { return { ok: false, detail: error.message } }
+  }
+  // Snapshot before exposing apply or mounting either harness; a remount is not a new Host lifetime.
+  const pendingAtStartup = table => new Set(table.entries().filter(([, row]) => row.pending).map(([id]) => id))
+  const inheritedHermes = pendingAtStartup(mappings)
+  const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
+  applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
+    deps: { liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan,
+      // Admission hooks install at boot only; a Host that booted without any managed dsh model has
+      // no gate, and nothing here may fabricate one mid-apply.
+      admitChatgpt: dshGated || !(plan?.entries?.dsh ?? []).some(needsManagedAuthentication) }),
+    restartHermesBackend, verifyPiSpawn: route => {
+      // The route is the plan this apply published, supplied by the engine: reading the snapshot
+      // here would verify a default the apply just replaced.
+      if (!route) return false
+      // The same installation resolution a real Pi conversation child uses, so an install whose
+      // only valid Pi lives at an explicit cliPath verifies instead of failing.
+      return verifyPiSpawn({ cwd: config.cwd ?? process.cwd(), modelRoute: route,
+        environment: { ...snapshot.current.unsetEnv, ...snapshot.current.piEnvironment },
+        agentDir: snapshot.current.piAgentDir, cliPath: config.pi?.cliPath, managedRoot: config.pi?.managedRoot })
+    }, isIdle: async () => {
+      const agents = ctx.get('agents')
+      if (typeof agents?.list !== 'function' || !agents.list().every(agent => agent.status === 'idle')) return false
+      // A lost adapter promise (or a disposed view) does not establish native settlement.
+      try {
+        return !mappings.entries().some(([id, row]) => row.pending && !inheritedHermes.has(id))
+          && !piMappings.entries().some(([id, row]) => row.pending && !isInheritedPiWorkOnly(id, row, inheritedPi, pendingChildren))
+      } catch { return false }
+    } } })
+  ctx.provide('pshermesApplyEngine', applyEngine)
+  installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine, ready, dshEntry, liveLocations })
+  // The managed route uses a native provider row in the user's own home and ambient environment.
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
-    const selected = central?.entries.hermes.find(entry => options.modelRoute
-      ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
-      : entry.id === central.registry.defaults.hermes)
+    const route = options.modelRoute ? options.modelRoute : snapshot.activeFor('hermes').defaultEntryFor('hermes')
+    const selected = snapshot.activeFor('hermes').entriesFor('hermes')?.find(entry =>
+      entry.provider === route?.provider && entry.model === route?.model)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
-    const authenticationDeps = { ...deps, nativeSkillResolution: true, ...(authority === undefined ? {} : {
-      authentication: authority,
-      managedAuthentication: route => needsManagedAuthentication(central?.entries.hermes.find(entry =>
-        entry.provider === route?.provider && entry.model === route?.model)) }) }
+    const authenticationDeps = { ...deps, nativeSkillResolution: true, authentication: authority,
+      managedAuthentication: route => snapshot.activeFor('hermes').needsAuthentication(route?.provider, route?.model, 'hermes') }
     const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
@@ -92,22 +258,22 @@ export async function apply(ctx, config = {}) {
     // An explicit route on the plugin row wins, then the conversation's own durable mapping,
     // then the registry default; with none of those it keeps whatever Hermes defaults to.
     const seat = config.modelRoute ?? storedSeat?.modelRoute
-      ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
-    await mount({ ...config, modelRoute: seat })
+      ?? snapshot.activeFor('hermes').defaultEntryFor('hermes')
+    const handle = await mount({ ...config, modelRoute: seat })
+    // Direct mounts need the same durable ownership row as published conversations for recovery.
+    if (!storedSeat) await mappings.rememberView(config.sessionId, { cwd: handle.agent.session.header.cwd,
+      ...(seat ? { modelRoute: seat } : {}) })
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
-  const hermesDefault = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)
-  await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes, 'hermes'),
-    defaultEntry: hermesDefault === undefined ? undefined : { model: hermesDefault.model, provider: hermesDefault.provider },
+  await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.activeFor('hermes').catalogFor('hermes'),
+    getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
-  const piMappings = await openMappings(ctx, 'pi')
-  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
   const changeStore = await openChangeStore(ctx)
   ctx.effect(() => () => changeStore.close(), 'pshermes-pi.changes')
   const changes = createPiChanges({ store: changeStore,
@@ -116,15 +282,18 @@ export async function apply(ctx, config = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
-    catalog: entryCatalog(central?.entries.pi, 'pi'),
-    defaultEntry: central === undefined ? undefined
-      : (entry => ({ model: entry.model, provider: entry.provider }))(central.entries.pi.find(entry => entry.id === central.registry.defaults.pi)),
+  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
+    getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
+    getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),
     mount: async options => {
-      const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model
+      const selected = snapshot.activeFor('pi').entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
         && entry.provider === options.modelRoute?.provider)
-      const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'pi') },
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
+      const piOptions = { ...options, efforts: allowedEfforts(selected, 'pi'),
+        get pi() { return config.pi },
+      }
+      const handle = await mountAgent(ctx, piOptions,
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren, inheritedPending: inheritedPi,
+          piSpawnGeneration: () => applyEngine?.piGeneration, piSpawnVerified: generation => applyEngine?.piSpawnVerified(generation) })
       piHandles.set(options.sessionId, handle)
       return handle
     },
@@ -143,6 +312,11 @@ export async function apply(ctx, config = {}) {
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
     mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
   }))
+  if (dshActivationVerified) {
+    // Installation succeeded; a later edit still wins inside the serialized conditional clear.
+    try { await clearPending(registryDirectory, 'dsh', dshActivation.generation) }
+    catch { throw new Error('Model configuration: pending: could not clear dsh activation') }
+  }
 }
 
 /**
@@ -151,24 +325,6 @@ export async function apply(ctx, config = {}) {
  */
 export const seatRoute = selected => selected === undefined ? undefined
   : { model: selected.model, provider: selected.provider }
-
-/** The reasoning levels one eligible model accepts on its own harness. */
-/** The reasoning levels one eligible model accepts on its own harness. */
-export const allowedEfforts = (entry, harness) => entry === undefined ? undefined : Object.keys(entry.reasoning)
-  // Hermes declares `none: null` to mean "no reasoning", so every declared level is usable there;
-  // Pi maps an unavailable level to null, and only a representable level may be offered.
-  .filter(level => harness === 'hermes' || entry.reasoning[level] !== null
-    || !Object.values(entry.reasoning).some(value => value !== null))
-
-/** What a harness can run: the registry's eligible entries, with the efforts each accepts. */
-const entryCatalog = (entries, harness) => (entries ?? []).map(entry => ({
-  model: entry.model, provider: entry.provider,
-  reasoning: { efforts: allowedEfforts(entry, harness)
-    .map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) },
-}))
-
-/** Only a ChatGPT entry carries the managed credential; everything else brings its own key. */
-export const needsManagedAuthentication = entry => entry?.definition?.auth === 'chatgpt'
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */
 export function install(ctx, config, deps) {

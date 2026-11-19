@@ -347,3 +347,55 @@ test('owned command menus execute Hermes status and retain Pi native output and 
     }
   }
 })
+
+// Uses the same opt-in browser runner as the existing checks; no real mutations.
+if (entry && session) test('dashboard sidebar, overview, provider Pending, auth and apply browser acceptance', () => {
+  browser('eval', `(() => {
+    const check = window.__dashboardCheck = { fetch: window.fetch, calls: [], login: null, state: {
+      registryValid: true, incomplete: [], auth: {state:'signed-out',registrations:[]}, pending: {hermes:'none',pi:'none',dsh:'none'},
+      registry: {providers:{}, models:{}, defaults:{}} } };
+    window.fetch = async (url, options) => {
+      if (!String(url).startsWith('/api/pshermes/dashboard/')) return check.fetch(url, options);
+      const path = url.split('/dashboard/')[1]; const body = options.body && JSON.parse(options.body);
+      check.calls.push({path,method:options.method ?? 'GET',body,cache:options.cache});
+      if (path === 'overview') return Response.json(check.state);
+      if (path === 'auth/login') return new Promise(resolve => { check.login = () => { check.state.auth.state='stored'; resolve(Response.json({state:'stored'})); }; });
+      if (path === 'providers') { check.state.incomplete=[{providerId:body.id,secretEnv:body.apiKeyEnv}]; check.state.pending.hermes='credential'; return Response.json({ok:true,incomplete:check.state.incomplete[0]}); }
+      if (path === 'providers/secret') { check.state.incomplete=[]; return Response.json({ok:true}); }
+      if (path === 'apply') return Response.json({ok:true,perRuntime:{hermes:'applied-hold-remains',pi:'applied-at-next-spawn',dsh:'pending-host-restart'}});
+      return Response.json({ok:true});
+    };
+  })()`)
+  try {
+    if (browser('eval', '!!document.querySelector(\'button[aria-label="Open sidebar"]\')')) browser('click', 'button[aria-label="Open sidebar"]')
+    browser('find', 'role', 'button', 'click', '--name', 'pshermes', '--exact')
+    browser('wait', '[data-pshermes-dashboard]')
+    browser('wait', '--fn', `Array.from(document.querySelectorAll('[data-pshermes-dashboard] dt')).some(term => term.textContent === 'Registry:' && term.nextElementSibling?.textContent === 'Valid')`)
+    browser('find', 'role', 'button', 'click', '--name', 'ChatGPT にログイン', '--exact')
+    browser('wait', '--text', 'ブラウザで認証を完了してください')
+    browser('eval', 'window.__dashboardCheck.login()')
+    browser('wait', '--fn', `Array.from(document.querySelectorAll('[data-pshermes-dashboard] dt')).some(term => term.textContent === '認証:' && term.nextElementSibling?.textContent === 'stored')`)
+    browser('find', 'role', 'button', 'click', '--name', 'Providers', '--exact')
+    for (const [name, value] of Object.entries({id:'fixture',baseUrl:'https://example.invalid/v1',api:'openai-completions',apiKeyEnv:'FIXTURE_KEY'})) browser('fill', `input[name="${name}"]`, value)
+    browser('find', 'role', 'button', 'click', '--name', 'Add provider', '--exact')
+    browser('wait', '--text', 'プロバイダは登録されましたが、キーは登録されていません')
+    browser('fill', 'input[name="providerId"]', 'fixture')
+    browser('fill', 'input[name="value"]', 'fixture-secret-not-a-real-key')
+    browser('find', 'role', 'button', 'click', '--name', 'Save secret', '--exact')
+    browser('wait', '--fn', 'document.querySelector(\'input[name="value"]\').value === ""')
+    assert.equal(browser('eval', 'document.querySelector(\'input[name="value"]\').type'), 'password')
+    assert.equal(browser('eval', 'document.body.innerText.includes("fixture-secret-not-a-real-key")'), false)
+    browser('find', 'role', 'button', 'click', '--name', 'Runtimes', '--exact')
+    browser('wait', '--text', 'hermes: Pending')
+    browser('find', 'role', 'button', 'click', '--name', 'Apply', '--exact')
+    browser('wait', '--text', '適用は完了しましたが保留が残っています。次回の適用で解消されます')
+    browser('wait', '--text', '次回Host再起動時に適用されます')
+    const calls = browser('eval', 'window.__dashboardCheck.calls')
+    assert.deepEqual(calls.find(c => c.path === 'auth/login').body, {consent:true})
+    assert.equal(calls.filter(c => c.path === 'auth/login').length, 1)
+    assert(calls.every(c => c.cache === 'no-store'))
+    assert(!calls.some(c => c.path === 'registry'))
+  } finally {
+    browser('eval', 'window.fetch = window.__dashboardCheck.fetch; delete window.__dashboardCheck')
+  }
+})

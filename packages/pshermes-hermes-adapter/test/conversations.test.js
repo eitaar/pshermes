@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { admissionHoldMessage, readPending, setPending } from '../src/pending-holds.js'
+import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
+import { createApplyEngine } from '../src/apply-engine.js'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
-  harness = 'hermes', defaultEntry, beforePublish, deleting = [] } = {}) {
+  harness = 'hermes', defaultEntry, beforePublish, deleting = [], holdGate, getCatalog, getDefaultEntry } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -27,15 +33,49 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog,
+    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, holdGate, getCatalog, getDefaultEntry,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
     brand: () => routes.get(BRAND_PATH).fetch(new Request('http://localhost' + BRAND_PATH)),
-    post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(CREATE_PATH).fetch(
-      new Request('http://localhost' + CREATE_PATH, { method: 'POST', headers, body: JSON.stringify(value) })),
+    post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(`/api/pshermes/${harness}/sessions`).fetch(
+      new Request(`http://localhost/api/pshermes/${harness}/sessions`, { method: 'POST', headers, body: JSON.stringify(value) })),
   }
 }
+
+for (const harness of ['hermes', 'pi']) test(`${harness} creation refuses a credential hold without publishing or mounting`, async t => {
+  const consulted = []
+  const h = await host({ harness, holdGate: async name => {
+    consulted.push(name)
+    return admissionHoldMessage({ [harness]: 'credential' }, name)
+  } })
+  t.after(h.disposeAll)
+  const response = await h.post()
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), { error: 'キー変更の適用待ちです。ダッシュボードで適用してください' })
+  assert.deepEqual(consulted, [harness])
+  assert.equal(h.views.size, 0)
+  assert.deepEqual(h.published, [])
+  assert.deepEqual(h.mounted, [])
+})
+
+test('a Hermes hold does not block Pi creation', async t => {
+  const h = await host({ harness: 'pi', holdGate: async harness => admissionHoldMessage({ hermes: 'credential' }, harness) })
+  t.after(h.disposeAll)
+  assert.equal((await h.post()).status, 201)
+})
+
+test('corrupt pending state refuses creation before side effects', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-conversation-hold-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, '.pshermes-pending.json'), '{')
+  const h = await host({ holdGate: harness => readPending(directory).then(p => admissionHoldMessage(p.holds, harness)) })
+  t.after(h.disposeAll)
+  await assert.rejects(h.post(), /pending.*invalid JSON/)
+  assert.equal(h.views.size, 0)
+  assert.deepEqual(h.published, [])
+  assert.deepEqual(h.mounted, [])
+})
 
 test('pending Pi deletion is not restored and its publication can be released exactly once', async () => {
   const h = await host({ harness: 'pi', saved: [['deleting', { cwd: '/work' }], ['retained', { cwd: '/work' }]], deleting: ['deleting'] })
@@ -386,4 +426,138 @@ test('a model change reports busy, unconfirmed and unverified harness answers di
     assert.equal(response.status, status)
     assert.match((await response.json()).error, pattern)
   }
+})
+
+// Exercise installed routes across publication and the real generation-checked hold release.
+async function appliedCatalog(t, harness, { failed = false, kind = 'model', concurrentEdit = false } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-active-catalog-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const configuration = model => ({
+    entries: Object.fromEntries(['hermes', 'pi', 'dsh'].map(name => [name,
+      [{ id: model, model, provider: 'river', reasoning: { high: 'high' } }]])),
+    registry: { providers: {}, defaults: { hermes: model, pi: model, dsh: model }, runtimes: { pi: {} } },
+    environments: { hermes: {}, pi: {} },
+    writes: [{ file: join(directory, 'dsh.yml'), content: model }],
+  })
+  const snapshot = createConfigurationSnapshot(configuration('old'))
+  const fresh = configuration('new')
+  const h = await host({ harness, setModel: async (_id, selection) => selection,
+    catalog: snapshot.current.catalogFor(harness), defaultEntry: snapshot.current.defaultEntryFor(harness),
+    getCatalog: () => snapshot.activeFor(harness).catalogFor(harness),
+    getDefaultEntry: () => snapshot.activeFor(harness).defaultEntryFor(harness),
+    holdGate: name => readPending(directory).then(p => admissionHoldMessage(p.holds, name)),
+  })
+  t.after(h.disposeAll)
+  const engine = createApplyEngine({ directory, snapshot, deps: {
+    isIdle: async () => true, prepare: async () => fresh, publish: async () => {},
+    restartHermesBackend: async () => {
+      if (concurrentEdit) for (const name of ['hermes', 'pi']) await setPending(directory, name, kind)
+      return { ok: !failed }
+    },
+  } })
+  const models = async () => (await (await h.routes.get(`/api/pshermes/${harness}/models`).fetch()).json()).models.map(e => e.model)
+  const apply = async () => {
+    for (const name of ['hermes', 'pi', 'dsh']) await setPending(directory, name, kind)
+    return engine.requestApply()
+  }
+  const verify = async () => { if (harness === 'pi') await engine.piSpawnVerified(engine.piGeneration) }
+  return { ...h, snapshot, fresh, engine, models, apply, verify, directory }
+}
+
+for (const harness of ['hermes', 'pi']) {
+  test(`${harness} installed models list adopts only the verified apply without reinstall`, async t => {
+    const h = await appliedCatalog(t, harness)
+    assert.deepEqual(await h.models(), ['old'])
+    await h.apply()
+    if (harness === 'pi') assert.deepEqual(await h.models(), ['old'], 'publication alone is not activation')
+    await h.verify()
+    assert.deepEqual(await h.models(), ['new'])
+  })
+  test(`${harness} verified new model is selectable and is the new conversation default`, async t => {
+    const h = await appliedCatalog(t, harness)
+    await h.apply()
+    await h.verify()
+    assert.equal((await h.post({ model: 'new', provider: 'river' })).status, 201)
+    assert.equal(h.mountedOptions.at(-1).modelRoute.model, 'new')
+    assert.equal((await h.post()).status, 201)
+    assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'new', provider: 'river', reasoningEffort: 'high' })
+  })
+  test(`${harness} verified withdrawal removes both listing and selection`, async t => {
+    const h = await appliedCatalog(t, harness)
+    await h.apply()
+    await h.verify()
+    assert.equal((await h.post({ model: 'old' })).status, 400)
+    assert.deepEqual(await h.models(), ['new'])
+    assert.equal(h.mountedOptions.length, 0)
+  })
+  for (const kind of ['model', 'credential']) test(`${harness} ${kind} hold hides staged entries until its verified clear`, async t => {
+    const h = await appliedCatalog(t, harness, { kind, concurrentEdit: true })
+    const result = await h.apply()
+    assert.equal(result.perRuntime.hermes, 'applied-hold-remains')
+    await h.verify()
+    assert.deepEqual(await h.models(), ['old'])
+    assert.equal((await h.post({ model: 'new' })).status, 400)
+    assert.equal((await h.post()).status, 409)
+    // Even the internal default route remains on the Active configuration while held.
+    await h.service.create()
+    assert.equal(h.mountedOptions.at(-1).modelRoute.model, 'old')
+    const retry = createApplyEngine({ directory: h.directory, snapshot: h.snapshot, deps: {
+      isIdle: async () => true, prepare: async () => h.fresh, publish: async () => {},
+      restartHermesBackend: async () => ({ ok: true }),
+    } })
+    await retry.requestApply()
+    if (harness === 'pi') await retry.piSpawnVerified(retry.piGeneration)
+    assert.deepEqual(await h.models(), ['new'])
+    assert.equal((await h.post({ model: 'new' })).status, 201)
+  })
+}
+
+test('failed Hermes and Host-bound dsh never expose staged entries', async t => {
+  const h = await appliedCatalog(t, 'hermes', { failed: true })
+  const result = await h.apply()
+  assert.equal(result.perRuntime.hermes, 'failed')
+  assert.equal(result.perRuntime.dsh, 'pending-host-restart')
+  assert.deepEqual(await h.models(), ['old'])
+  assert.equal((await h.post({ model: 'new' })).status, 400)
+  for (const harness of ['hermes', 'pi', 'dsh']) {
+    assert.equal(h.snapshot.activeFor(harness).defaultEntryFor(harness).model, 'old')
+    assert.deepEqual(h.snapshot.activeFor(harness).catalogFor(harness).map(e => e.model), ['old'])
+  }
+})
+
+test('legacy conversations without registry or holdGate keep the native default and empty catalog', async t => {
+  const snapshot = createConfigurationSnapshot(undefined)
+  const h = await host({
+    getCatalog: () => snapshot.activeFor('hermes').catalogFor('hermes'),
+    getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
+  })
+  t.after(h.disposeAll)
+  assert.deepEqual(await (await h.routes.get('/api/pshermes/hermes/models').fetch()).json(), { models: [] })
+  assert.equal((await h.post()).status, 201)
+  assert.equal(h.mountedOptions.at(-1).modelRoute, undefined)
+  assert.equal((await h.post({ model: 'unconfigured' })).status, 400)
+})
+
+for (const harness of ['hermes', 'pi']) test(`${harness} defaultRoute follows verified configuration without reinstall`, async t => {
+  const h = await appliedCatalog(t, harness)
+  await h.apply()
+  await h.verify()
+  assert.equal((await h.post()).status, 201)
+  assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'new', provider: 'river', reasoningEffort: 'high' })
+})
+
+for (const harness of ['hermes', 'pi']) test(`${harness} model switch resolves the Active catalog, including withdrawals`, async t => {
+  const h = await appliedCatalog(t, harness)
+  const { sessionId } = await (await h.post()).json()
+  const select = model => h.routes.get(`/api/pshermes/${harness}/model`).fetch(new Request(`http://localhost/api/pshermes/${harness}/model`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, model }),
+  }))
+  assert.equal((await select('new')).status, 400)
+  await h.apply()
+  if (harness === 'pi') assert.equal((await select('new')).status, 400, 'published but unverified entries remain unavailable')
+  await h.verify()
+  const selected = await select('new')
+  assert.equal(selected.status, 200)
+  assert.equal((await selected.json()).selected.model, 'new')
+  assert.equal((await select('old')).status, 400)
 })

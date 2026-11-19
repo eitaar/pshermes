@@ -1,7 +1,14 @@
+import { installConversations } from '../src/conversations.js'
+import { createApplyEngine } from '../src/apply-engine.js'
+import { switchingHost, identityOf, changedAccount } from '../fixtures/dashboard-auth.mjs'
+import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
 import { mountAgent } from '../src/agent.js'
 import { historyFingerprint } from '../src/mapping.js'
 
@@ -11,6 +18,7 @@ const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user'
 function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0,
   inbox: { 'next-turn': [], 'next-step': [] } } }
 async function host(shared = state(), overrides = {}, config = {}) {
+  if (overrides.mappings) overrides = { ...overrides, mappings: queuedMappings(overrides.mappings) }
   const listeners = new Set()
   const emit = (type, payload, sid) => { for (const listener of [...listeners]) listener(type, payload, sid) }
   const notifications = []
@@ -72,7 +80,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
       if (method === 'session.active_list') {
         if (overrides.missingActiveSession) return { sessions: [] }
         return { sessions: [{ id: 'live-' + shared.serial,
-          session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1', model: shared.model ?? overrides.nativeInfo?.model,
+          session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1',
+          // `rowModel` is honoured even when null: the null/absent previous-model case needs an
+          // explicitly model-less live row, which `??` would silently replace.
+          model: 'rowModel' in shared ? shared.rowModel : shared.model ?? overrides.nativeInfo?.model,
           running: false }] }
       }
       if (method === 'session.interrupt') {
@@ -138,16 +149,18 @@ async function host(shared = state(), overrides = {}, config = {}) {
     events: { agentEvents: (_ctx, agent) => ({ emit: (name, payload) => notifications.push({ name, agent, ...payload }) }) },
     startBackend: async () => ({ port: 1, owned: false, stop() {} }),
     connectGateway: async () => gateway,
-    mappings: {
+    mappings: queuedMappings({
       get: id => shared.mapping.get(id),
       async put(id, value) { shared.mapping.set(id, structuredClone(value)) },
       views: () => [[sessionId, { cwd: process.cwd(), modelRoute: shared.modelRoute ?? config.modelRoute }]],
       async rememberView(_id, view) { shared.modelRoute = structuredClone(view.modelRoute) },
-    },
+    }),
     ...overrides,
   })
   return { ...handle, shared, registry, notifications,
     delta: text => emit('message.delta', { text }),
+    // A native report arriving mid-flight, exactly as the gateway delivers one.
+    nativeInfo: info => emit('session.info', info, 'live-' + shared.serial),
     complete(text = 'done', usage = { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 }) {
       shared.rows.push({ row_id: shared.rows.length + 1, role: 'assistant', text })
       // The real gateway always attaches session-cumulative usage here.
@@ -156,6 +169,99 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
 }
 const tick = () => new Promise(setImmediate)
+
+for (const label of ['Hermes', 'Pi']) test(`${label} next turn refuses a credential hold with the composer message`, async t => {
+  const consulted = []
+  let submitted = false
+  const h = await host(state(), { label, lazyStart: true,
+    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
+    holdGate: async harness => {
+      consulted.push(harness)
+      return admissionHoldMessage({ [label.toLowerCase()]: 'credential' }, harness)
+    },
+  })
+  t.after(h.dispose)
+  h.agent.followup(message('held turn'))
+  await h.agent.whenIdle()
+  assert.equal(submitted, false)
+  assert.deepEqual(consulted, [label.toLowerCase()])
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.equal(error?.message, 'キー変更の適用待ちです。ダッシュボードで適用してください')
+  assert.equal(error.notDispatched, true)
+  assert.deepEqual(h.shared.events, [])
+})
+
+test('a Hermes hold leaves Pi next-turn dispatch unchanged', async t => {
+  let submitted = false
+  const h = await host(state(), { label: 'Pi', lazyStart: true,
+    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
+    holdGate: async harness => admissionHoldMessage({ hermes: 'credential' }, harness),
+  })
+  t.after(h.dispose)
+  h.agent.followup(message('unaffected turn'))
+  await h.agent.whenIdle()
+  assert.equal(submitted, true)
+  assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
+})
+
+test('corrupt pending state refuses a claimed next turn and preserves its queued input', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-agent-hold-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, '.pshermes-pending.json'), '{')
+  const shared = state()
+  const queued = message('queued turn')
+  shared.inbox['next-turn'].push(queued)
+  let submitted = false
+  const h = await host(shared, { lazyStart: true,
+    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
+    holdGate: harness => readPending(directory).then(p => admissionHoldMessage(p.holds, harness)),
+  })
+  t.after(h.dispose)
+  const fresh = message('new turn')
+  h.agent.followup(fresh)
+  await h.agent.whenIdle()
+  assert.equal(submitted, false)
+  assert.deepEqual(shared.inbox['next-turn'], [queued, fresh])
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.match(error?.message, /pending.*invalid JSON/)
+  assert.equal(error.notDispatched, true)
+})
+
+test('a hold raised during a turn lets it finish and refuses only the queued next turn', async t => {
+  const finished = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let held = false
+  let consultations = 0
+  let submissions = 0
+  let signal
+  const h = await host(state(), { lazyStart: true,
+    createRuntime: () => ({ async submit(request) {
+      submissions++
+      signal = request.signal
+      started.resolve()
+      await finished.promise
+    }, dispose() {} }),
+    holdGate: async harness => {
+      consultations++
+      return admissionHoldMessage({ hermes: held ? 'credential' : 'none' }, harness)
+    },
+  })
+  t.after(async () => { finished.resolve(); await h.dispose() })
+  h.agent.followup(message('in flight'))
+  await started.promise
+  const firstIdle = h.agent.whenIdle()
+  held = true
+  h.agent.followup(message('queued'))
+  assert.equal(consultations, 1)
+  assert.equal(signal.aborted, false)
+  finished.resolve()
+  await firstIdle
+  await h.agent.whenIdle()
+  assert.equal(submissions, 1)
+  assert.equal(consultations, 2)
+  assert.equal(signal.aborted, false)
+  assert.deepEqual(h.shared.inbox['next-turn'], [message('queued')])
+})
 
 test('the gateway binary falls back to PATH when the packaged path does not exist', async () => {
   const saved = process.env.LOCALAPPDATA
@@ -953,6 +1059,75 @@ for (const change of ['before switch', 'during switch']) {
   })
 }
 
+// Issue #96: a never-prompted session has no persisted sessions row, so Hermes's in-place switch
+// leaves active_list naming the creation model until the first prompt seals it. That is expected
+// behaviour, not evidence of a failed switch -- the acknowledgement is what confirms this one.
+test('a Hermes model change on a never-prompted session is confirmed by its acknowledgement', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  // `stuckModelSwitch`: the switch is acknowledged and applied in place, but the live row keeps the
+  // creation model -- exactly the state the issue reports for a session that never ran a prompt.
+  const h = await host(state(), { nativeInfo: modelRoute, stuckModelSwitch: true }, { modelRoute })
+  try {
+    await h.readSettings()
+    // `medium` differs from the creation effort: a skipped applyReasoning would leave `high` here.
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high', 'medium'],
+      reasoningEffort: 'medium' })
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'medium' })
+    assert.equal(h.shared.modelRoute.model, 'other', 'the view follows the acknowledged switch')
+    assert.equal((await h.readSettings()).model, 'other')
+    assert.equal(h.shared.effort, 'medium', 'the reasoning follow-up really ran for the skipped readback')
+  } finally { await h.dispose() }
+})
+
+// The exception compares against the model established BEFORE the switch. A native report that lands
+// mid-flight (session.info) must not become that baseline, or a row naming a model that never ran as
+// the previous one would be accepted as this switch's in-place outcome.
+test('a model report landing mid-switch cannot stand in for the previous model', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), {
+    nativeInfo: modelRoute,
+    // The row names a third model: neither the established previous model nor the requested one.
+    stuckModelSwitch: true,
+    onModelSwitch: () => { h.shared.rowModel = 'third'; h.nativeInfo({ model: 'third', provider: 'p' }) },
+  }, { modelRoute })
+  try {
+    await h.readSettings()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    // The mid-flight report legitimately changes what the runtime observes; what matters is that the
+    // unconfirmed pick is not adopted. The persisted view stays untouched too: updateView only
+    // runs on the confirmed path, so the fixture's rememberView slot remains empty here.
+    assert.notEqual((await h.readSettings()).model, 'other', 'the view never adopts the unconfirmed pick')
+    assert.equal(h.shared.modelRoute, undefined, 'no view write lands for an unconfirmed switch')
+  } finally { await h.dispose() }
+})
+
+// A missing or invalid native model is recorded as null, so an unestablished previous model must
+// never satisfy the exception against a likewise-modelless row: no previous state means no evidence.
+test('a never-prompted switch with no established previous model is still refused', async () => {
+  const shared = state()
+  shared.rowModel = null
+  // No native model was ever reported, so the runtime has no previous model to compare against.
+  const h = await host(shared, { nativeInfo: {}, stuckModelSwitch: true })
+  try {
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    assert.notEqual((await h.readSettings()).model, 'other', 'the view never adopts the unconfirmed pick')
+  } finally { await h.dispose() }
+})
+
+
+test('a Hermes model change on a prompted session still requires the live row to match', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), { nativeInfo: modelRoute, stuckModelSwitch: true }, { modelRoute })
+  try {
+    h.agent.followup(message('seal the session'))
+    await tick()
+    h.complete()
+    await h.agent.whenIdle()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
+  } finally { await h.dispose() }
+})
+
 test('Hermes refuses an unconfirmed expensive model, a deferral and an unapplied switch', async () => {
   const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
   for (const [overrides, pattern] of [
@@ -1030,7 +1205,8 @@ test('a model change off the managed route stops requiring the managed credentia
   const preflights = []
   // The Host decides which routes need the shared ChatGPT credential; the runtime must ask per route.
   const h = await host(state(), { nativeInfo: modelRoute,
-    authentication: { async preflight() { preflights.push('preflight') } },
+    authentication: { binding: async () => ({ clientId: 'fixture-client', subject: 'fixture-subject' }),
+      async preflight() { preflights.push('preflight') } },
     managedAuthentication: route => route?.provider === 'openai' }, { modelRoute })
   try {
     await h.readSettings()
@@ -1315,4 +1491,233 @@ test('each skill chip names the skill whose body it shows', async () => {
     assert.deepEqual(chips.map(c => c.data.source.name), ['beta'])
     assert.match(chips[0].data.content[0].text, /BETA BODY/)
   } finally { await h.dispose() }
+})
+
+for (const legacy of [false, true]) test(`Hermes pins the account before turn dispatch (${legacy ? 'legacy TOFU' : 'new conversation'})`, async () => {
+  const shared = state()
+  if (legacy) shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: historyFingerprint({ messages: [] }), pending: false })
+  let current = { clientId: 'private-client', subject: 'private-subject', registrationId: 'private-registration', generation: 'first' }
+  let reads = 0, preflights = 0
+  const authentication = { binding: async () => { reads++; return { ...current } }, preflight: async () => { preflights++ } }
+  const options = { authentication, lazyStart: true }
+  let h = await host(shared, options)
+  const turn = async text => {
+    const before = shared.requests.filter(r => r.method === 'prompt.submit').length
+    h.agent.followup(message(text))
+    for (let i = 0; i < 100 && shared.requests.filter(r => r.method === 'prompt.submit').length === before; i++) await tick()
+    assert.equal(shared.requests.filter(r => r.method === 'prompt.submit').length, before + 1)
+    h.complete()
+    await h.agent.whenIdle()
+  }
+  try {
+    await turn('first')
+    const identity = { clientId: current.clientId, subject: current.subject }
+    assert.deepEqual(shared.mapping.get(sessionId).accountIdentity, identity)
+    current.generation = 'replacement'
+    current.registrationId = 'private-replacement-registration'
+    await turn('same account re-login')
+    await h.dispose()
+    h = await host(shared, options)
+    await turn('remounted')
+    for (const field of ['subject', 'clientId']) {
+      current = { ...current, ...identity, [field]: 'different-private-identity' }
+      const before = { preflights, prompts: shared.requests.filter(r => r.method === 'prompt.submit').length }
+      h.agent.followup(message('refused-' + field))
+      await h.agent.whenIdle()
+      const error = h.notifications.filter(n => n.name === 'agent/error').at(-1)?.error
+      assert.equal(error?.code, 'auth/account-changed')
+      assert.equal(error?.notDispatched, true)
+      assert.equal(error?.message, 'The signed-in account changed. Start an explicit new session to continue.')
+      assert.deepEqual({ preflights, prompts: shared.requests.filter(r => r.method === 'prompt.submit').length }, before)
+      assert.deepEqual(shared.mapping.get(sessionId).accountIdentity, identity)
+      const serialized = JSON.stringify(h.notifications, (_key, value) => value instanceof Error ? { ...value, message: value.message, stack: value.stack } : value)
+      for (const secret of [identity.subject, identity.clientId, current[field], current.registrationId, '/private-registry']) assert.equal(serialized.includes(secret), false)
+    }
+    assert(reads >= 5)
+  } finally { await h.dispose() }
+})
+
+test('apply lease: Hermes admission during preparation cannot reach the native gateway', async t => {
+  const f = await applyFixture(t)
+  const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
+  t.after(h.dispose)
+  const apply = f.engine.requestApply()
+  await f.entered
+  h.agent.followup(message('during preparation'))
+  await tick()
+  const beforeRestart = [...h.shared.requests]
+  f.release()
+  assert.equal((await apply).ok, true)
+  const statusAtRestart = h.agent.status
+  // Let an incorrectly admitted baseline turn finish so the RED cannot hang.
+  if (beforeRestart.some(r => r.method === 'prompt.submit')) h.complete()
+  await h.agent.whenIdle()
+  assert.equal(statusAtRestart, 'idle', 'Hermes must not restart under a live turn')
+  assert.deepEqual(beforeRestart, [])
+  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
+  assert.equal(f.restarts(), 1)
+})
+
+
+test('post-dispatch checkpoint failure blocks preparation and publication until verified idle discard', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-native-pending-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const shared = state()
+  let prepares = 0, publishes = 0, h
+  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [h.agent] }, mappings: { entries: () => [...shared.mapping] } })
+  const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  // Same failure as the checkpoint regression: prompt.submit has already reached the gateway.
+  h = await host(shared, { applyEngine: engine, lazyStart: true, mappings: {
+    get: id => shared.mapping.get(id), async put(id, value) {
+      if (value.checkpoint) throw new Error('checkpoint disk full')
+      shared.mapping.set(id, structuredClone(value))
+    },
+  } })
+  h.agent.followup(message('stream'))
+  await tick(); h.delta('partial'); await h.agent.whenIdle()
+  assert.equal(h.agent.status, 'idle')
+  assert.ok(shared.requests.some(r => r.method === 'prompt.submit'))
+  assert.equal(shared.mapping.get(sessionId).pending, true)
+  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /checkpoint disk full/)
+  const blocked = async () => {
+    const result = await engine.requestApply()
+    assert.deepEqual([prepares, publishes], [0, 0])
+    assert.equal(result.ok, false)
+  }
+  try { await blocked() } finally { await h.dispose() }
+  const recovery = { resumeBusy: true, lazyStart: true, applyEngine: engine }
+  h = await host(shared, recovery)
+  try {
+    await assert.rejects(h.discard(), /not idle/)
+    await blocked()
+  } finally { await h.dispose() }
+  h = await host(shared, { ...recovery, resumeBusy: false })
+  try {
+    await blocked()
+    assert.deepEqual(await h.discard(), { discarded: true })
+    assert.equal(shared.mapping.get(sessionId).pending, false)
+    assert.equal((await engine.requestApply()).ok, true)
+    assert.deepEqual([prepares, publishes], [1, 1])
+  } finally { await h.dispose() }
+})
+
+
+test('configured Hermes seat can discard its first unknown turn through the owned view route', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'seat-recovery-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const shared = state(), views = new Map(), routes = new Map()
+  const mappings = { entries: () => [...shared.mapping], get: id => shared.mapping.get(id),
+    views: () => [...views], rememberView: async (id, view) => views.set(id, view),
+    put: async (id, value) => {
+      if (value.checkpoint) throw new Error('checkpoint disk full')
+      shared.mapping.set(id, structuredClone(value))
+    } }
+  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [h.agent] }, mappings })
+  let prepares = 0, publishes = 0, h
+  const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  const ctx = { connection: { fetch: { register: route => routes.set(route.path, route) } }, effect: setup => setup() }
+  const modelRoute = { model: 'fixture', provider: 'river' }, config = { sessionId, modelRoute }
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  const direct = source.match(/  if \(typeof config.sessionId[^]*?(?=  \/\/ Which model)/)[0]
+  const mount = async options => h = await host(shared, { mappings, nativeInfo: modelRoute, lazyStart: true, applyEngine: engine }, options)
+  await new Function('config', 'mappings', 'mount', `return (async () => {${direct}})()`)(config, mappings, mount)
+  t.after(h.dispose)
+  await installConversations(ctx, config, { mappings, mount, discard: id => id === h.agent.id && h.discard() })
+  h.agent.followup(message('first prompt')); await tick(); h.delta('partial'); await h.agent.whenIdle()
+  assert.equal(mappings.get(sessionId).pending, true)
+  assert.equal((await engine.requestApply()).ok, false)
+  assert.deepEqual([prepares, publishes], [0, 0])
+  const path = '/api/pshermes/hermes/discard'
+  const post = id => routes.get(path).fetch(new Request(`http://localhost${path}`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: id }) }))
+  assert.equal((await post('not-owned')).status, 404)
+  const recovered = await post(sessionId)
+  assert.equal(recovered.status, 200)
+  assert.deepEqual(await recovered.json(), { discarded: true })
+  assert.deepEqual(views.get(sessionId), { cwd: h.agent.session.header.cwd, modelRoute })
+  assert.equal(mappings.get(sessionId).pending, false)
+  assert.equal((await engine.requestApply()).ok, true)
+  assert.deepEqual([prepares, publishes], [1, 1])
+})
+
+async function waitForDispatchOrRefusal(h, previous = 0) {
+  const deadline = Date.now() + 5000
+  while (h.shared.requests.filter(r => r.method === 'prompt.submit').length === previous
+    && !h.notifications.some(n => n.name === 'agent/error') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+for (const existing of [false, true]) test(`dashboard switch: ${existing ? 'existing' : 'new'} Hermes conversation uses its own pin`, async t => {
+  const f = await switchingHost(t)
+  const admitted = existing ? await f.current() : await f.login('B')
+  const h = await host(state(), { authentication: f.host, lazyStart: true })
+  t.after(h.dispose)
+  h.agent.followup(message('first'))
+  await waitForDispatchOrRefusal(h)
+  const firstError = h.notifications.find(n => n.name === 'agent/error')?.error
+  if (firstError) throw firstError
+  assert(h.shared.requests.some(r => r.method === 'prompt.submit'))
+  h.complete()
+  await h.agent.whenIdle()
+  assert.deepEqual(h.shared.mapping.get(sessionId).accountIdentity, identityOf(admitted))
+  assert(f.resolved.mock.calls.some(c => c.arguments[0].expectedGeneration === admitted.generation))
+  await f.login(existing ? 'B' : 'C')
+  const before = [f.preflights.length, f.resolved.mock.callCount(), h.shared.requests.length]
+  h.agent.followup(message('refused'))
+  await waitForDispatchOrRefusal(h, 1)
+  if (h.shared.requests.filter(r => r.method === 'prompt.submit').length > 1) h.complete()
+  await h.agent.whenIdle()
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.deepEqual({ code: error?.code, message: error?.message }, changedAccount)
+  assert.deepEqual([f.preflights.length, f.resolved.mock.callCount(), h.shared.requests.length], before)
+  assert.deepEqual(h.shared.mapping.get(sessionId).accountIdentity, identityOf(admitted))
+})
+
+test('dashboard switch during first Hermes turn admission cannot pin one account and start under another', async t => {
+  const f = await switchingHost(t)
+  f.resolved.mock.mockImplementationOnce(async options => {
+    const credential = await f.resolve(options)
+    await f.login('B')
+    return credential
+  })
+  const h = await host(state(), { authentication: f.host, lazyStart: true })
+  t.after(h.dispose)
+  h.agent.followup(message('interleaved'))
+  await waitForDispatchOrRefusal(h)
+  if (h.shared.requests.some(r => r.method === 'prompt.submit')) h.complete()
+  await h.agent.whenIdle()
+  const error = h.notifications.find(n => n.name === 'agent/error')?.error
+  assert.deepEqual({ code: error?.code, message: error?.message }, changedAccount)
+  assert.equal(h.shared.requests.length, 0)
+  assert.equal(f.resolved.mock.callCount(), 1)
+  assert.equal(h.shared.mapping.size, 0)
+})
+
+test('apply lease: a setup publication blocks admission exactly as an apply does', async t => {
+  // Same seam as the apply case above, but the holder is now the setup publication: admission must
+  // refuse with the notDispatched busy copy rather than reach a native gateway that is mid-publish.
+  const f = await applyFixture(t)
+  const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
+  t.after(h.dispose)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const publication = f.engine.withPublication(async () => { entered.resolve(); await release.promise })
+  await entered.promise
+  h.agent.followup(message('during setup publication'))
+  await tick()
+  const beforeRestart = [...h.shared.requests]
+  release.resolve()
+  await publication
+  // Let an incorrectly admitted turn finish so the RED fails fast instead of hanging.
+  if (beforeRestart.some(r => r.method === 'prompt.submit')) h.complete()
+  await h.agent.whenIdle()
+  assert.deepEqual(beforeRestart, [], 'nothing reached the native gateway mid-publication')
+  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
+  assert.equal(h.notifications.find(n => n.name === 'agent/error').error.notDispatched, true)
 })

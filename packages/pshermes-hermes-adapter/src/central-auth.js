@@ -82,6 +82,14 @@ export async function createCentralAuth({ directory, provider, now = Date.now, b
   }
   return {
     status: () => safe(async () => publicStatus(await store.read())),
+    // Private native identity; never add these fields to public status.
+    binding: () => safe(async () => {
+      const state = await readAuthSnapshot(directory)
+      const status = publicStatus(state)
+      if (status.state !== 'stored') throw authError(status.state === 'signed-out' ? 'login-required' : status.state)
+      const record = state.registrations[state.active]
+      return { generation: state.generation, registrationId: record.id, clientId: record.clientId, subject: record.subject }
+    }),
     login: ({ registrationId, expectedGeneration, onAuthorization, signal } = {}) => safe(async () => {
       signal = budget(signal, 600000)
       return store.withLogin(async fence => {

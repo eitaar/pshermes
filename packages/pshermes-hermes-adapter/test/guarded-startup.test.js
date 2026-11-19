@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fork } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { runStartup } from '../src/startup.js'
+import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
+import { validateNativeConfiguration } from '../src/native-model-validation.js'
 import { createCentralAuth } from '../src/central-auth.js'
 import { openAuthStore } from '../src/central-auth-store.js'
 
@@ -18,19 +19,30 @@ async function fixture(t) {
   const plan = { directory, conflicts: [], environments: { dsh: {} }, registry: { providers: {}, runtimes: {
     dsh: { configFile: join(env.DSH_HOME, 'profiles', 'fixture', 'cordis.patch.yml') }, hermes: { directory: env.HERMES_HOME },
   } } }
-  const calls = []
-  const deps = { env, prepare: async () => { calls.push('prepare'); return plan }, validate: async () => {},
-    discover: async () => undefined, publish: async () => { calls.push('publish') },
-    launch: async request => { calls.push('launch'); return { exitCode: 0, request } } }
-  const options = { directory, profile: 'fixture', dshEntry: join(directory, 'entry.mjs'), stopped: true, args: [] }
-  return { directory, env, plan, calls, deps, options }
+  const options = { directory, profile: 'fixture', dshEntry: join(directory, 'entry.mjs') }
+  return { directory, env, plan, options }
+}
+
+/**
+ * The launcher is gone, so the Host's own projection replaces it: prepare, optionally verify
+ * against the native schemas, publish, then run the entry exactly as dsh would.
+ *
+ * An opt-in entry case has no models.yml on disk -- the fixture only holds an in-memory plan -- so
+ * it stages that plan directly. Real projection belongs to the integrated case that builds one.
+ */
+async function launchComposition(f, { prepared, prepare = prepareModelConfiguration, validate } = {}) {
+  const plan = prepared ?? await prepare(f.directory)
+  if (validate) await validate(plan)
+  if (prepared === undefined) await publishModelConfiguration(plan)
+  const child = spawn(process.execPath, [f.options.dshEntry], { stdio: 'inherit',
+    env: { ...f.env, ...plan.environments.dsh, PSHERMES_MODEL_CONFIG_DIR: plan.directory } })
+  const [code] = await once(child, 'exit')
+  return { exitCode: code }
 }
 
 test('generated central configuration mounts the real plugin and all three native harnesses', { skip: !process.env.PSHERMES_DSH_ENTRY || !process.env.PSHERMES_PI_CLI || !process.env.PSHERMES_HERMES_SOURCE || !process.env.PSHERMES_HERMES_PYTHON, timeout: 480000 }, async t => {
   const f = await fixture(t)
   const { prepareComposition } = await import('../fixtures/managed-composition.mjs')
-  const { prepareModelConfiguration, publishModelConfiguration } = await import('../src/model-configuration.js')
-  const { validateNativeConfiguration } = await import('../src/native-model-validation.js')
   await prepareComposition(f.directory)
   const auth = await createCentralAuth({ directory: join(f.directory, '.pshermes-auth'), now: () => 1700000000000,
     provider: { login: async () => ({
@@ -49,8 +61,7 @@ test('generated central configuration mounts the real plugin and all three nativ
     f.directory, process.env.PSHERMES_DSH_ENTRY, process.env.PSHERMES_HERMES_PYTHON, process.env.PSHERMES_HERMES_SOURCE,
     process.env.PSHERMES_PI_CLI, process.env.PI_MANAGED_INSTALL_ROOT,
   ].map(value => JSON.stringify(value)).join(',')});\n`)
-  const result = await runStartup(f.options, { ...f.deps, prepare: prepareModelConfiguration, publish: publishModelConfiguration,
-    validate: plan => validateNativeConfiguration(plan, process.env.PSHERMES_DSH_ENTRY), launch: undefined })
+  const result = await launchComposition(f, { validate: plan => validateNativeConfiguration(plan, process.env.PSHERMES_DSH_ENTRY) })
   assert.equal(result.exitCode, 0, await fs.readFile(join(f.directory, 'generated', 'hermes-chatgpt', 'fixture-startup-error.txt'), 'utf8').catch(() => 'Host failed'))
   assert.deepEqual(JSON.parse(await fs.readFile(join(f.directory, 'composition-result.json'), 'utf8')),
     { plugin: true, hermes: true, pi: true, concurrentDsh: true, refused: true })
@@ -142,7 +153,7 @@ test('actual managed dsh renews central credentials during native tool continuat
     try { await runManagedDsh(authority, ${JSON.stringify(f.directory)}, ${JSON.stringify(process.env.PSHERMES_DSH_ENTRY)}); }
     finally { }
   `)
-  const result = await runStartup(f.options, { ...f.deps, launch: undefined })
+  const result = await launchComposition(f, { prepared: f.plan })
   assert.equal(result.exitCode, 0)
   const records = (await fs.readFile(join(f.directory, 'wire.ndjson'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
   const isolation = records.filter(record => record.kind === 'isolation')
@@ -208,10 +219,10 @@ for (const gateway of [false, true]) test(`actual Hermes native loop uses centra
     let output=''; child.stdout.on('data',chunk=>{output+=chunk});
     const exited=once(child,'exit');
     const stop=async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await exited};
-    try { await reservation.adopt(child.pid,stop); child.stdin.end('go\\n'); assert.equal((await exited)[0],0); await fs.writeFile(${JSON.stringify(output)},output); }
+    try { child.stdin.end('go\\n'); assert.equal((await exited)[0],0); await fs.writeFile(${JSON.stringify(output)},output); }
     finally {await stop()}
   `)
-  assert.equal((await runStartup(f.options, { ...f.deps, launch: undefined })).exitCode, 0)
+  assert.equal((await launchComposition(f, { prepared: f.plan })).exitCode, 0)
   const result = JSON.parse(await fs.readFile(output, 'utf8'))
   assert.equal(result.completed, true)
   if (!gateway) assert.equal(result.toolCalls, 1)
@@ -310,13 +321,14 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
         const session={header:{cwd:${JSON.stringify(f.directory)}},append(type,data,extra){
           const event={seq:events.length+1,type,data,...extra};events.push(event);return event;
         }};
+        const {queuedMappings}=await import(${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)});
         const makeRuntime=()=>createPiRuntime({sessions:{get:()=>session,flush:async()=>{}},
           sessionQuery:{readSession:async()=>({events:structuredClone(events)})}},
           {sessionId:'managed-view',modelRoute:{provider:'openai',model:'gpt-6.1-sol',reasoningEffort:'high'},
             efforts:['high'],
             pi:{cliPath:${JSON.stringify(process.env.PSHERMES_PI_CLI)},managedRoot:${JSON.stringify(managedRoot)},
               agentDir:${JSON.stringify(agentDir)},centralAuthenticationProvider:'openai'}},
-          {mappings:{get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}}},()=>{});
+          {mappings:queuedMappings({get:()=>saved,put:async(_id,value)=>{saved=structuredClone(value)}})},()=>{});
         const originalSaved=saved;
         saved=undefined;
         await makeRuntime().submit({requestId:'cancelled-input',content:[{type:'text',text:'Never admitted.'}],signal:AbortSignal.abort()});
@@ -361,7 +373,7 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
     }
     if(errors.length) throw new AggregateError(errors,'managed Pi fixture failed');
   `)
-  const result = await runStartup(f.options, { ...f.deps, launch: undefined })
+  const result = await launchComposition(f, { prepared: f.plan })
   const records = (await fs.readFile(join(f.directory, 'wire.ndjson'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
   const isolation = records.filter(record => record.kind === 'isolation')
   if (process.env.PSHERMES_TEST_TIMINGS === '1') console.log(JSON.stringify({ phases: records.filter(record => record.kind === 'phase'),
@@ -411,5 +423,97 @@ for (const scenario of ['complete', 'refresh-refused', 'setup-refused', 'truncat
       && (scenario === 'truncated' ? active.attempt === null : active.attempt?.kind === 'refresh'), true,
     'refused requests must preserve the exact old credential tuple')
   }
-  if (scenario === 'truncated') assert.equal(result.ownershipRetained, true)
+})
+
+test('liveDshApply writes both dsh namespaces through the host settings service and reports fallback when absent', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  const providers = { river: { baseURL: 'https://river.invalid/v1', api: 'openai-completions',
+    models: [{ id: 'basic' }] } }
+  const replaced = []
+  const settings = {
+    // Both revisions are read before either write, so a native edit between them is detectable.
+    describe: async () => [{ ns: 'llm-pi-ai', revision: 7 }, { ns: 'agent-default-model', revision: 2 }],
+    replace: async (...args) => { replaced.push(args) },
+  }
+  // dsh's own registry is the evidence the write was adopted: a replaced row is not a served route.
+  const llm = { listProviders: () => [{ id: 'river' }],
+    listModels: async provider => provider === 'river' ? [{ id: 'basic' }] : [] }
+  const ctx = { get: name => ({ settings, llm })[name] }
+  assert.equal(await liveDshSettingsApply(ctx, { providers, default: { provider: 'river', model: 'basic' } }), 'applied')
+  assert.deepEqual(replaced, [['llm-pi-ai', { providers }, 7],
+    ['agent-default-model', { provider: 'river', model: 'basic' }, 2]],
+  'each namespace is replaced wholesale with the plan\'s own projected body and the revision it was read at')
+  // A Host without the settings service (no dsh-base, or not booted from a profile) has no live path.
+  assert.equal(await liveDshSettingsApply({ get: () => undefined }, { providers, default: { provider: 'river', model: 'basic' } }),
+    'fallback')
+  assert.equal(await liveDshSettingsApply({ get: () => ({ replace: async () => {} }) }, { providers, default: undefined }),
+    'fallback')
+})
+
+test('a live dsh apply reports a namespace the plan does not project as a fallback and a failed replace as a throw', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  let consulted = 0, replaced = 0
+  const ctx = { get: () => { consulted++; return { replace: async () => { replaced++ } } } }
+  // An unprojected namespace is not an empty one: writing it would erase the owner's managed rows.
+  assert.equal(await liveDshSettingsApply(ctx, { providers: undefined, default: { provider: 'river', model: 'basic' } }), 'fallback')
+  assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: undefined }), 'fallback')
+  assert.deepEqual([consulted, replaced], [0, 0], 'a fallback writes nothing and reads nothing')
+  // The engine classifies the failure (conflict ⇒ refusal, anything else ⇒ failed live apply).
+  const failure = Object.assign(new Error('settings namespace "llm-pi-ai" changed since it was read'), { code: 'SETTINGS_CONFLICT' })
+  const replacing = { get: name => name === 'settings' ? { replace: async () => { throw failure } } : undefined }
+  await assert.rejects(liveDshSettingsApply(replacing,
+    { providers: {}, default: { provider: 'river', model: 'basic' } }), error => error === failure)
+})
+
+test('a live dsh apply refuses a plan aimed at another profile before writing anything', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  const replaced = []
+  const ctx = { get: name => name === 'settings' ? { describe: async () => [], replace: async (...args) => { replaced.push(args) } }
+    : name === 'profileContext' ? { patchPath: join('somewhere', 'else', 'cordis.patch.yml') } : undefined }
+  const plan = { registry: { runtimes: { dsh: { configFile: join('this', 'profile', 'cordis.patch.yml') } } } }
+  // The seam persists to the running profile, so this plan would rewrite a foreign profile's rows.
+  await assert.rejects(liveDshSettingsApply(ctx, { providers: {}, default: { provider: 'river', model: 'basic' } }, { plan }),
+    { code: 'pshermes/live-refused' })
+  assert.deepEqual(replaced, [], 'a refusal writes nothing')
+  // The same file named two ways is the same profile, so a matching target goes ahead.
+  assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: { provider: 'river', model: 'basic' } },
+    { plan: { registry: { runtimes: { dsh: { configFile: join('somewhere', 'else', '.', 'cordis.patch.yml') } } } } }), 'applied')
+})
+
+test('a live dsh apply falls back rather than adopt a ChatGPT model this Host never gated', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  let replaced = 0
+  const ctx = { get: () => ({ replace: async () => { replaced++ } }) }
+  // Admission hooks install at boot; nothing may fabricate one mid-apply, so the owner is told to restart.
+  assert.equal(await liveDshSettingsApply(ctx, { providers: {}, default: { provider: 'river', model: 'basic' } },
+    { admitChatgpt: false }), 'fallback')
+  assert.equal(replaced, 0, 'a fallback writes nothing')
+})
+
+test('a live dsh apply reports the plan failed when dsh did not adopt the registration', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  // llm-pi-ai catches a route conflict, logs it and keeps the old registration, so a resolved
+  // replace is not evidence of adoption: the registry itself has to answer.
+  const sections = { providers: { river: { models: [{ id: 'basic' }] } }, default: { provider: 'river', model: 'basic' } }
+  const ctxWith = llm => ({ get: name => ({ settings: { describe: async () => [], replace: async () => {} }, llm })[name] })
+  await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [], listModels: async () => [] }), sections),
+    { message: /dsh registration is missing providers: river/ })
+  await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [{ id: 'other' }] }),
+    sections), { message: /dsh registration is missing models for river: basic/ })
+  // An empty model list is not proof either way: dsh answers [] for a missing credential exactly as
+  // for a missing route, so a provider with expected models it cannot enumerate stays unverified.
+  await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [] }),
+    sections), { message: /dsh registration could not confirm models for river: basic/ })
+  // Nothing to confirm: a provider projected without models is verified by its own registration.
+  assert.equal(await liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [] }),
+    { providers: { river: {} }, default: { provider: 'river', model: 'basic' } }), 'applied')
+})
+
+test('the dsh settings service is resolved per apply rather than injected', async () => {
+  const { inject } = await import('../src/index.js')
+  // Only a profile-backed Host provides it; a required inject would deadlock every other mount.
+  assert.equal(inject.includes('settings'), false)
+  const source = await fs.readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.ok(source.includes('liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan,'),
+    'the apply engine live-applies dsh through the settings seam, handing it the plan it is applying')
 })

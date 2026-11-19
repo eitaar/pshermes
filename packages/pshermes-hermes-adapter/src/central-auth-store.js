@@ -3,7 +3,8 @@ import { join, resolve, dirname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export const authError = code => Object.assign(new Error(`auth/${code}`), { code: `auth/${code}` })
+export const authError = code => Object.assign(new Error(code === 'account-changed'
+  ? 'The signed-in account changed. Start an explicit new session to continue.' : `auth/${code}`), { code: `auth/${code}` })
 const normalized = path => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
 const stateAdmissions = new Map()
 

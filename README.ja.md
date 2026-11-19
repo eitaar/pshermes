@@ -49,46 +49,53 @@ npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-
 プロファイルの`package.json`を開き、`dsh.profile.bundles`の末尾に`@pshermes/session`、`@pshermes/hermes-adapter`の順で追加してください。
 もともとある項目は残します。
 `session`を先に読み込む必要があり、アダプタだけでは起動できません。
+初回の公開には、対象プロファイルの`cordis.patch.yml`に有効な`pshermes-hermes-adapter`行が必要です
+（[プラグイン行の取り付け](docs/install.md#2-mount-the-plugin-rows)を参照。
+bundleへの追加だけではこの行は作られません）。
 
 ## 設定と起動
 
 使うモデルとログイン情報は、Gitの管理対象外に置く専用のフォルダにまとめます。
-先ほどのPowerShellの続きで保存先を決め、CLIの場所も指定しておきます。
-この例はdshをnpmでグローバルインストールした環境向けです。
+保存先の既定値はWindowsでは`%LOCALAPPDATA%\pshermes\config`です。
+アダプタの設定で`modelRegistryDir`を指定すれば、別の場所にもできます。
 
 ```powershell
 $env:PSHERMES_MODEL_CONFIG_DIR = Join-Path $env:LOCALAPPDATA "pshermes/config"
-$pshermesCli = Join-Path $pshermesProfile "node_modules/.bin/pshermes.cmd"
-$pshermesDshEntry = Join-Path (npm root -g) "@deepseek-ai/dsh/lib/bin.js"
 ```
 
+あとは普段どおりdshを起動します。この例は`web`プロファイルです。
+
+```powershell
+dsh web --profile web
+```
+
+WebUIのサイドバーの`pshermes`パネルは、まだ何も公開されていないとき**Setup**タブを表示します。
+設定もログインも、以後はダッシュボード上で行います。
+
 1. **使うモデルを登録します。**
-   上で指定したフォルダを作り、[テンプレート](docs/examples/central-models.yml)を参考に`models.yml`を用意してください。
+   上で指定したフォルダに、[テンプレート](docs/examples/central-models.yml)を参考に`models.yml`を用意してください。
    プロバイダのURL、モデルID、対応機能、各ハーネスの設定先を実際の環境に合わせて記入します。
    `defaults.dsh`、`defaults.pi`、`defaults.hermes`には、それぞれで使える既定モデルを指定します。
    APIキーは同じフォルダの`.env`に保存し、`models.yml`からキーの名前で参照します。
    テンプレートの例示用URLはそのまま使えないので、忘れずに置き換えてください。
+   （ダッシュボードのProvidersタブやModelsタブで、プロバイダ・モデル・既定値を編集することもできます。）
 2. **ChatGPTを使う場合は、一度ログインします。**
    `models.yml`のプロバイダ`openai`に`auth: chatgpt`、`api: openai-responses`、`baseUrl: https://api.openai.com/v1`を設定してください。
    このプロバイダには`apiKeyEnv`を指定しません。
-   準備ができたら次を実行します。APIキーだけを使う場合は、この手順を飛ばせます。
-
-   ```powershell
-   & $pshermesCli auth login --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --consent
-   ```
-
-3. **設定を確認して、dshを起動します。**
-   各ハーネスの設定をバックアップし、対象のハーネスを停止してください。
-   作業したいプロジェクトのディレクトリに移動してから、次の2つを順に実行します。
-
-   ```powershell
-   & $pshermesCli --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --dsh-entry "$pshermesDshEntry" --profile web --check
-   & $pshermesCli --config-dir "$env:PSHERMES_MODEL_CONFIG_DIR" --dsh-entry "$pshermesDshEntry" --profile web --stopped
-   ```
-
-   最初の`--check`は確認だけで、設定を書き換えたりdshを起動したりしません。
-   次の`--stopped`で各ハーネスに設定を書き込み、`web`プロファイルのdshを起動します。
-4. **WebUIを開いて、会話を始めます。**
+   Setupタブ（またはOverview）の**Sign in**からブラウザ認証を済ませます。
+   初回サインインで、pshermesはちょうど1つのregistrationを作成します。
+   APIキーだけを使う場合は、この手順を飛ばせます。
+3. **設定を生成して公開します。**
+   Setupタブの**「設定を生成して適用」**を押してください。
+   pshermesはネイティブのスキーマに対して計画を検証し、各ハーネスのファイルを書き込み、ハーネスごとの保留ホールドを発行します。
+4. **Hostを再起動して、各ランタイムを適用します。**
+   dshは起動時に限って公開された Generation を採用するため、公開後は`dsh web`を再起動してください。
+   再起動後はSetupタブは消え、通常のOverview・Providers・Models・Runtimesタブになります。
+   PiとHermesは、それぞれのランタイムが設定を取り込むまで保留ホールドが残ります。
+   **Runtimes**タブで**Apply**を押すと、Hermesは再起動し、Piは次の起動で適用されます。
+   各ホールドは、該当ランタイムへの反映が確認できた時点で消えます。
+   その後の設定変更も、同じRuntimesタブのApplyで反映します。
+5. **会話を始めます。**
    dshが表示したアドレスを開き、サイドバーのメニューから「Hermes」「Pi」「DeepSeek Harness」を選んでください。
    あとは入力欄でモデルを選び、メッセージを送れます。
 
@@ -113,22 +120,22 @@ Piの対応する質問には同じ入力欄で回答でき、直接のファイ
 ## 設定の保存先
 
 普段編集するのは、使うモデルを書く`models.yml`と、APIキーを保存する`.env`です。
-ログイン情報はCLIが保存します。
+ログイン情報はダッシュボードのサインインで保存されます。
 
 | ファイルや設定 | 役割 |
 | --- | --- |
-| `PSHERMES_MODEL_CONFIG_DIR` | dshとCLIが使う設定フォルダ。アダプタの`modelRegistryDir`でも指定できます。 |
+| `PSHERMES_MODEL_CONFIG_DIR` | プラグインが使う設定フォルダ。アダプタの`modelRegistryDir`でも指定できます。 |
 | `models.yml` | プロバイダ、モデル、推論強度、各ハーネスの既定モデル。使わせないハーネスはモデルの`exclude`で指定します。 |
 | `.env` | `apiKeyEnv`で参照するAPIキー。Gitの管理対象外に置きます。 |
-| `.pshermes-auth/` | `auth login`で保存したChatGPTのログイン情報。 |
+| `.pshermes-auth/` | ダッシュボードのサインインで保存したChatGPTのログイン情報。 |
 
-ログイン状態を見るなら、先ほどの`auth login`を`auth status`に置き換えます。
-トークンそのものは表示しません。
-ローカルのログイン情報を削除する場合は`auth logout`を使います。
-この2つには`--consent`を付けません。
+アカウントの状態はOverviewで確認できます。トークンそのものは表示されません。
+ローカルのログイン情報を削除する場合も、Overviewからログアウトします。
 
-設定を変えたときも、対象のハーネスを停止し、`--check`で確認してから`--stopped`で反映してください。
-反映後は、同じ設定フォルダと必要なAPIキーの環境変数を引き継げば、いつものdsh起動方法でも使えます。
+設定を変えたときは、対象のハーネスを停止してから**RuntimesタブのApply**で反映してください。
+確認や反映だけをする専用CLIはもうありません。
+`models.yml`で参照する管理APIキーは、dshが起動時に採用した世代からプラグイン自身が解決するため、起動時のシェル環境に設定する必要はありません
+（中央に追加した新しいキーは、次回の公開とHost再起動後から有効になります。dsh自身の資格情報設定に保存した値は、その間優先されます）。
 同じ設定フォルダを使って、複数のpshermesを同時に起動することはできません。
 
 <details>
