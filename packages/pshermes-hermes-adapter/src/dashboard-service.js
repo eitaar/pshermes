@@ -33,8 +33,8 @@ const missingApiKey = 'Provider API key is missing'
 const untrimmedApiKey = 'Provider API key has surrounding whitespace'
 // The same words every mutation route uses when something was written and something failed.
 const partialSave = 'Configuration operation failed. Check the configuration and try again.'
-// The credential block cannot mint one; only a sign-in can, so every such state names that.
-const signInStates = ['login-required', 'reauth-required']
+// Only these states mean "a sign-in would fix this"; every other failure is a credential refusal.
+const signInStates = ['auth/login-required', 'auth/reauth-required']
 
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
 const runtimes = ['hermes', 'pi', 'dsh']
@@ -225,9 +225,11 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
   }
   // A catalog read is the provider's answer, never ours: no upstream text, status or URL survives
   // into a response, and a credential problem and an unreachable host stay distinguishable.
-  const catalogCredential = async provider => {
+  // No coercion: a timeout DOMException carries a numeric code, and any string operation on it would
+  // throw out of this catch and become a generic 500 instead of the refusal the owner can act on.
+  const catalogCredential = async (provider, secrets) => {
     if (provider.auth !== 'chatgpt') {
-      const apiKey = (await readDashboardSecrets(directory))[provider.apiKeyEnv]
+      const apiKey = secrets[provider.apiKeyEnv]
       if (!text(apiKey)) return { error: missingApiKey }
       return apiKey === apiKey.trim() ? { apiKey } : { error: untrimmedApiKey }
     }
@@ -242,7 +244,7 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     } catch (error) {
       // A logout between the configured gate and the binding names the same sign-in as being signed
       // out would; any other minting failure really is a credential the provider refused.
-      if (signInStates.includes(error?.code?.replace(/^auth\//, ''))) return { error: setupCopies.signIn }
+      if (signInStates.includes(error?.code)) return { error: setupCopies.signIn }
       return { error: discoveryCopy('unauthorized') }
     }
   }
@@ -251,17 +253,24 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     if (!state.valid) return respond({ error: 'Repair the registry before editing models.' }, 400)
     const provider = Object.hasOwn(state.registry.providers, input.providerId) ? state.registry.providers[input.providerId] : undefined
     if (!provider) return respond({ error: 'Unknown provider ID' }, 404)
-    const credential = await catalogCredential(provider)
+    // Read once: both the credential and the composed-ID check need the same resolved values.
+    const secrets = await readDashboardSecrets(directory)
+    const credential = await catalogCredential(provider, secrets)
     if (credential.error) return respond({ error: credential.error }, 400)
     const catalog = await discoverProviderModels({ provider, ...credential,
       fetch: (url, init) => (catalogFetch ?? globalThis.fetch)(url, { ...init, signal: AbortSignal.timeout(catalogTimeoutMs) }) })
     if (!catalog.ok) return respond({ error: discoveryCopy(catalog.reason) }, 400)
     // Task 1 checks a candidate's own fields; the ID composed here is only checked by rebuilding it.
-    // A provider whose key reads `id/suffix` and lists `suffix` reconstructs that key in the ID, so
-    // every composed ID is refused before the first write, leaving the registry untouched.
+    // A provider whose key reads `id/suffix` and lists `suffix` reconstructs that key in the ID, and
+    // so does one provider's unused key matching another provider's `id/model` — the route builds
+    // that string itself, so no provider need echo anything. Every composed ID is refused before the
+    // first write. Only registry-declared credentials count; an unrelated .env value is not one.
     const composed = catalog.candidates.map(({ model, name }) => ({ id: `${input.providerId}/${model}`, model, name }))
-    const presented = credential.apiKey ?? credential.accessToken
-    if (text(presented) && composed.some(({ id }) => id.includes(presented))) {
+    // A key either equals the composed ID or contains it (`id/suffix` reconstitutes the key); an ID
+    // that contains a key is the same leak from the other side, so both directions are refused.
+    const credentials = [...Object.values(state.registry.providers).map(other => secrets[other.apiKeyEnv]),
+      credential.apiKey, credential.accessToken].filter(value => text(value))
+    if (composed.some(({ id }) => credentials.some(secret => secret.includes(id) || id.includes(secret)))) {
       return respond({ error: discoveryCopy('invalid-catalog') }, 400)
     }
     const added = [], skipped = []

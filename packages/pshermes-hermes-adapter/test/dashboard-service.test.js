@@ -953,6 +953,62 @@ test('discover reports a committed model that never raised its hold instead of s
   assert.deepEqual(Object.keys(registry.models).sort(), ['example/basic', 'example/one', 'example/two'])
 })
 
+test('discover refuses an ID that rebuilds another configured provider key', async t => {
+  // Provider A needs no echo: the route composes `river/x` itself, and that string is provider B's
+  // stored key. Comparing only the presented credential would publish B's key as A's model ID.
+  const registry = dataRegistry()
+  registry.providers.river = { baseUrl: 'https://river.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_KEY' }
+  registry.providers.ghost = { baseUrl: 'https://ghost.invalid/v1', api: 'openai-completions', apiKeyEnv: 'GHOST_KEY' }
+  const f = await discoverFixture(t, { registry,
+    env: `EXAMPLE_KEY='${plantedKey}'\nRIVER_KEY='river-presented-key'\nGHOST_KEY='river/x'\n`,
+    deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'x' }] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'river' }, 400)
+  assert.deepEqual(body, { error: '候補の取得に失敗しました。応答形式を確認してください' })
+  assert(!JSON.stringify(body).includes('river/x'))
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover refuses a candidate that embeds another provider key', async t => {
+  // The other direction of the same leak: the composed ID is not B's key, but it contains it, so
+  // the catalog would publish that key inside a model name.
+  const registry = dataRegistry()
+  registry.providers.river = { baseUrl: 'https://river.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_KEY' }
+  registry.providers.ghost = { baseUrl: 'https://ghost.invalid/v1', api: 'openai-completions', apiKeyEnv: 'GHOST_KEY' }
+  const f = await discoverFixture(t, { registry,
+    env: `EXAMPLE_KEY='${plantedKey}'\nRIVER_KEY='river-presented-key'\nGHOST_KEY='ghost-key'\n`,
+    deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'ghost-key' }] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'river' }, 400)
+  assert.deepEqual(body, { error: '候補の取得に失敗しました。応答形式を確認してください' })
+  assert(!JSON.stringify(body).includes('ghost-key'))
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover leaves an unrelated .env setting alone when checking composed IDs', async t => {
+  // The same shape as above, but the colliding value belongs to no provider's apiKeyEnv, so it is
+  // not a credential and must not refuse an otherwise valid catalog.
+  const f = await discoverFixture(t, { env: `EXAMPLE_KEY='${plantedKey}'\nUNRELATED='example/fresh'\n`,
+    deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'fresh' }] }) }) } })
+  assert.deepEqual(await f.request('models/discover', { providerId: 'example' }),
+    { ok: true, added: ['example/fresh'], skipped: [] })
+})
+
+test('discover maps a non-string error code to the fixed refusal instead of a 500', async t => {
+  let fetched = false
+  // A timeout DOMException carries a numeric code, so grounding the sign-in test on the string form
+  // makes the catch itself throw and the owner sees a generic 500 instead of the fixed refusal.
+  const f = await discoverFixture(t, { deps: {
+    catalogFetch: async () => { fetched = true },
+    createAuth: async () => ({ binding: async () => { throw new DOMException('timed out', 'TimeoutError') },
+      status: async () => ({ state: 'stored', registrations: [] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }, 400),
+    { error: '候補の取得に失敗しました。資格が拒否されました' })
+  assert.equal(fetched, false)
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
 test('discover answers an unknown provider with 404', async t => {
   const f = await discoverFixture(t)
   for (const providerId of ['absent', 'constructor']) {
