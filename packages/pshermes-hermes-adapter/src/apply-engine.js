@@ -9,6 +9,12 @@ export function publishedConfigurationIdentity(writes) {
   return createHash('sha256').update(JSON.stringify(writes.map(({ file, content }) => [file, content]))).digest('hex')
 }
 
+/** What the Host's settings service throws when a namespace moved since it was read. */
+export const settingsConflictCode = 'SETTINGS_CONFLICT'
+/** A live apply the seam refused before writing anything; the apply is refused, not failed. */
+export const liveRefusedCode = 'pshermes/live-refused'
+const refused = error => error?.code === settingsConflictCode || error?.code === liveRefusedCode
+
 const busyError = 'Managed runtimes must be idle before applying configuration'
 /** The apply route and the setup route refuse a concurrent publication with the same two copies. */
 export const applyRunningError = 'Configuration apply is already running'
@@ -109,6 +115,9 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       if (activeWork) return { ok: false, error: busyError }
       applying = claim(applyRunningError)
       let committed = false
+      // The live seam may have serialized dsh's own bytes before a later step failed: that is
+      // written state the refusal must disclose, even though nothing here was published.
+      let seamLanded = false
       let verifyGeneration, verifyRoute, thisGeneration
       try {
         if (!await deps.isIdle()) return { ok: false, error: busyError }
@@ -121,14 +130,20 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         if (isFirstPublication(fresh)) return { ok: false, error: firstPublishError }
         // dsh's volatile namespaces can be written live through the Host's settings seam; a row-level
         // difference cannot, and then the whole plan publishes raw and waits for the next restart.
-        const sections = deps.liveDshApply === undefined ? undefined : liveDshSections(fresh)
+        // A raw publication this Host has not adopted yet owns that restart: a live edit would clear
+        // the marker the owner is still waiting on, so dsh stays on the raw semantics until adoption.
+        const sections = deps.liveDshApply === undefined || captured.dshActivation !== undefined
+          ? undefined : liveDshSections(fresh)
         let dsh = 'pending-host-restart'
         if (sections !== undefined) {
           try {
-            if (await deps.liveDshApply(sections) === 'applied') dsh = 'applied'
+            if (await deps.liveDshApply(sections, fresh) === 'applied') { dsh = 'applied'; seamLanded = true }
           } catch (error) {
-            // The owner edited dsh settings concurrently: refused before anything is published.
-            if (error.code === 'settings/conflict') throw error
+            // A replace that already landed is a partial save, whatever failed after it.
+            seamLanded = error.landed === true
+            // The owner edited dsh settings concurrently, or the seam refused a foreign profile:
+            // refused before anything is published.
+            if (refused(error)) throw error
             // dsh may already have serialized its own bytes, which no rollback undoes (spec §4.6): the
             // hold stands, and this apply must neither rewrite its profile nor promise a restart.
             dsh = 'failed'
@@ -140,10 +155,8 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         await (deps.publish ?? publishModelConfiguration)(seamOwnsDsh
           ? { ...fresh, writes: fresh.writes.filter(write => write.file !== fresh.targets.dsh) } : fresh)
         committed = true
-        let dshCleared = false
-        if (dsh === 'applied') dshCleared = (await clearPending(directory, 'dsh', captured.generations.dsh)).cleared
         // Only an untouched profile waits for a restart; a failed live write is no evidence of adoption.
-        else if (!seamOwnsDsh) await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
+        if (!seamOwnsDsh) await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
         // Gated on the hold alone: without one a live conversation clears natively, so a
         // verification child would be a wasted spawn.
         if (captured.holds.pi !== 'none') {
@@ -162,14 +175,17 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         } catch { /* Failed activation keeps its hold; published Pi files remain usable. */ }
         snapshot.swap(fresh)
         if (hermes === 'applied') snapshot.activate('hermes', snapshot.current)
-        // A live-applied dsh needs no restart, so its captured hold was its activation fence.
-        if (dshCleared) snapshot.activate('dsh', snapshot.current)
+        // A live-applied dsh needs no restart, so its captured hold is its activation fence: cleared
+        // only beside the activation, so no window exists where the old slice answers unheld.
+        if (dsh === 'applied' && (await clearPending(directory, 'dsh', captured.generations.dsh)).cleared) {
+          snapshot.activate('dsh', snapshot.current)
+        }
         piPendingGeneration = captured.generations.pi
         piGeneration++
         thisGeneration = piGeneration
         return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh } }
       } catch (error) {
-        return { ok: false, error: error.message, ...(committed ? { committed: true } : {}) }
+        return { ok: false, error: error.message, ...(committed || seamLanded ? { committed: true } : {}) }
       } finally {
         applying.resolve()
         applying = undefined

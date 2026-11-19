@@ -639,6 +639,17 @@ test('dashboard renders live-applied and failed dsh outcomes without restart wor
   assert.match(dshLine(), /次回Host再起動時に適用されます/)
 })
 
+test('dashboard discloses a live apply that landed one namespace as a partial save, not a refusal', async t => {
+  // The seam wrote llm-pi-ai before failing on agent-default-model; the answer says so via committed.
+  const h = await dashboardHarness(t, async url => url.endsWith('/apply')
+    ? Response.json({ error: 'settings namespace "agent-default-model" changed since it was read', committed: true }, { status: 500 })
+    : Response.json(overview()))
+  await h.click('Runtimes'); await h.click('Apply')
+  assert.match(textOf(h.render()), /変更の一部が保存された可能性があります/)
+  assert.match(textOf(h.render()), /保存結果: 変更あり/)
+  assert.doesNotMatch(textOf(h.render()), /適用できません/)
+})
+
 test('dashboard unreadable mutation responses are unconfirmed, never successful or retried', async t => {
   for (const [button, path, body] of [['ChatGPT にログイン', 'auth/login', '<html>proxy</html>'],
     ['ログアウト', 'auth/logout', '{'], ['Apply', 'apply', '<html>proxy</html>']]) {

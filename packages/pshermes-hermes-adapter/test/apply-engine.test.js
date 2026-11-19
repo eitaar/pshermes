@@ -287,16 +287,63 @@ test('apply engine falls back to raw publication when the settings service is mi
   assert.equal(pending.dshActivation.generation, pending.generations.dsh)
 })
 
+test('apply engine a live-applied dsh reaches its activation fence only beside its hold clear', async t => {
+  // A stream admitted mid-apply must never reach the slice being replaced (the admission lease
+  // refuses it), and the hold must never be gone while the old slice still answers.
+  const stalled = Promise.withResolvers()
+  const f = await fixture(t, { liveDshApply: async () => 'applied',
+    restartHermesBackend: async () => { await stalled.promise; return { ok: true } } })
+  const applying = f.engine.requestApply()
+  assert.equal(f.engine.admissionHold !== undefined, true, 'the lease refuses admissions for the whole apply')
+  await new Promise(resolve => setImmediate(resolve))
+  const during = await readPending(f.directory)
+  assert.equal(during.holds.dsh, 'credential', 'the hold stands while Hermes is still restarting')
+  assert.deepEqual(f.activated, [], 'the live-applied dsh slice is not yet activated')
+  stalled.resolve()
+  assert.equal((await applying).perRuntime.dsh, 'applied')
+  assert.equal((await readPending(f.directory)).holds.dsh, 'none')
+  assert.deepEqual(f.activated, ['hermes', 'dsh'], 'cleared hold and activated slice land together')
+})
+
 test('apply engine surfaces a settings revision conflict as a refusal, not a crash', async t => {
   const f = await fixture(t, { liveDshApply: async () => {
-    throw Object.assign(new Error('settings/conflict'), { code: 'settings/conflict' })
+    // The SDK's own identity: SettingsConflictError carries this code and no message the engine reads.
+    throw Object.assign(new Error('settings namespace "llm-pi-ai" changed since it was read'), { code: 'SETTINGS_CONFLICT' })
   } })
   const before = await readPending(f.directory)
   const current = f.snapshot.current
-  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'settings/conflict' })
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'settings namespace "llm-pi-ai" changed since it was read' })
   assert.deepEqual(await readPending(f.directory), before)
   assert.equal(f.snapshot.current, current)
   assert.deepEqual(f.calls, ['prepare'], 'a refused conflict publishes nothing')
+})
+
+test('apply engine discloses a first replace that landed before a conflict refused the second', async t => {
+  const f = await fixture(t, { liveDshApply: async () => {
+    const error = Object.assign(new Error('settings namespace "agent-default-model" changed since it was read'),
+      { code: 'SETTINGS_CONFLICT', landed: true })
+    throw error
+  } })
+  const result = await f.engine.requestApply()
+  assert.equal(result.ok, false)
+  assert.equal(result.committed, true, 'dsh already serialized the first namespace into its own profile')
+  assert.deepEqual(f.calls, ['prepare'], 'still nothing published raw')
+  assert.equal((await readPending(f.directory)).holds.dsh, 'credential', 'the consumed hold stands')
+})
+
+test('apply engine keeps a staged raw publication on the fallback semantics until it is adopted', async t => {
+  const seams = []
+  const f = await fixture(t, { liveDshApply: async () => { seams.push('live-dsh'); return 'applied' } })
+  // The first apply falls back to a raw publication and stages the restart evidence.
+  f.deps.liveDshApply = async () => 'fallback'
+  assert.equal((await f.engine.requestApply()).perRuntime.dsh, 'pending-host-restart')
+  const staged = (await readPending(f.directory)).dshActivation
+  assert.ok(staged, 'a fallback publication stages the next-restart marker')
+  // A second apply must not take the live path: it would clear the marker its owner is waiting on.
+  f.deps.liveDshApply = async () => { seams.push('live-dsh'); return 'applied' }
+  assert.equal((await f.engine.requestApply()).perRuntime.dsh, 'pending-host-restart')
+  assert.deepEqual(seams, [], 'an unadopted raw publication keeps dsh on the fallback path')
+  assert.deepEqual((await readPending(f.directory)).dshActivation, staged, 'the marker survives the second apply')
 })
 
 test('apply engine reports a live dsh apply without staging next-restart evidence when a later hold wins', async t => {
