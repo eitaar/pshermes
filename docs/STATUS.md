@@ -20,25 +20,46 @@ no longer frozen at mount: `chatgptModelsForDsh` is built inside each snapshot s
 the admission gate reads `snapshot.activeFor('dsh').chatgptModelsForDsh` per stream and a
 model the apply just added is admitted as soon as the dsh hold clears. That is a promise
 about a gate that exists: the gate itself is installed at boot, and only when the install
-already had a managed dsh model. An API-key-only install installs none, so the *first*
-ChatGPT model added there reports `applied` from the seam — true, the write landed — while
-no gate exists to admit its streams until the Host restarts and installs one.
+already had a managed dsh model. An API-key-only install installs none, so the seam
+declines the live path for the *first* ChatGPT model added there — the plan falls back to
+raw publication and Runtimes reports `pending-host-restart`, because a restart is what
+installs the missing gate. No session hook is fabricated mid-apply.
+Admission shares the apply's lease, so a dsh stream that arrives while an apply is in
+flight is refused instead of answering from the slice being replaced — the stale-key
+window and the refused-new-model window are the same window, and it is closed. The hold
+and the slice move together: a live-applied dsh clears its hold only beside
+`snapshot.activate('dsh')`, so no instant exists where the old slice answers unheld.
 Readiness compares the dsh target semantically when the bytes differ — both sides parsed,
-both well-formed, deep-equal — so a profile dsh serialized itself is Active, while a
-truncated or malformed file still classifies as drift and only a real difference is stale.
-The failure semantics are the hold's, not the write's: a `settings/conflict` is refused
-before the remaining raw publication, and any other live write failure reports `failed`
-and keeps the hold rather than promising that a restart would adopt something. The two
-replaces are sequential, so a conflict on the second leaves the first landed — the refusal
-stops the rest of the apply, it does not undo a write already made. Runtimes shows the
+both well-formed, same tags and values, key order and quoting free — so a profile dsh
+serialized itself is Active, while a truncated or malformed file still classifies as
+drift, and only a real difference is stale. A tag is meaning: a literal that became a
+same-text `!!js` expression is drift, because `toJS()` would erase exactly that difference.
+The seam is revision-checked and verified. Both namespaces' revisions are read before
+either write and passed as the expected revision, so a native edit between the two
+replaces is detected instead of silently overwritten; a plan aimed at a profile other
+than the running one is refused before any write, with the same copy Setup uses. A
+resolved replace is not adoption, so the seam reads dsh's own registry back —
+`listProviders` and `listModels` must serve the plan's providers and models, because
+dsh's adapter catches a route conflict, logs it, and keeps the previous registration.
+The failure semantics are the hold's, not the write's: a concurrent-edit conflict
+(`SETTINGS_CONFLICT`) is refused before the remaining raw publication, and any other live
+write failure reports `failed` and keeps the hold rather than promising that a restart
+would adopt something. The two replaces are sequential, so a conflict on the second
+leaves the first landed: the answer carries `committed`, the dashboard shows the partial
+save rather than a plain refusal, and the refusal stops the rest of the apply — it does
+not undo a write already made. A fallback publication stages its next-restart marker,
+and a second apply while that marker stands stays on the raw semantics and keeps it:
+a live write would clear the restart the owner is still waiting on. Runtimes shows the
 difference, because only `pending-host-restart` now means the raw fallback.
 
 What remains, stated plainly: the first Setup publication still adopts at the next Host
 restart, because it writes the non-volatile rows — the adapter row, the
 `pshermes-managed-default` bridges, isolate — that the settings seam cannot express. The
 same raw fallback is taken when a plan carries a row-level difference, when the Host has
-no settings service (it resolves only on a profile-backed boot), and when the plan
-projects only one of the two namespaces — the ordinary live path requires both. Files are
+no settings service (it resolves only on a profile-backed boot), when the plan
+projects only one of the two namespaces — the ordinary live path requires both — when a
+fallback publication is still unadopted, and for a first ChatGPT model on an install that
+booted with no managed dsh model. Files are
 a separate matter from adoption: the live path publishes every other write at once,
 `generated/dsh.env` included, and skips only the dsh profile file, which dsh serializes
 itself; the new bytes reach dsh's credential answers only when three things hold together —
@@ -47,7 +68,7 @@ something for it to answer from (a managed dsh model or a projected key); a moun
 neither installs no override even when Active, and a stale one mounts its admission gate
 without the projection, so in both the bytes resolve nothing until the restart — the apply
 cleared that generation's dsh hold, and the apply activated the slice. Publication alone
-never resolves anything. Verified by test only: the suite is green at 1198 tests / 1039
+never resolves anything. Verified by test only: the suite is green at 1206 tests / 1047
 pass / 0 fail / 159 skipped, and no live-browser confirmation of the flow has been run for
 this slice.
 

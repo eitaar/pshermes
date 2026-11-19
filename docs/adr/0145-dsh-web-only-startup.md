@@ -59,21 +59,40 @@ first-run initialization.
   admits the result, are separate facts. An admission gate installed at boot reads the
   live active slice, so a model added to an already-gated install is admitted as soon as
   its dsh hold clears; an install that booted with no managed dsh model — an
-  API-key-only install, for one — has no gate to read that slice, so the *first* ChatGPT
-  model added there still needs the restart. The live path therefore applies while both
-  namespaces are projected and the Host offers a settings service. A Host restart is
+  API-key-only install, for one — has no gate to read that slice, so the live path
+  declines the plan and the *first* ChatGPT model added there reports
+  `pending-host-restart`: a restart installs the gate, and no hook is fabricated
+  mid-apply. dsh streams share the apply's lease, so a stream arriving mid-apply is
+  refused rather than answered from the slice being replaced, and a live-applied dsh
+  clears its hold only beside the slice activation, so the hold never lags the answer.
+  The seam is revision-checked: both namespaces' revisions are read before either write,
+  a native edit landing between the two replaces is detected, and a plan whose dsh target
+  is not the running profile is refused before anything is written, in the same words
+  Setup uses. A resolved replace is not adoption — dsh's adapter logs a route conflict and
+  keeps the old registration — so the seam reads back `listProviders` and `listModels`
+  and reports `failed`, hold kept, unless the plan's providers and models are served.
+  The live path therefore applies while both
+  namespaces are projected, the Host offers a settings service, no unadopted raw
+  publication is pending, and the install's boot-time gate covers the plan. A Host restart is
   still required for (a) the first Setup publication, (b) any plan whose change involves
   the non-volatile rows — the adapter row, the `pshermes-managed-default` bridges,
   isolate — which falls back to raw publication for the next restart, (c) a Host with no
-  settings service, where the same raw fallback applies, and (d) a plan that projects
-  only one of the two namespaces, which also falls back. Published files are not deferred:
+  settings service, where the same raw fallback applies, (d) a plan that projects
+  only one of the two namespaces, which also falls back, and (e) a plan that would need
+  a dsh admission gate the Host never installed at boot — that fallback is how the owner
+  is told the restart is the thing they are waiting on. Published files are not deferred:
   the live path still publishes every other write — `generated/dsh.env` included — at
   once, and skips only the dsh profile file, which dsh serializes itself. What a published
   dsh credential then reaches is a conjunction, not a consequence: the projection-reading
   override must have been installed at boot, which needs an Active mount and something for it
   to answer from — a managed dsh model, or a projected key; a mount with neither installs no
   override even when Active, and a stale one mounts the admission gate without the projection.
-  Neither is retrofitted mid-run. The apply must also have cleared that generation's dsh hold,
+  Neither is retrofitted mid-run. A conflict between the two replaces is refused, and a
+  conflict on the second one leaves the first landed: the apply answers `committed`, the
+  dashboard reports a partial save rather than a plain refusal. A fallback publication
+  stages its next-restart marker, and a further apply while that marker stands keeps the
+  raw semantics and the marker, because a live write would clear the restart the owner is
+  waiting on. The apply must also have cleared that generation's dsh hold,
   and activated the slice. Missing the first, the published bytes resolve nothing until the
   Host restarts; publication alone always moves nothing. Walks back this record's
   earlier blanket reading that dsh adopts anything only when it loads the projected
