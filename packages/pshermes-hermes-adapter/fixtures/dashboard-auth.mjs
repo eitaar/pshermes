@@ -8,7 +8,7 @@ import { openHostAdmissions } from '../src/native-auth.js'
 
 export const dashboard = '/api/pshermes/dashboard/'
 export const routeMethods = { overview: 'GET', providers: 'POST', 'providers/secret': 'POST', models: 'POST',
-  'models/update': 'POST', 'models/remove': 'POST', defaults: 'POST', registry: 'POST', apply: 'POST',
+  'models/update': 'POST', 'models/remove': 'POST', 'models/discover': 'POST', defaults: 'POST', registry: 'POST', apply: 'POST',
   'auth/login': 'POST', 'auth/logout': 'POST' }
 const base = dashboard + 'auth/'
 export function routes(directory, deps) {

@@ -13,6 +13,7 @@ import { readPending } from '../src/pending-holds.js'
 import { openOsBrowser } from '../src/open-browser.js'
 import { initializeHostAuthentication, openHostAdmissions } from '../src/native-auth.js'
 import { dashboard, routeMethods, routes, fixture } from '../fixtures/dashboard-auth.mjs'
+import { parse } from 'yaml'
 
 // The file system seam is stubbed per case; the named imports above stay the real functions.
 import { createRequire } from 'node:module'
@@ -337,7 +338,7 @@ const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'a
 // Fixed per-position allowlists: new fields at any depth fail, even if not named like a credential.
 function allowlistedData(body) {
   const schemas = {
-    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'refused', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending', 'ready', 'hostRestartRequired'],
+    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'refused', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending', 'ready', 'hostRestartRequired', 'added', 'skipped'],
     ready: ['state', 'defect'],
     registry: ['providers', 'models', 'defaults'],
     'registry.providers.*': ['baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native'],
@@ -771,6 +772,110 @@ test('dashboard model add, update, defaults and remove routes change the canonic
   await f.request('models/update', model, 404)
   await f.request('models/remove', { id: model.id }, 404)
   assert.deepEqual((await f.request('overview')).pending, { hermes: 'model', pi: 'model', dsh: 'model' })
+})
+
+async function discoverFixture(t, { signedIn = true, deps = {}, registry = dataRegistry(), env = `EXAMPLE_KEY='${plantedKey}'\n` } = {}) {
+  const f = await fixture(t)
+  if (signedIn) {
+    const login = f.provider.login
+    f.provider.login = async options => {
+      const result = await login(options)
+      result.tokens.accessToken = plantedToken
+      result.tokens.refreshToken = plantedToken
+      return result
+    }
+    await f.login()
+  }
+  await fs.writeFile(join(f.directory, 'models.yml'), JSON.stringify(registry))
+  await fs.writeFile(join(f.directory, '.env'), env)
+  const registered = new Map()
+  installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) {
+    assert.equal(route.requestBody, 'buffered')
+    assert.deepEqual(route.methods, route.path.endsWith('/registry') ? ['GET', 'POST'] : [routeMethods[route.path.slice(dashboard.length)]])
+    registered.set(route.path, route)
+  } } } }, { directory: f.directory, applyEngine: { requestApply: async () => applied } },
+  { createAuth: f.createAuth, openBrowser: async () => {}, ...deps })
+  const request = async (path, input = {}, status = 200) => {
+    const response = await registered.get(dashboard + path).fetch(new Request('http://localhost' + dashboard + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }))
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.status, status, path)
+    const body = await response.json()
+    allowlistedData(body)
+    assert(!JSON.stringify(body).includes(plantedKey) && !JSON.stringify(body).includes(plantedToken))
+    return body
+  }
+  return { ...f, request }
+}
+
+const discoverSignIn = 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。'
+
+test('discover registers all valid candidates and reports duplicates as skipped', async t => {
+  const seen = []
+  const f = await discoverFixture(t, { deps: { catalogFetch: async (url, init) => {
+    seen.push({ url: String(url), init })
+    return { ok: true, status: 200, json: async () => ({ data: [{ id: 'basic' }, { id: 'fresh' }] }) }
+  } } })
+  assert.deepEqual(await f.request('models/discover', { providerId: 'example' }),
+    { ok: true, added: ['example/fresh'], skipped: ['example/basic'] })
+  assert.equal(seen[0].url, 'https://example.invalid/v1/models')
+  assert.equal(seen[0].init.headers.authorization, `Bearer ${plantedKey}`)
+  const registry = parse(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'))
+  assert.deepEqual(registry.models['example/fresh'], { provider: 'example', model: 'fresh', name: 'fresh',
+    capabilities: { input: ['text'], contextWindow: 128000, maxTokens: 16384, reasoning: [] } })
+  // addModel's own semantics: the arriving model raises a hold on every runtime that can take it.
+  assert.deepEqual((await readPending(f.directory)).holds, { hermes: 'model', pi: 'model', dsh: 'model' })
+})
+
+test('discover refuses a chatgpt provider while signed out', async t => {
+  let fetched = false
+  const f = await discoverFixture(t, { signedIn: false, deps: { catalogFetch: async () => { fetched = true } } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }, 400), { error: discoverSignIn })
+  assert.equal(fetched, false, 'a signed-out store never reaches the provider')
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover lists chatgpt candidates with the central access token', async t => {
+  const seen = []
+  const f = await discoverFixture(t, { deps: { catalogFetch: async (url, init) => {
+    seen.push({ url: String(url), init })
+    return { ok: true, status: 200, json: async () => ({ models: [
+      { slug: 'sol', display_name: 'Sol', visibility: 'list' },
+      { slug: 'hidden-model', display_name: 'Hidden', visibility: 'hidden' }] }) }
+  } } })
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }),
+    { ok: true, added: ['openai/sol'], skipped: [] })
+  assert.equal(seen[0].url, 'https://api.openai.com/v1/models')
+  assert.equal(seen[0].init.headers.authorization, `Bearer ${plantedToken}`)
+  assert.ok(seen[0].init.signal instanceof AbortSignal, 'the route bounds the catalog request')
+  const registry = parse(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'))
+  assert.equal(registry.models['openai/sol'].name, 'Sol')
+  assert.equal(registry.models['openai/sol'].model, 'sol')
+})
+
+test('discover maps a missing api key to a fixed refusal', async t => {
+  let fetched = false
+  const f = await discoverFixture(t, { env: 'UNRELATED=fixture\n', deps: { catalogFetch: async () => { fetched = true } } })
+  assert.deepEqual(await f.request('models/discover', { providerId: 'example' }, 400),
+    { error: 'Provider API key is missing' })
+  assert.equal(fetched, false)
+})
+
+test('discover maps an upstream auth rejection to the fixed refusal copy', async t => {
+  const f = await discoverFixture(t, { deps: { catalogFetch: async () => ({ ok: false, status: 401,
+    json: async () => ({ error: `rejected ${plantedKey}` }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  assert.deepEqual(await f.request('models/discover', { providerId: 'example' }, 400),
+    { error: '候補の取得に失敗しました。資格が拒否されました' })
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover answers an unknown provider with 404', async t => {
+  const f = await discoverFixture(t)
+  for (const providerId of ['absent', 'constructor']) {
+    assert.deepEqual(await f.request('models/discover', { providerId }, 404), { error: 'Unknown provider ID' })
+  }
 })
 
 test('dashboard registry repair accepts only source and apply preserves all runtime outcomes', async t => {

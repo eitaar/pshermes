@@ -7,11 +7,13 @@ import { discoverBackend } from './backend.js'
 import { publishedConfigurationIdentity, applyRunningError, applyBusyError } from './apply-engine.js'
 import { prepareModelConfiguration, publishModelConfiguration, runtimeTargets } from './model-configuration.js'
 import { validateNativeConfiguration } from './native-model-validation.js'
+import { openHostAdmissions } from './native-auth.js'
+import { discoverProviderModels, discoveryCopies } from './model-discovery.js'
 import { withPendingWriter } from './pending-holds.js'
 import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders, foreignProfileRefusal,
   sameLocation } from './readiness.js'
 import { addProvider, writeProviderSecret, addModel, updateModel, removeModel, setRuntimeDefault,
-  saveRegistry, readDashboardState } from './dashboard-registry.js'
+  saveRegistry, readDashboardState, readDashboardSecrets } from './dashboard-registry.js'
 
 const shape = (input, keys) => input !== null && typeof input === 'object' && !Array.isArray(input)
   && Object.keys(input).every(key => keys.includes(key))
@@ -19,6 +21,13 @@ const text = value => typeof value === 'string' && value.trim().length > 0
 const modelFields = ['id', 'provider', 'model', 'name', 'capabilities', 'exclude', 'native']
 const modelInput = input => shape(input, modelFields) && text(input.id) && text(input.provider)
   && text(input.model) && shape(input.capabilities, ['input', 'contextWindow', 'maxTokens', 'reasoning'])
+
+// A catalog endpoint is the provider's, not ours: one hung host must not hold the dashboard.
+const catalogTimeoutMs = 15000
+// Discovery cannot read real limits or reasoning support, so it registers a safe editable default.
+const discoveryCapabilities = { input: ['text'], contextWindow: 128000, maxTokens: 16384, reasoning: [] }
+const discoveryCopy = reason => discoveryCopies[reason === 'invalid-catalog' ? 'invalidCatalog' : reason]
+const missingApiKey = 'Provider API key is missing'
 
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
 const runtimes = ['hermes', 'pi', 'dsh']
@@ -72,6 +81,7 @@ function display(status) {
 
 export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' }, dshEntry, liveLocations }, {
   createAuth = createCentralAuth, openBrowser = openOsBrowser, discover = discoverBackend, validateNative,
+  catalogFetch,
 } = {}) {
   const respond = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
   // A relative location names a different directory per working directory, so it must never be
@@ -206,6 +216,42 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     }
     return publishSequence()
   }
+  // A catalog read is the provider's answer, never ours: no upstream text, status or URL survives
+  // into a response, and a credential problem and an unreachable host stay distinguishable.
+  const catalogCredential = async provider => {
+    if (provider.auth !== 'chatgpt') {
+      const apiKey = (await readDashboardSecrets(directory))[provider.apiKeyEnv]
+      return text(apiKey) ? { apiKey } : { error: missingApiKey }
+    }
+    const host = await openHostAdmissions(directory, { createAuth, required: false })
+    if (!(await host.isConfigured())) return { error: setupCopies.signIn }
+    try {
+      // Binding throws while signed out; the scoped authority is the one that may mint a credential.
+      const authority = host.forBinding(await host.binding())
+      return { accessToken: (await authority.admit({ signal: AbortSignal.timeout(catalogTimeoutMs) })).accessToken }
+    } catch { return { error: discoveryCopy('unauthorized') } }
+  }
+  const discoverModels = async input => {
+    const state = await readDashboardState(directory)
+    if (!state.valid) return respond({ error: 'Repair the registry before editing models.' }, 400)
+    const provider = Object.hasOwn(state.registry.providers, input.providerId) ? state.registry.providers[input.providerId] : undefined
+    if (!provider) return respond({ error: 'Unknown provider ID' }, 404)
+    const credential = await catalogCredential(provider)
+    if (credential.error) return respond({ error: credential.error }, 400)
+    const catalog = await discoverProviderModels({ provider, ...credential,
+      fetch: (url, init) => (catalogFetch ?? globalThis.fetch)(url, { ...init, signal: AbortSignal.timeout(catalogTimeoutMs) }) })
+    if (!catalog.ok) return respond({ error: discoveryCopy(catalog.reason) }, 400)
+    const added = [], skipped = []
+    // Registration goes through the same addModel path a manual edit uses, so holds and the
+    // registry authority are unchanged. A duplicate is the expected re-run; any other rejection is
+    // reported the same way rather than stopping the batch, and none of them says why.
+    for (const { model, name } of catalog.candidates) {
+      const id = `${input.providerId}/${model}`
+      const result = await addModel(directory, { id, provider: input.providerId, model, name, capabilities: discoveryCapabilities })
+      ;(result.ok ? added : skipped).push(id)
+    }
+    return respond({ ok: true, added, skipped })
+  }
   const resultResponse = (result, applying = false) => {
     if (!result.ok) {
       const busy = applying && [applyRunningError, applyBusyError].includes(result.error)
@@ -248,6 +294,7 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
       return resultResponse(await writeProviderSecret(directory, provider.apiKeyEnv, input.value))
     }],
     ['models', 'POST', modelInput, async input => resultResponse(await addModel(directory, input))],
+    ['models/discover', 'POST', input => shape(input, ['providerId']) && text(input.providerId), discoverModels],
     ...['update', 'remove'].map(operation => [`models/${operation}`, 'POST', operation === 'update' ? modelInput
       : input => shape(input, ['id']) && text(input.id), async input => {
       const state = await readDashboardState(directory)

@@ -239,6 +239,11 @@ export async function saveRegistry(directory, source) {
   return { ok: true }
 }
 
+/** Resolved credential values for a route that must present one; never returned to a caller. */
+export async function readDashboardSecrets(directory) {
+  return environment(await read(directory, '.env', true), 'adjacent .env')
+}
+
 export async function readDashboardState(directory) {
   const pending = await readPending(directory)
   try {
