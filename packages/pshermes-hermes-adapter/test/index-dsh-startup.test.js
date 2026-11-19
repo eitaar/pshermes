@@ -160,6 +160,21 @@ test('index default-directory startup mounts the dashboard without reading or cl
   assert.equal(services[0].dshEntry, process.argv[1])
 })
 
+// Setup's live seam branch is reachable only through this dep, and the uninitialized mount installs no
+// managed keys, so a seam apply there could not verify a provider key that lives only in the central
+// .env. Wiring it is a policy decision, not an accident: fail here rather than in a half-written profile.
+test('index uninitialized startup mounts the dashboard without the first-publication live seam', async t => {
+  const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-seam-mount-'))
+  t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
+  const services = []
+  await start(t, undefined, { defaultModelRegistryDir: () => defaultDirectory,
+    installDashboardService: (_ctx, deps) => services.push(deps) })
+  assert.equal(services.length, 1)
+  assert.deepEqual(services[0].ready, { state: 'uninitialized' })
+  assert.equal('firstPublishLiveApply' in services[0], false,
+    'the uninitialized mount must not enable the live seam until key resolution on that mount is decided')
+})
+
 test('index dsh startup preserves old pending files without activation evidence', async t => {
   const f = await fixture(t)
   const state = await pending.readPending(f.directory)

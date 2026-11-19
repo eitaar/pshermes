@@ -416,6 +416,15 @@ const setupRegistry = directory => ({ version: 1,
   runtimes: { pi: { directory: join(directory, 'pi') }, hermes: { directory: join(directory, 'hermes') },
     dsh: { configFile: join(directory, 'dsh.yml') } } })
 const setupDsh = '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n'
+// Only dsh routes to the chatgpt provider: pi/hermes would otherwise publish past the gate.
+const chatgptSetupRegistry = directory => {
+  const base = setupRegistry(directory)
+  return { ...base,
+    providers: { ...base.providers, openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
+    models: { ...base.models,
+      'openai/sol': { provider: 'openai', model: 'sol', exclude: ['pi', 'hermes'], capabilities: modelDefinition.capabilities } },
+    defaults: { ...base.defaults, dsh: 'openai/sol' } }
+}
 async function setupFixture(t, { registry, ready = { state: 'uninitialized' }, deps = {}, applyEngine, liveLocations } = {}) {
   const f = await fixture(t)
   const source = (registry ?? setupRegistry)(f.directory)
@@ -466,7 +475,29 @@ async function assertUnwritten(f, label) {
   assert.deepEqual(await nativeBytes(f.directory), f.unprojected, label)
 }
 
+// A first publication whose non-volatile dsh rows are already exact: the profile carries this
+// directory's own projection (what `dsh plugin add` plus one publication leaves behind), and the
+// registry edit that follows moves only the two volatile namespaces a live seam can carry.
+async function liveSetupFixture(t, { registry, change = volatileChange, deps = {} } = {}) {
+  const f = await setupFixture(t, { registry, deps })
+  const projected = await prepareModelConfiguration(f.directory)
+  const dshProjected = projected.writes.find(write => write.file === projected.targets.dsh).content
+  await fs.writeFile(projected.targets.dsh, dshProjected)
+  await fs.writeFile(join(f.directory, 'models.yml'), JSON.stringify(change((registry ?? setupRegistry)(f.directory))))
+  // The fixture's own bytes move with the profile it just laid down, so a refusal is still visible.
+  return { ...f, dshProjected, unprojected: await nativeBytes(f.directory) }
+}
+// Another model on the same provider: the dsh difference is the providers namespace and the default.
+const volatileChange = source => ({ ...source,
+  models: { ...source.models, 'example/other': { ...modelDefinition, model: 'other' } },
+  defaults: { ...source.defaults, dsh: 'example/other' } })
+// The same volatile difference, but the dsh default stays on the ChatGPT route.
+const chatgptVolatileChange = source => ({ ...source,
+  models: { ...source.models, 'example/other': { ...modelDefinition, model: 'other' } } })
+
 const setupPerRuntime = { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }
+// The seam path keeps every runtime it published; only dsh's own adoption waits on nothing.
+const liveSetupPerRuntime = { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'applied' }
 const setupSignIn = 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。'
 const setupBusy = 'Managed runtimes must be idle before applying configuration'
 const setupRunning = 'Configuration apply is already running'
@@ -497,20 +528,91 @@ test('dashboard setup publish writes the first configuration inside one serializ
 
 test('dashboard setup publish refuses a chatgpt-referencing install until its account is stored', async t => {
   // Only dsh routes to the chatgpt provider: pi/hermes would otherwise publish past the gate.
-  const chatgpt = directory => {
-    const base = setupRegistry(directory)
-    return { ...base,
-      providers: { ...base.providers, openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
-      models: { ...base.models,
-        'openai/sol': { provider: 'openai', model: 'sol', exclude: ['pi', 'hermes'], capabilities: modelDefinition.capabilities } },
-      defaults: { ...base.defaults, dsh: 'openai/sol' } }
-  }
-  const f = await setupFixture(t, { registry: chatgpt })
+  const f = await setupFixture(t, { registry: chatgptSetupRegistry })
   const refused = await f.request('setup/publish', {}, 409)
   assert.deepEqual(refused.body, { error: setupSignIn })
   await assertUnwritten(f, 'a refused publish writes nothing')
   await f.login()
   assert.deepEqual((await f.request('setup/publish')).body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
+})
+
+// Issue #95: a first publication whose non-volatile dsh rows already match the projection needs no
+// restart, because the whole difference is what the live settings seam carries.
+test('dashboard setup publish applies a non-drifted first publication through the live dsh seam', async t => {
+  const seams = []
+  const f = await liveSetupFixture(t, { deps: {
+    firstPublishLiveApply: async (sections, plan) => { seams.push({ sections, plan }); return 'applied' },
+  } })
+  // Record the bytes the raw publication actually carries, not the plan the seam received.
+  const plan = await prepareModelConfiguration(f.directory)
+  assert.notEqual(plan.writes.find(write => write.file === plan.targets.dsh).before,
+    plan.writes.find(write => write.file === plan.targets.dsh).content, 'the fixture does have a volatile-only difference')
+  const response = await f.request('setup/publish')
+  assert.deepEqual(response.body, { ok: true, perRuntime: liveSetupPerRuntime },
+    'a live-applied dsh promises no restart')
+  assert.equal(seams.length, 1, 'the seam is the one dsh path')
+  assert.deepEqual(Object.keys(seams[0].sections.providers), ['example'], 'the seam carries the managed providers')
+  assert.deepEqual(seams[0].sections.default, { provider: 'example', model: 'other' })
+  assert.equal(seams[0].plan.targets.dsh, plan.targets.dsh, 'the seam judges the same plan the route published')
+  // Every remaining write published raw; the dsh file is the seam's, so no raw writer touched it.
+  const pending = await readPending(f.directory)
+  assert.equal(pending.dshActivation, undefined, 'no restart marker for a configuration dsh already serves')
+  assert.deepEqual(pending.holds, { pi: 'model', hermes: 'model', dsh: 'none' })
+  for (const { file, content } of plan.writes.filter(write => write.file !== plan.targets.dsh)) {
+    assert.equal(await fs.readFile(file, 'utf8'), content, file)
+  }
+  assert.equal(await fs.readFile(plan.targets.dsh, 'utf8'), f.dshProjected,
+    'the raw publication excluded the dsh write the seam owns')
+})
+
+test('dashboard setup publish keeps the raw path when a non-volatile dsh row drifted', async t => {
+  const seams = []
+  const f = await liveSetupFixture(t, { deps: {
+    firstPublishLiveApply: async () => { seams.push('seam'); return 'applied' },
+  } })
+  // The owner (or an older projection) left a non-volatile row behind: no live path can express it.
+  await fs.writeFile(join(f.directory, 'dsh.yml'), f.dshProjected.replace(/modelRegistryDir: .*/, 'modelRegistryDir: /elsewhere/central'))
+  const response = await f.request('setup/publish')
+  assert.deepEqual(response.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
+  assert.deepEqual(seams, [], 'a row-level difference never reaches the seam')
+  const pending = await readPending(f.directory)
+  assert.notEqual(pending.dshActivation, undefined, 'the raw publication stages its restart evidence')
+})
+
+test('dashboard setup publish keeps the raw path for a chatgpt-referencing first publication', async t => {
+  const seams = []
+  // The dsh default stays on the ChatGPT route: admission hooks only install at boot, so a live
+  // write could not admit the model it just published.
+  const f = await liveSetupFixture(t, { registry: chatgptSetupRegistry, change: chatgptVolatileChange, deps: {
+    firstPublishLiveApply: async () => { seams.push('seam'); return 'applied' },
+  } })
+  await f.login()
+  const response = await f.request('setup/publish')
+  assert.deepEqual(response.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
+  assert.deepEqual(seams, [], 'a ChatGPT plan waits for the boot-time admission hooks')
+  assert.notEqual((await readPending(f.directory)).dshActivation, undefined)
+})
+
+test('dashboard setup publish answers a refused live seam without publishing anything', async t => {
+  const conflict = 'settings namespace "llm-pi-ai" changed since it was read'
+  const f = await liveSetupFixture(t, { deps: {
+    firstPublishLiveApply: async () => { throw Object.assign(new Error(conflict), { code: 'SETTINGS_CONFLICT' }) },
+  } })
+  const refused = await f.request('setup/publish', {}, 409)
+  assert.deepEqual(refused.body, { error: conflict, refused: true }, 'the seam refusal reaches the owner in its own words')
+  await assertUnwritten(f, 'a refused seam publishes nothing')
+  assert.deepEqual(await readPending(f.directory), { version: 1, holds: { hermes: 'none', pi: 'none', dsh: 'none' },
+    generations: { hermes: 0, pi: 0, dsh: 0 } }, 'and stages no hold for a change that never landed')
+})
+
+test('dashboard setup publish falls back to the raw path when the seam cannot carry the change', async t => {
+  const f = await liveSetupFixture(t, { deps: { firstPublishLiveApply: async () => 'fallback' } })
+  const plan = await prepareModelConfiguration(f.directory)
+  const response = await f.request('setup/publish')
+  assert.deepEqual(response.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
+  // The fallback is today's publication, dsh bytes included.
+  for (const { file, content } of plan.writes) assert.equal(await fs.readFile(file, 'utf8'), content, file)
+  assert.notEqual((await readPending(f.directory)).dshActivation, undefined)
 })
 
 test('dashboard setup publish refuses while an external Hermes owns the runtime', async t => {

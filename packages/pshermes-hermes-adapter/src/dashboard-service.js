@@ -4,8 +4,10 @@ import { createCentralAuth } from './central-auth.js'
 import { authError } from './central-auth-store.js'
 import { openOsBrowser } from './open-browser.js'
 import { discoverBackend } from './backend.js'
-import { publishedConfigurationIdentity, applyRunningError, applyBusyError } from './apply-engine.js'
-import { prepareModelConfiguration, publishModelConfiguration, runtimeTargets } from './model-configuration.js'
+import { publishedConfigurationIdentity, applyRunningError, applyBusyError, settingsConflictCode,
+  liveRefusedCode } from './apply-engine.js'
+import { prepareModelConfiguration, publishModelConfiguration, runtimeTargets, hasNonVolatileDshDrift,
+  dshSettingsSections } from './model-configuration.js'
 import { validateNativeConfiguration } from './native-model-validation.js'
 import { openHostAdmissions } from './native-auth.js'
 import { discoverProviderModels, discoveryCopies } from './model-discovery.js'
@@ -88,7 +90,7 @@ function display(status) {
 
 export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' }, dshEntry, liveLocations }, {
   createAuth = createCentralAuth, openBrowser = openOsBrowser, discover = discoverBackend, validateNative,
-  catalogFetch,
+  catalogFetch, firstPublishLiveApply,
 } = {}) {
   const respond = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
   // A relative location names a different directory per working directory, so it must never be
@@ -175,6 +177,11 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     if (!sameLocation(plan.registry.runtimes.hermes.directory, hermes)) return setupCopies.foreignHermesHome
     return undefined
   }
+  // The live settings seam carries dsh's two volatile namespaces only, so a row-level difference has
+  // no live path; a plan naming dsh's ChatGPT model needs the admission hooks a boot installs.
+  const liveFirstPublishSections = plan => firstPublishLiveApply !== undefined
+    && !referencedChatgptProviders(plan).length && !hasNonVolatileDshDrift(plan)
+    ? dshSettingsSections(plan) : undefined
   const publishSequence = async () => {
     let plan
     try { plan = await prepareModelConfiguration(directory) } catch (error) { return respond({ error: defectCopy(error) }, 409) }
@@ -189,6 +196,30 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     // dsh adopts through the marker on the next Host start, so it gets no hold of its own.
     const holds = Object.fromEntries(['pi', 'hermes'].filter(harness => changedOwnFiles(plan, harness))
       .map(harness => [harness, 'model']))
+    // The seam is the refuse-capable step, so it runs before any raw write: a refusal leaves nothing
+    // published and no hold staged, and the profile bytes it owns are then never republished raw.
+    const sections = liveFirstPublishSections(plan)
+    if (sections !== undefined) {
+      try {
+        if (await firstPublishLiveApply(sections, plan) === 'applied') {
+          try {
+            await withPendingWriter(directory, async (_pending, stage) => {
+              await stage(holds)
+              // The seam already serialized the profile: republishing it would be refused as changed.
+              await publishModelConfiguration({ ...plan,
+                writes: plan.writes.filter(write => write.file !== plan.targets.dsh) })
+              // No dsh marker: dsh serves this configuration already, so nothing waits for a restart.
+              return { holds }
+            })
+          } catch { return respond({ error: setupCopies.publication }, 500) }
+          return respond({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'applied' } })
+        }
+      } catch (error) {
+        const refusal = error?.code === settingsConflictCode || error?.code === liveRefusedCode
+        return respond({ error: refusal ? error.message : setupCopies.publication, ...(refusal ? { refused: true } : {}) },
+          refusal ? 409 : 500)
+      }
+    }
     try {
       // F2: intent first. A publication that lands without a hold is the state an apply never
       // produces, and the retry's `content === before` no-op would never raise one. Staging the
