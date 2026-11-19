@@ -441,7 +441,7 @@ test('hasNonVolatileDshDrift is false for a first publication that changes only 
   assert.equal(hasNonVolatileDshDrift(plan), false)
 })
 
-test('hasNonVolatileDshDrift keeps a first publication without a profile file on the raw path', async t => {
+test('hasNonVolatileDshDrift reports drift when the dsh write has no before', async t => {
   const f = await fixture(t)
   const plan = await firstPublicationPlan(f)
   // prepareModelConfiguration requires the profile file, so the absent-profile write is the plan
