@@ -689,3 +689,11 @@ today's workspace.
 
 No milestone completion, central approval enforcement, full native UI parity,
 or general remote-runtime compatibility is claimed by this checkpoint.
+
+## First-publication live apply and never-prompted model confirm (2026-11-19)
+
+Slice spec: docs/superpowers/specs/2026-11-19-first-publication-live-apply.md (4719338). Issue #95 (first-Setup restart) and issue #96 (never-prompted model-confirm 503).
+
+- Setup's `publishSequence` can apply a qualifying first publication through the live dsh settings seam (chatgpt-free plan + `hasNonVolatileDshDrift === false` + dep present): seam first, remaining writes raw, no `dshActivation` marker, `dsh: 'applied'` without restart. A standing marker from an earlier raw request forces the legacy restart-pending shape (1ecc0e1 + 1bc9af8 + b07818d). The live branch is production-unwired by design (Option B): `firstPublishLiveApply` is test-only until the wiring-policy task settles key resolution on an engine-less mount, concurrent-Setup serialization, and the overlapping raw/fallback combination.
+- #96: a never-prompted Hermes session (zero messages) whose `config.set` was acknowledged now confirms the switch when the live row names the captured pre-switch model (`previousModel`, nonempty-string snapshot taken before the await); absent rows, third-model rows, and unestablished previous models still refuse. The route/503 body's `reason` now surfaces in the client (336a35b + 9012691 + 8b6d3ee).
+- Chg test pins: drift verdicts for first-publication plans (217928c + be14e89), seam/raw route shapes incl. landed-500 and repeat-Setup marker (96→89 dashboard-service tests), never-prompted confirm pins incl. mid-flight session.info and no-previous-model refusals (agent/client tests), Setup outcome rendering of both dsh paths (daf02a5).

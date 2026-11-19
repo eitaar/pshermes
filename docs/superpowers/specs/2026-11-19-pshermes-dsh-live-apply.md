@@ -30,7 +30,7 @@ dashboard でモデルを追加・適用したとき、Hermes と Pi は再起�
 - 非目標: Hermes/Pi の適用経路変更（ライブ適用済み）。
 - アンチ目標: 二重書き込み（pshermes生バイト + settings 書き込み）。②案棄却の理由。
 - アンチ目標: Boot 時の初期化・復旧の fail-closed 挙動（uninitialized/stale の.Setup/Apply 分離、firstPublication gate）を変えること。
-- 非目標: Host 再起動そのものの廃止。初回の Setup publish は引き続き再起動採用（下記）。
+- 非目標: Host 再起動そのものの廃止。初回の Setup publish は原則再起動採用（2026-11-19 改定:ドリフトなし・ChatGPT 参照なしの場合に限りライブ適用、詳細は下記 §5。その wiring は未接続で、現行動作は再起動採用のまま）。
 
 ## 制約
 
@@ -102,9 +102,13 @@ settings シーム書き込み後のファイルは dsh の直列化であり、
 5. 検証: 登録 providers の列挙、対象 provider の models 列挙、active スライスの chatgptModelsForDsh に新モデルが乗っていること
 6. 成功: `clearPending('dsh')`、`snapshot.activate('dsh', fresh)`、perRuntime `dsh: 'applied'`。失敗: `dsh: 'failed'`、hold 維持。
 
-### 5. Setup/publish は再起動採用のまま（指摘4への回答）
+### 5. Setup/publish は再起動採用 — 2026-11-19 改定:ドリフトなしならライブ適用
 
-初回の Setup publish は non-volatile 行（アダプタ行、bridge 行）から書く必要があり、settings シームでは到達できない。よって **Setup/publish → Host 再起動採用** は ADR-0145 の現行経路を維持する。ライブ適用は2回目以降の Apply に限る。`stageDshActivation` は Setup/publish で現行どおり機能する。
+（初版: 初回の Setup publish は non-volatile 行から書くため settings シームでは到達できず、Setup/publish → Host 再起動採用を維持し、ライブ適用は2回目以降の Apply に限るとしていた。）
+
+**改定（2026-11-19、spec docs/superpowers/specs/2026-11-19-first-publication-live-apply.md による）**: プロファイルが既存で non-volatile 行に意味的差分がない（`hasNonVolatileDshDrift === false`）かつ ChatGPT provider を参照しない場合、初回 Setup publish も volatile をシームでライブ適用し、dsh 行を除いた残りを生公開、マーカーなしで `dsh: 'applied'` を返す。non-volatile ドリフトがある場合と ChatGPT 参照を含む場合は初版どおり raw + marker + 再起動採用。プロファイル不在は `prepareModelConfiguration` の 409 拒否として上流で強制される。
+
+**注記（実装時の限定）**: 実装は `firstPublishLiveApply` dep として存在するが、本番マウントへの wiring は中央 .env のみにキーがあるホストで検証が中途半端に失敗するリスクのため意図的に未接続（テストからのみ到達可能）。wiring は別のポリシータスク comps（並行 Setup の排他化、事前キー検証または早期 installDshManagedKeys または拒否）で決定するまで、実運動作は初版どおり raw + marker + 再起動。`stageDshActivation` は Setup/publish の raw 経路で現行どおり機能する。
 
 ### 6. UI
 
