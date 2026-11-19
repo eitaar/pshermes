@@ -1,5 +1,21 @@
 # Current implementation status
 
+## Model discovery from the provider catalog (2026-11-19)
+
+The Models tab can now populate itself from the provider's own catalog. Each provider row
+offers `候補を取得して全登録`: API-key providers answer `GET {baseUrl}/models` with their
+adjacent-`.env` key, and the ChatGPT provider answers `GET https://api.openai.com/v1/models`
+with the central SIWC access token, filtering `visibility == "list"` (display name shown,
+slug used). Registered candidates flow through the existing models POST route, so the
+registry's authority, the pending holds and Apply stay exactly as they were; duplicates are
+skipped and the batch continues. Credential safety is the load-bearing part: candidates are
+refused if their own fields or the composed `provider/model` IDs echo any presented or
+registry-declared credential, keys with surrounding whitespace are rejected before dispatch
+(a transport-stripped key would defeat the echo check), auth failures map to fixed sign-in or
+refusal copy — never raw provider text — and a discovery that partially committed reports a
+partial save instead of success. Design:
+[model discovery](superpowers/specs/2026-11-19-model-discovery-design.md).
+
 ## dsh live apply through the Host settings seam (2026-11-19)
 
 Apply no longer needs a Host restart for the ordinary dsh change. dsh's `llm-pi-ai`
