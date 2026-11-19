@@ -235,11 +235,18 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     }
     try {
       // A state that needs a sign-in is the answer itself, so it is read as one rather than
-      // escaping as a 500 the owner cannot act on.
+      // escaping as a 500 the owner cannot act on. The gate is only a fast path: a store that flips
+      // between the gate and the binding is answered by the fresh binding's own typed error below,
+      // which is why the credential is built from the binding rather than from isConfigured().
       const host = await openHostAdmissions(directory, { createAuth, required: false })
-      if (!(await host.isConfigured())) return { error: setupCopies.signIn }
+      if (!(await host.isConfigured())) {
+        // Still bind: a plan-disabled or re-auth store is signed in but unusable, which is a
+        // credential refusal, not an invitation to sign in again.
+        const typed = await host.binding().catch(error => ({ code: error?.code }))
+        return { error: signInStates.includes(typed?.code) ? setupCopies.signIn : discoveryCopy('unauthorized') }
+      }
       // Binding throws while signed out; the scoped authority is the one that may mint a credential.
-      const authority = host.forBinding(await host.binding())
+      const authority = await host.forBinding(await host.binding())
       return { accessToken: (await authority.admit({ signal: AbortSignal.timeout(catalogTimeoutMs) })).accessToken }
     } catch (error) {
       // A logout between the configured gate and the binding names the same sign-in as being signed
@@ -271,7 +278,15 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     const credentials = [...Object.values(state.registry.providers)
       .map(other => other.apiKeyEnv).filter(Boolean).map(envKey => secrets[envKey]),
       credential.apiKey, credential.accessToken].filter(value => text(value))
-    if (composed.some(({ id }) => credentials.some(secret => secret.includes(id) || id.includes(secret)))) {
+    // The composed ID keeps its two-way check: another provider's key can equal it (the route
+    // built that string itself) or sit inside it.
+    const leaksId = ({ id }) => credentials.some(secret => secret.includes(id) || id.includes(secret))
+    // Every other field that reaches models.yml is refused when it carries a whole credential. Only
+    // containment this way: `model` and `name` are arbitrary provider-chosen strings, so the reverse
+    // direction would refuse an ordinary short display name for merely occurring inside a long token.
+    const leaksField = ({ model, name }) => [model, name]
+      .some(field => credentials.some(secret => field.includes(secret)))
+    if (composed.some(row => leaksId(row) || leaksField(row))) {
       return respond({ error: discoveryCopy('invalid-catalog') }, 400)
     }
     const added = [], skipped = []

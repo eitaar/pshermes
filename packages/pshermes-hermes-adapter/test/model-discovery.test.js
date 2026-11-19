@@ -103,3 +103,32 @@ test('discovery refuses a broken chatgpt catalog entry, not an empty one', async
     fetch: async () => new Response(JSON.stringify({ models: [null] }), { status: 200 }) })
   assert.deepEqual(result, { ok: false, reason: 'invalid-catalog' })
 })
+
+test('discovery skips an empty slug in an otherwise well-formed listed chatgpt catalog', async () => {
+  const chatgpt = { baseUrl: 'https://ignored.invalid/v2', api: 'openai-responses', auth: 'chatgpt' }
+  const result = await discoverProviderModels({ provider: chatgpt, accessToken: 'token-1',
+    fetch: catalog({ models: [{ slug: 'sol', display_name: 'Sol', visibility: 'list' },
+      { slug: '', display_name: 'Blank', visibility: 'list' }] }) })
+  // The row reaches the caller so the route can count it skipped; one empty slug must not
+  // reject the whole catalog the way a malformed row does.
+  assert.deepEqual(result, { ok: true, candidates: [{ model: 'sol', name: 'Sol' }, { model: '', name: 'Blank' }] })
+})
+
+test('discovery skips an empty id in an otherwise well-formed OpenAI-shaped catalog', async () => {
+  const result = await discoverProviderModels({ provider, apiKey: 'key-1',
+    fetch: catalog({ data: [{ id: 'm1' }, { id: '' }] }) })
+  assert.deepEqual(result, { ok: true, candidates: [{ model: 'm1', name: 'm1' }, { model: '', name: '' }] })
+})
+
+test('discovery still refuses a non-string identifier as a malformed catalog', async () => {
+  const chatgpt = { baseUrl: 'https://ignored.invalid/v2', api: 'openai-responses', auth: 'chatgpt' }
+  for (const slug of [undefined, null, 42]) {
+    const listed = await discoverProviderModels({ provider: chatgpt, accessToken: 'token-1',
+      fetch: catalog({ models: [{ slug, display_name: 'Sol', visibility: 'list' }] }) })
+    assert.deepEqual(listed, { ok: false, reason: 'invalid-catalog' }, String(slug))
+  }
+  for (const id of [undefined, null, 42]) {
+    const shaped = await discoverProviderModels({ provider, apiKey: 'key-1', fetch: catalog({ data: [{ id }] }) })
+    assert.deepEqual(shaped, { ok: false, reason: 'invalid-catalog' }, String(id))
+  }
+})

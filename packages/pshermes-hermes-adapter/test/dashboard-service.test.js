@@ -1378,3 +1378,62 @@ test('dashboard relative directory shows the defect and registers no writable ro
   assert.equal(registryGet.status, 404, 'a relative registry is not readable either')
   assert.deepEqual(await fs.readFile(registry), before, 'the cwd models.yml is byte-identical')
 })
+
+test('discover refuses a display name that carries another provider key', async t => {
+  // P0: the composed ID is innocent (`openai/sol`), and the chatgpt row's slug is ordinary. Only
+  // display_name carries the other provider's whole key. Checking the ID alone lets addModel write
+  // that key into models.yml, where the ordinary overview returns it.
+  const f = await discoverFixture(t, { deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ models: [
+    { slug: 'sol', display_name: 'Sol', visibility: 'list' },
+    { slug: 'luna', display_name: `${plantedKey}`, visibility: 'list' }] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'openai' }, 400)
+  assert.deepEqual(body, { error: '候補の取得に失敗しました。応答形式を確認してください' })
+  assert(!JSON.stringify(body).includes(plantedKey))
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before,
+    'the safe first row is not written either: the refusal precedes the first write')
+})
+
+test('discover refuses a model identifier that carries another provider key', async t => {
+  // Same leak through `model` rather than `name`, on a later row again.
+  const f = await discoverFixture(t, { deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ models: [
+    { slug: 'sol', display_name: 'Sol', visibility: 'list' },
+    { slug: plantedKey, display_name: 'Luna', visibility: 'list' }] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'openai' }, 400)
+  assert.deepEqual(body, { error: '候補の取得に失敗しました。応答形式を確認してください' })
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover registers a valid row beside an empty-slug row instead of rejecting the batch', async t => {
+  // P1: an empty slug is a per-candidate skip (plan Review Focus 4), not a malformed catalog.
+  const f = await discoverFixture(t, { deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ models: [
+    { slug: 'sol', display_name: 'Sol', visibility: 'list' },
+    { slug: '', display_name: 'Blank', visibility: 'list' }] }) }) } })
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }),
+    { ok: true, added: ['openai/sol'], skipped: ['openai/'] })
+  const registry = parse(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'))
+  assert.equal(registry.models['openai/sol'].name, 'Sol')
+  assert.equal(Object.hasOwn(registry.models, 'openai/'), false)
+})
+
+test('discover names a plan-disabled binding as a credential refusal, not a sign-in', async t => {
+  // P2: isConfigured() collapses every non-stored state to false, so a plan-disabled store reads
+  // as 'needs sign-in' even though the account is signed in and the credential is what is refused.
+  // The fresh binding's own typed error is the answer, so the copy must be the credential refusal.
+  let fetched = false, bindings = 0
+  const f = await discoverFixture(t, { deps: {
+    catalogFetch: async () => { fetched = true },
+    createAuth: async () => ({
+      // The mount binds once to open; by the route's own re-read the plan has been disabled.
+      binding: async () => {
+        if (++bindings === 1) return { generation: 1, registrationId: 'registration', clientId: 'client', subject: 'subject' }
+        throw authError('plan-disabled')
+      },
+      status: async () => ({ state: 'plan-disabled', registrations: [] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }, 400),
+    { error: '候補の取得に失敗しました。資格が拒否されました' })
+  assert.equal(fetched, false, 'no catalog request is made without an admitted credential')
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
