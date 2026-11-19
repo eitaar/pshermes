@@ -28,6 +28,13 @@ const catalogTimeoutMs = 15000
 const discoveryCapabilities = { input: ['text'], contextWindow: 128000, maxTokens: 16384, reasoning: [] }
 const discoveryCopy = reason => discoveryCopies[reason === 'invalid-catalog' ? 'invalidCatalog' : reason]
 const missingApiKey = 'Provider API key is missing'
+// Fetch strips surrounding whitespace from a header value, so a key that carries it would be sent as
+// a different string than the one this route compares a provider's echo against.
+const untrimmedApiKey = 'Provider API key has surrounding whitespace'
+// The same words every mutation route uses when something was written and something failed.
+const partialSave = 'Configuration operation failed. Check the configuration and try again.'
+// The credential block cannot mint one; only a sign-in can, so every such state names that.
+const signInStates = ['login-required', 'reauth-required']
 
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
 const runtimes = ['hermes', 'pi', 'dsh']
@@ -221,15 +228,23 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
   const catalogCredential = async provider => {
     if (provider.auth !== 'chatgpt') {
       const apiKey = (await readDashboardSecrets(directory))[provider.apiKeyEnv]
-      return text(apiKey) ? { apiKey } : { error: missingApiKey }
+      if (!text(apiKey)) return { error: missingApiKey }
+      return apiKey === apiKey.trim() ? { apiKey } : { error: untrimmedApiKey }
     }
-    const host = await openHostAdmissions(directory, { createAuth, required: false })
-    if (!(await host.isConfigured())) return { error: setupCopies.signIn }
     try {
+      // A state that needs a sign-in is the answer itself, so it is read as one rather than
+      // escaping as a 500 the owner cannot act on.
+      const host = await openHostAdmissions(directory, { createAuth, required: false })
+      if (!(await host.isConfigured())) return { error: setupCopies.signIn }
       // Binding throws while signed out; the scoped authority is the one that may mint a credential.
       const authority = host.forBinding(await host.binding())
       return { accessToken: (await authority.admit({ signal: AbortSignal.timeout(catalogTimeoutMs) })).accessToken }
-    } catch { return { error: discoveryCopy('unauthorized') } }
+    } catch (error) {
+      // A logout between the configured gate and the binding names the same sign-in as being signed
+      // out would; any other minting failure really is a credential the provider refused.
+      if (signInStates.includes(error?.code?.replace(/^auth\//, ''))) return { error: setupCopies.signIn }
+      return { error: discoveryCopy('unauthorized') }
+    }
   }
   const discoverModels = async input => {
     const state = await readDashboardState(directory)
@@ -241,14 +256,28 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     const catalog = await discoverProviderModels({ provider, ...credential,
       fetch: (url, init) => (catalogFetch ?? globalThis.fetch)(url, { ...init, signal: AbortSignal.timeout(catalogTimeoutMs) }) })
     if (!catalog.ok) return respond({ error: discoveryCopy(catalog.reason) }, 400)
+    // Task 1 checks a candidate's own fields; the ID composed here is only checked by rebuilding it.
+    // A provider whose key reads `id/suffix` and lists `suffix` reconstructs that key in the ID, so
+    // every composed ID is refused before the first write, leaving the registry untouched.
+    const composed = catalog.candidates.map(({ model, name }) => ({ id: `${input.providerId}/${model}`, model, name }))
+    const presented = credential.apiKey ?? credential.accessToken
+    if (text(presented) && composed.some(({ id }) => id.includes(presented))) {
+      return respond({ error: discoveryCopy('invalid-catalog') }, 400)
+    }
     const added = [], skipped = []
+    let committed
     // Registration goes through the same addModel path a manual edit uses, so holds and the
     // registry authority are unchanged. A duplicate is the expected re-run; any other rejection is
     // reported the same way rather than stopping the batch, and none of them says why.
-    for (const { model, name } of catalog.candidates) {
-      const id = `${input.providerId}/${model}`
+    for (const { id, model, name } of composed) {
       const result = await addModel(directory, { id, provider: input.providerId, model, name, capabilities: discoveryCapabilities })
       ;(result.ok ? added : skipped).push(id)
+      // A YAML write that never raised its hold is a committed change a retry reports as nothing
+      // but duplicates, so the batch finishes and the response names the partial save instead.
+      if (result.committed) committed = result.committed
+    }
+    if (committed) {
+      return respond({ error: partialSave, committed }, 500)
     }
     return respond({ ok: true, added, skipped })
   }
@@ -258,7 +287,7 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
       // A refusal before any write is the seam's own answer (another profile's plan, a namespace
       // edited since it was read): the same 409 and the same words Setup would use. A partial save
       // stays a 500 failure, because something was written.
-      return respond({ error: busy || result.refused ? result.error : 'Configuration operation failed. Check the configuration and try again.',
+      return respond({ error: busy || result.refused ? result.error : partialSave,
         ...(result.committed ? { committed: result.committed } : {}), ...(result.refused ? { refused: true } : {}) },
       result.committed ? 500 : busy || result.refused ? 409 : 400)
     }

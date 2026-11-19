@@ -794,7 +794,9 @@ async function discoverFixture(t, { signedIn = true, deps = {}, registry = dataR
     assert.deepEqual(route.methods, route.path.endsWith('/registry') ? ['GET', 'POST'] : [routeMethods[route.path.slice(dashboard.length)]])
     registered.set(route.path, route)
   } } } }, { directory: f.directory, applyEngine: { requestApply: async () => applied } },
-  { createAuth: f.createAuth, openBrowser: async () => {}, ...deps })
+  { createAuth: f.createAuth, openBrowser: async () => {},
+  // A case that forgets its own transport fails here rather than reaching the network.
+  catalogFetch: async () => assert.fail('discovery must not use a real transport'), ...deps })
   const request = async (path, input = {}, status = 200) => {
     const response = await registered.get(dashboard + path).fetch(new Request('http://localhost' + dashboard + path, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }))
@@ -862,6 +864,20 @@ test('discover maps a missing api key to a fixed refusal', async t => {
   assert.equal(fetched, false)
 })
 
+test('discover refuses a composed model ID that reconstructs the provider credential', async t => {
+  const credential = 'river/secret-suffix'
+  const registry = dataRegistry()
+  registry.providers.river = { baseUrl: 'https://river.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_KEY' }
+  const f = await discoverFixture(t, { registry, env: `EXAMPLE_KEY='${plantedKey}'\nRIVER_KEY='${credential}'\n`,
+    deps: { catalogFetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: 'secret-suffix' }] }) }) } })
+  // No candidate field holds the credential; only the `${providerId}/${model}` ID the route composes does.
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'river' }, 400)
+  assert.deepEqual(body, { error: '候補の取得に失敗しました。応答形式を確認してください' })
+  assert(!JSON.stringify(body).includes(credential))
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
 test('discover maps an upstream auth rejection to the fixed refusal copy', async t => {
   const f = await discoverFixture(t, { deps: { catalogFetch: async () => ({ ok: false, status: 401,
     json: async () => ({ error: `rejected ${plantedKey}` }) }) } })
@@ -869,6 +885,72 @@ test('discover maps an upstream auth rejection to the fixed refusal copy', async
   assert.deepEqual(await f.request('models/discover', { providerId: 'example' }, 400),
     { error: '候補の取得に失敗しました。資格が拒否されました' })
   assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover refuses an api key with surrounding whitespace before dispatch', async t => {
+  let fetched = false
+  // Fetch strips the trailing space from the header, so the value a provider echoes back is not the
+  // one this route would compare. The key is refused instead of dispatched under a different value.
+  const f = await discoverFixture(t, { env: `EXAMPLE_KEY='${plantedKey} '\n`,
+    deps: { catalogFetch: async () => { fetched = true } } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  const body = await f.request('models/discover', { providerId: 'example' }, 400)
+  assert.deepEqual(body, { error: 'Provider API key has surrounding whitespace' })
+  assert.equal(fetched, false)
+  assert(!JSON.stringify(body).includes(plantedKey))
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover surfaces sign-in guidance when the store needs re-authentication', async t => {
+  let fetched = false
+  // OpenHostAdmissions throws this before the credential block would catch it: a generic 500 here
+  // would tell the owner nothing they can act on.
+  const f = await discoverFixture(t, { deps: {
+    catalogFetch: async () => { fetched = true },
+    createAuth: async () => ({ binding: async () => { throw authError('reauth-required') },
+      status: async () => ({ state: 'reauth-required', registrations: [] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }, 400), { error: discoverSignIn })
+  assert.equal(fetched, false)
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover surfaces sign-in guidance when a logout lands after the configured gate', async t => {
+  let bindings = 0, fetched = false
+  const f = await discoverFixture(t, { deps: {
+    catalogFetch: async () => { fetched = true },
+    // The mount binds once to open; the route's own re-read is the one that finds the store emptied.
+    createAuth: async () => ({
+      binding: async () => ++bindings === 1
+        ? { generation: 1, registrationId: 'registration', clientId: 'client', subject: 'subject' }
+        : (() => { throw authError('login-required') })(),
+      status: async () => ({ state: 'stored', registrations: [] }) }) } })
+  const before = await fs.readFile(join(f.directory, 'models.yml'), 'utf8')
+  assert.deepEqual(await f.request('models/discover', { providerId: 'openai' }, 400), { error: discoverSignIn })
+  assert.equal(fetched, false)
+  assert.equal(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'), before)
+})
+
+test('discover reports a committed model that never raised its hold instead of success', async t => {
+  const f = await discoverFixture(t, { deps: { catalogFetch: async () => ({ ok: true, status: 200,
+    json: async () => ({ data: [{ id: 'one' }, { id: 'two' }] }) }) } })
+  // addModel lands its YAML and only then fails the hold, which is the state a retry can no longer
+  // repair: by then every candidate is a duplicate, so a reported success hides a missing hold.
+  const rename = fs.rename
+  const mocked = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === join(f.directory, '.pshermes-pending.json')) throw new Error(plantedKey)
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+  const body = await f.request('models/discover', { providerId: 'example' }, 500)
+  assert.deepEqual(body, { error: 'Configuration operation failed. Check the configuration and try again.',
+    committed: { yaml: true, env: false } })
+  assert(!('ok' in body) && !('added' in body), 'a partial save is never reported as discovery success')
+  assert(!JSON.stringify(body).includes(plantedKey))
+  // The batch still finished: both models are on disk, so the failure names the real state.
+  const registry = parse(await fs.readFile(join(f.directory, 'models.yml'), 'utf8'))
+  assert.deepEqual(Object.keys(registry.models).sort(), ['example/basic', 'example/one', 'example/two'])
 })
 
 test('discover answers an unknown provider with 404', async t => {
