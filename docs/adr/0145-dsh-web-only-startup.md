@@ -46,13 +46,26 @@ first-run initialization.
   writes intent holds before the native publication, raises per-runtime holds, and is
   bidirectionally exclusive with the apply engine through the shared work lease.
   After publish on an uninitialized mount, the Host restart is the operator's step.
-- **Active still requires a Host restart for dsh** ([ADR-0137](0137-central-model-provider-configuration-projection.md)
-  Q29C, [ADR-0140](0140-one-startup-lock-instead-of-an-ownership-ledger.md)): dsh
-  adopts a generation only when it loads the projected configuration, and Hermes
-  becomes Active only after its backend restarts. Pi applies at next spawn with a
-  prompt-free verification child the projected configuration must load. The setup
-  publish route reports per-runtime publication, never restart effects; the Apply
-  route is the one that observes Hermes's restart and clears its hold.
+- **Ordinary dsh changes apply live; a Host restart is the exception, not the rule**
+  ([ADR-0137](0137-central-model-provider-configuration-projection.md) Q29C,
+  [ADR-0140](0140-one-startup-lock-instead-of-an-ownership-ledger.md)): dsh's
+  `llm-pi-ai` providers and `agent-default-model` default are both volatile, so a model,
+  provider or default change is written through the Host's own settings seam and dsh
+  re-registers it without a restart; the admission gate reads the live active slice, so a
+  newly added model is admitted as soon as its hold clears, and readiness compares the dsh
+  target semantically, so bytes dsh serialized itself are not drift. A Host restart is
+  still required for (a) the first Setup publication, (b) any plan whose change involves
+  the non-volatile rows — the adapter row, the `pshermes-managed-default` bridges,
+  isolate — which falls back to raw publication for the next restart, and (c) a Host with
+  no settings service, where the same raw fallback applies. Walks back this record's
+  earlier blanket reading that dsh adopts anything only when it loads the projected
+  configuration; credential publication to `generated/dsh.env` is unchanged and still
+  waits for the restart. Hermes becomes Active only after its backend restarts. Pi
+  applies at next spawn with a prompt-free verification child the projected
+  configuration must load. The setup publish route reports per-runtime publication,
+  never restart effects; the Apply route is the one that observes Hermes's restart and
+  clears its hold. Amended by
+  [the dsh live-apply design](../superpowers/specs/2026-11-19-pshermes-dsh-live-apply.md).
 - **A directly started dsh resolves managed keys through the resolve override**
   (Task 5): the plugin replaces dsh's whole `credentials.resolve` chain so a projected
   name answers from the generation dsh adopted at startup (`snapshot.activeFor('dsh')`,

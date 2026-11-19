@@ -43,8 +43,8 @@ export const liveDshSettingsApply = async (ctx, { providers, default: configured
   if (providers === undefined || configured === undefined) return 'fallback'
   const settings = ctx.get('settings')
   if (settings === undefined) return 'fallback'
-  // Unconditional, because the registry is the authority: a concurrent hand edit shows up as drift
-  // in the next plan's comparison rather than as a revision this apply has to reconstruct.
+  // Unconditional, because the registry is the authority: the replace passes no expected revision
+  // and reconstructs none.
   await settings.replace('llm-pi-ai', { providers }, undefined)
   await settings.replace('agent-default-model', configured, undefined)
   return 'applied'
@@ -96,8 +96,8 @@ export async function apply(ctx, config = {}) {
   dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
     central.writes.map(({ file, before }) => ({ file, content: before })))
   let dshGated = false
-  // dsh adopts a generation only on restart, so its own credential answers come from the slice it
-  // actually activated rather than from whatever was published since.
+  // Publication alone does not change the active slice — adoption happens at activate() — so dsh's
+  // own credential answers come from the slice it actually activated, not from the latest publish.
   const dshEnvironment = () => snapshot.activeFor('dsh').dshEnvironment
   // Only a plan whose projected entries reference the managed provider needs an authority: a
   // registered-but-unreferenced ChatGPT provider would otherwise open admissions and, while signed

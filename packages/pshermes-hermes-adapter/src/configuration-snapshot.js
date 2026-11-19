@@ -1,6 +1,6 @@
 export function createConfigurationSnapshot(initial) {
-  // dsh adopts model changes only when the Host restarts, so each built slice carries the list it
-  // owns: publication alone moves nothing, and the Active slice decides the admission gate.
+  // Each built slice carries the list it owns: publication alone does not change the active slice
+  // (adoption happens at activate()), and the Active slice decides the admission gate.
   const build = prepared => ({
     entriesFor: harness => prepared?.entries[harness],
     catalogFor: harness => entryCatalog(prepared?.entries[harness], harness),
