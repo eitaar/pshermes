@@ -20,10 +20,15 @@ window.__ModuleLoader__.load({
       // A batch that wrote before failing; the fixed words every mutation route uses.
       'Configuration operation failed. Check the configuration and try again.',
     ]
-    // Only a boolean pair is formatted; any other metadata is one this client cannot vouch for.
-    const commitLine = committed => committed === true ? '保存結果: 変更あり'
-      : typeof committed?.yaml === 'boolean' && typeof committed?.env === 'boolean'
-        ? `保存結果: YAML=${committed.yaml}, env=${committed.env}` : ''
+    // Format booleans that are actually present, each only when it is a boolean: registry repair
+    // legitimately reports {yaml: true} alone when the YAML landed and the hold did not. Any value
+    // that is not a boolean is metadata this client cannot vouch for and is never rendered.
+    const commitLine = committed => {
+      if (committed === true) return '保存結果: 変更あり'
+      const fields = [['yaml', 'YAML'], ['env', 'env']].filter(([key]) => typeof committed?.[key] === 'boolean')
+        .map(([key, label]) => `${label}=${committed[key]}`)
+      return fields.length ? `保存結果: ${fields.join(', ')}` : ''
+    }
     const runtimeFor = summary => summary?.projectionValues?.agentPreset === 'pshermes-pi-owned' ? 'pi'
       : summary?.projectionValues?.agentPreset === OWNER_PRESET ? 'hermes' : undefined
     const BRAND_SRC = '/api/pshermes/hermes/brand.svg'
@@ -369,9 +374,9 @@ window.__ModuleLoader__.load({
                 : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
           }
           // Counts only: the registered IDs are the registry's to show, not a copy to echo here.
-          // Without the route's own success shape nothing is announced as registered: an empty or
-          // contradictory answer may still follow a write, so it is unconfirmed, not successful.
-          const discovery = path === 'models/discover' && result.ok === true
+          // Success needs a 2xx AND the route's own success shape: a non-2xx answer is a failure
+          // whatever its body says, and an empty or contradictory 2xx may still follow a write.
+          const discovery = response.ok && path === 'models/discover' && result.ok === true
             && Array.isArray(result.added) && Array.isArray(result.skipped)
           if (discovery) message = `${result.added.length} 件を登録しました（スキップ ${result.skipped.length} 件）`
           if (response.ok && path === 'models/discover' && !discovery) {

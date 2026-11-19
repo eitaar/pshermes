@@ -1167,10 +1167,15 @@ test('dashboard models tab never renders an unfixed discovery error or malformed
     const text = textOf(h.render())
     assert.doesNotMatch(text, /MARKER/, `${status} must not render the payload's own words`)
     assert.doesNotMatch(text, /件を登録しました/)
-    assert.equal(textOf(nodes(h.render()).find(n => n.props?.role === 'alert')), status === 500
+    const alert = textOf(nodes(h.render()).find(n => n.props?.role === 'alert'))
+    const copy = status === 500
       ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
-      : '操作を完了できませんでした。入力と状態を確認してください')
-    assert.doesNotMatch(text, /保存結果/, 'malformed commit metadata is not formatted')
+      : '操作を完了できませんでした。入力と状態を確認してください'
+    assert.ok(alert.startsWith(copy), `${status} keeps the generic determination`)
+    // Only present booleans are formatted, and only after the generic determination.
+    assert.match(alert.slice(copy.length),
+      /^(\n保存結果: (YAML|env)=(true|false)(, (YAML|env)=(true|false))?)?$/,
+      'malformed metadata is never interpolated')
     assert.equal(discoverButton(h.render()).props.disabled, false)
   }
   // A well-formed partial save keeps its established line.
@@ -1193,4 +1198,37 @@ test('dashboard models tab refuses to announce a discovery it cannot confirm', a
     assert.match(text, /操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みして確認してください/)
     assert.equal(discoverButton(h.render()).props.disabled, false)
   }
+})
+
+test('dashboard keeps a non-2xx failure on its failure path even when its body looks like success', async t => {
+  // A 500 that carries {ok:true, added, skipped} is still a failure: the counts must never
+  // replace the partial-save refusal that explains what happened.
+  const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
+    ? Response.json({ ok: true, added: ['river/m1'], skipped: [], error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: false } }, { status: 500 })
+    : Response.json(modelsOverview()))
+  await h.click('Models'); await h.click('候補を取得して全登録')
+  const text = textOf(h.render())
+  assert.doesNotMatch(text, /件を登録しました/)
+  assert.match(text, /変更の一部が保存された可能性があります/)
+  assert.match(text, /保存結果: YAML=true, env=false/)
+  assert.equal(textOf(nodes(h.render()).find(n => n.props?.role === 'alert')),
+    '変更の一部が保存された可能性があります。状態を確認してから再試行してください\n保存結果: YAML=true, env=false',
+    'the partial save stays the alert; the injected counts never replace it')
+})
+
+test('dashboard registry repair reports the YAML-only commit a failed hold leaves behind', async t => {
+  // repairRegistry writes models.yml, then records holds; a hold failure answers committed:{yaml:true}
+  // with no env field. That saved YAML is a confirmed fact and must not be dropped.
+  const h = await dashboardHarness(t, async (url, options) => url.endsWith('/registry') && !options?.method
+    ? Response.json({ source: 'providers:\n  river:\n    baseUrl: https://river.invalid/v1\n' })
+    : url.endsWith('/registry') && options?.method === 'POST'
+    ? Response.json({ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true } }, { status: 500 })
+    : Response.json(overview()))
+  await h.click('Overview'); await h.click('レジストリを修復')
+  const form = nodes(h.render()).find(n => n.type === 'form' && n.props['aria-label'] === 'Save registry')
+  await form.props.onSubmit({ preventDefault() {} }); await h.flush()
+  const text = textOf(h.render())
+  assert.match(text, /変更の一部が保存された可能性があります/)
+  assert.match(text, /保存結果: YAML=true/, 'the confirmed YAML write is still reported')
+  assert.doesNotMatch(text, /env=/, 'no env line is invented for a field the response omits')
 })
