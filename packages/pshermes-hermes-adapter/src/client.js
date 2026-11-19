@@ -389,7 +389,9 @@ window.__ModuleLoader__.load({
           hold === 'model' && ' — モデル構成の適用待ちです',
           applied === 'applied-hold-remains' && ' — 適用は完了しましたが保留が残っています。次回の適用で解消されます',
           applied === 'applied-at-next-spawn' && ' — 次回の子プロセス起動時に適用されます',
-          harness === 'dsh' && (hold && hold !== 'none' || applied === 'pending-host-restart') && ' — 次回Host再起動時に適用されます',
+          // Only the raw fallback outcome awaits a restart: a live 'applied' cleared the hold, and a
+          // 'failed' live write is no evidence that a restart would adopt anything.
+          harness === 'dsh' && applied === 'pending-host-restart' && ' — 次回Host再起動時に適用されます',
         ] }, harness)
       })
       const submitModel = operation => {

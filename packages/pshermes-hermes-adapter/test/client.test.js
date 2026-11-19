@@ -620,6 +620,25 @@ test('dashboard apply distinguishes hold-remains, failed, pending Host restart a
   assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active/)
 })
 
+test('dashboard renders live-applied and failed dsh outcomes without restart wording', async t => {
+  let dsh = 'applied'
+  // A live apply clears dsh's hold; a failed one keeps it; the raw fallback stages a restart marker.
+  const holds = { applied: 'none', failed: 'model', 'pending-host-restart': 'model' }
+  const h = await dashboardHarness(t, async url => Response.json(url.endsWith('/apply')
+    ? { ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh } }
+    : { ...overview(), pending: { hermes: 'none', pi: 'model', dsh: holds[dsh] } }))
+  const dshLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh'))
+  await h.click('Runtimes'); await h.click('Apply')
+  assert.match(dshLine(), /Active/)
+  assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
+  dsh = 'failed'; await h.click('Apply')
+  assert.match(dshLine(), /Failed/)
+  assert.match(dshLine(), /hold: model/)
+  assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
+  dsh = 'pending-host-restart'; await h.click('Apply')
+  assert.match(dshLine(), /次回Host再起動時に適用されます/)
+})
+
 test('dashboard unreadable mutation responses are unconfirmed, never successful or retried', async t => {
   for (const [button, path, body] of [['ChatGPT にログイン', 'auth/login', '<html>proxy</html>'],
     ['ログアウト', 'auth/logout', '{'], ['Apply', 'apply', '<html>proxy</html>']]) {
