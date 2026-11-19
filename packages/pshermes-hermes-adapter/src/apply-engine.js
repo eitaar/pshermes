@@ -88,6 +88,16 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       try { return await operation() } finally { activeWork-- }
     },
     /**
+     * The same registration for work whose duration the caller ends itself (a stream outliving one
+     * call). Synchronous, so the caller's own lease check and this call cannot be split by an apply.
+     */
+    holdWork() {
+      if (applying) throw Object.assign(new Error(waitMessage), { notDispatched: true })
+      activeWork++
+      let released = false
+      return () => { if (!released) { released = true; activeWork-- } }
+    },
+    /**
      * A setup publication claims the same completion signal an apply does, so work that waits for
      * an apply waits for this too — recovery that boots a stopped backend would otherwise run
      * inside the publication window and the publish would land against a running Hermes.
@@ -185,7 +195,11 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         thisGeneration = piGeneration
         return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh } }
       } catch (error) {
-        return { ok: false, error: error.message, ...(committed || seamLanded ? { committed: true } : {}) }
+        const partial = committed || seamLanded
+        return { ok: false, error: error.message, ...(partial ? { committed: true } : {}),
+          // A refusal before any write is the seam's own answer, in its own words; the dashboard
+          // renders it as a refusal rather than a generic failure. A partial save stays a failure.
+          ...(!partial && refused(error) ? { refused: true } : {}) }
       } finally {
         applying.resolve()
         applying = undefined

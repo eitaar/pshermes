@@ -319,14 +319,16 @@ window.__ModuleLoader__.load({
           let message = ''
           if (!response.ok) {
             // The setup route's refusals are already fixed, owner-facing copies (sign-in, defect,
-            // busy); the publish retry stays available, so the copy is the whole prompt.
-            message = accessError(response.status) || (path === 'setup/publish' && response.status === 409
-              && typeof result.error === 'string' ? result.error : result.committed
+            // busy), and so is a seam refusal of the apply route (another profile's plan, a
+            // namespace edited since it was read); the retry stays available either way.
+            message = accessError(response.status) || (result.committed
               ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
-              : response.status === 409 ? path.startsWith('auth/')
-                ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
-                : '適用できません。実行中の処理が完了してから再試行してください'
-              : '操作を完了できませんでした。入力と状態を確認してください')
+              : response.status === 409 && (path === 'setup/publish' || result.refused) && typeof result.error === 'string'
+                ? result.error
+                : response.status === 409 ? path.startsWith('auth/')
+                  ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
+                  : '適用できません。実行中の処理が完了してから再試行してください'
+                : '操作を完了できませんでした。入力と状態を確認してください')
             if (path === 'auth/login' && response.status === 409) {
               if (result.error === 'Choose an account in the dashboard to sign in.') message = '認証の一覧からログインするアカウントを選んでください'
               if (result.error === 'Sign in with the same account as the selected registration.') message = '選択した登録と同じアカウントでログインしてください'

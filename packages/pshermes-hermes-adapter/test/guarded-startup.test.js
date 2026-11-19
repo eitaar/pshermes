@@ -500,9 +500,13 @@ test('a live dsh apply reports the plan failed when dsh did not adopt the regist
     { message: /dsh registration is missing providers: river/ })
   await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [{ id: 'other' }] }),
     sections), { message: /dsh registration is missing models for river: basic/ })
-  // An empty model list is the adapter failing to resolve a credential, not a missing route.
+  // An empty model list is not proof either way: dsh answers [] for a missing credential exactly as
+  // for a missing route, so a provider with expected models it cannot enumerate stays unverified.
+  await assert.rejects(liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [] }),
+    sections), { message: /dsh registration could not confirm models for river: basic/ })
+  // Nothing to confirm: a provider projected without models is verified by its own registration.
   assert.equal(await liveDshSettingsApply(ctxWith({ listProviders: () => [{ id: 'river' }], listModels: async () => [] }),
-    sections), 'applied')
+    { providers: { river: {} }, default: { provider: 'river', model: 'basic' } }), 'applied')
 })
 
 test('the dsh settings service is resolved per apply rather than injected', async () => {

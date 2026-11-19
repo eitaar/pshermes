@@ -337,7 +337,7 @@ const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'a
 // Fixed per-position allowlists: new fields at any depth fail, even if not named like a credential.
 function allowlistedData(body) {
   const schemas = {
-    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending', 'ready', 'hostRestartRequired'],
+    '': ['error', 'errors', 'ok', 'incomplete', 'committed', 'refused', 'perRuntime', 'registryValid', 'registry', 'auth', 'pending', 'ready', 'hostRestartRequired'],
     ready: ['state', 'defect'],
     registry: ['providers', 'models', 'defaults'],
     'registry.providers.*': ['baseUrl', 'api', 'apiKeyEnv', 'auth', 'enabled', 'native'],

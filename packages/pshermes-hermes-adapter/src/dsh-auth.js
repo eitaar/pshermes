@@ -141,14 +141,30 @@ async function observeResponse(response, request) {
  * Hold refusal for a dsh that needs no managed credential: an API-key-only install has no
  * authority to mount, but a pending hold must still refuse every turn.
  */
-export function installDshHoldGate(ctx, holdGate) {
+export function installDshHoldGate(ctx, holdGate, applyEngine) {
   if (typeof holdGate !== 'function') throw authError('arguments-invalid')
-  const stop = ctx.on('llm/stream', async function* (_options, next) {
-    const hold = await holdGate('dsh')
-    if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
-    yield* next()
+  const stop = ctx.on('llm/stream', async function* (options, next) {
+    const release = holdApplyWork(applyEngine)
+    try {
+      const hold = await holdGate('dsh')
+      if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
+      yield* next()
+    } finally { release?.() }
   })
   ctx.effect(() => () => stop(), 'pshermes-dsh.hold-gate')
+}
+
+/**
+ * A stream is work the apply lease excludes: an apply either refuses it at admission or waits for
+ * its whole duration, so nothing publishes under a stream reading the slice being replaced. Taken
+ * synchronously, before the first await, so the stream's own decision and this registration cannot
+ * be split by an apply starting between them.
+ */
+function holdApplyWork(applyEngine) {
+  try { return applyEngine?.()?.holdWork() } catch (error) {
+    // The same refusal a hold gives its callers, in the engine's own words.
+    throw Object.assign(authError('pending-hold'), { message: error.message })
+  }
 }
 
 /**
@@ -211,7 +227,8 @@ export function installDshManagedKeys(ctx, { environments }) {
 }
 
 /** Private Host integration. Native dsh resolves credentials inside its stream waterfall. */
-export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings, environments }) {
+export function installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings, environments,
+  applyEngine }) {
   if (typeof isAgentLoopRequest !== 'function' || (holdGate !== undefined && !mappings)) throw authError('arguments-invalid')
   const logger = ctx.logger?.('pshermes')
   const credentials = ctx.get('credentials')
@@ -289,13 +306,16 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
   // A getter is read per stream, so a live-applied generation gates without a remount; an install
   // may still hand over a fixed list, which keeps its original meaning.
   const admittedModels = typeof models === 'function' ? models : () => models
-  const stop = ctx.on('llm/stream', async function* (options, next) {
+  const admissionStream = async function* (options, next) {
     if (closed || globalThis.fetch !== managedFetch || ctx.get('credentials') === undefined) throw authError('admission-required')
     const managed = options.provider === 'openai'
-    if (managed && (isAgentLoopRequest(options) !== true || !admittedModels().includes(options.model) || !options.sessionId
+    if (managed && (isAgentLoopRequest(options) !== true || !options.sessionId
       || ctx.get('agents')?.get(options.sessionId)?.status !== 'running')) throw authError('admission-required')
     const hold = await holdGate?.('dsh')
     if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
+    // The model list is a property of the active slice, so it is read inside the lease: an apply
+    // cannot flip the slice between this read and the admission decision it belongs to.
+    if (managed && !admittedModels().includes(options.model)) throw authError('admission-required')
     const scoped = managed && mappings ? await pin(options.sessionId) : authority
     const credential = managed ? await scoped.admit({ signal: options.signal }) : undefined
     const request = { managed, credential, dispatched: false, terminal: false, phase: 'setup' }
@@ -334,6 +354,10 @@ export function installDshAuthentication(ctx, { authority, models, isAgentLoopRe
       try { await active.run(request, () => iterator?.return?.()) }
       finally { if (request.dispatched && !request.terminal) report() }
     }
+  }
+  const stop = ctx.on('llm/stream', async function* (options, next) {
+    const release = holdApplyWork(applyEngine)
+    try { yield* admissionStream(options, next) } finally { release?.() }
   })
   ctx.effect(() => () => {
     closed = true

@@ -71,17 +71,21 @@ export const liveDshSettingsApply = async (ctx, { providers, default: configured
 /**
  * The routes dsh's registry actually serves after the seam write. A resolved replace proves the
  * write, not that dsh adopted it: llm-pi-ai catches a route conflict, logs it and keeps the previous
- * registration, so the registry itself has to read back. An empty model list is the adapter saying
- * it could not resolve a credential, not that the route is gone, so only a non-empty list is judged.
+ * registration, so the registry itself has to read back. An empty model list is NOT proof of either
+ * outcome -- dsh answers `[]` for a missing credential as readily as for a missing route -- so a
+ * provider whose expected models cannot be enumerated is unverified, and unverified keeps the hold.
  */
 async function verifyDshRegistration(llm, providers) {
   const registered = new Set((llm?.listProviders?.() ?? []).map(provider => provider.id))
   const missing = Object.keys(providers).filter(provider => !registered.has(provider))
   if (missing.length) throw new Error(`Model configuration: dsh registration is missing providers: ${missing.join(', ')}`)
   for (const [provider, body] of Object.entries(providers)) {
+    const expected = (body.models ?? []).map(model => model.id)
+    // Nothing to confirm: the plan projects the provider without models, so its presence is the claim.
+    if (!expected.length) continue
     const listed = new Set((await llm.listModels(provider)).map(model => model.id))
-    if (listed.size === 0) continue
-    const lacking = (body.models ?? []).map(model => model.id).filter(id => !listed.has(id))
+    if (!listed.size) throw new Error(`Model configuration: dsh registration could not confirm models for ${provider}: ${expected.join(', ')}`)
+    const lacking = expected.filter(id => !listed.has(id))
     if (lacking.length) throw new Error(`Model configuration: dsh registration is missing models for ${provider}: ${lacking.join(', ')}`)
   }
 }
@@ -123,6 +127,9 @@ export async function apply(ctx, config = {}) {
   // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
   if (readiness.state === 'stale') await raiseStartupDrift(registryDirectory)
   const pendingHold = harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
+  // Declared before any listener consults it: a stream or apply arriving mid-mount must read
+  // `undefined` (no lease yet), not hit an uninitialized binding. Assigned where the engine mounts.
+  let applyEngine
   // Every admission shares one gate, dsh's included: an apply in flight refuses new work instead of
   // letting it read the slice it is about to replace. Resolved late, because the engine needs the
   // snapshot and the snapshot needs this mount.
@@ -156,7 +163,9 @@ export async function apply(ctx, config = {}) {
       // A hold refuses streams, not credential resolution, so a stale mount must not be able to
       // answer an unadopted key through the override: no projection means no central answer.
       installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings,
-        environments: readiness.state === 'active' ? dshEnvironment : undefined })
+        environments: readiness.state === 'active' ? dshEnvironment : undefined,
+        // Resolved per stream: the engine mounts after this install.
+        applyEngine: () => applyEngine })
       ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
       dshGated = true
     }
@@ -167,7 +176,7 @@ export async function apply(ctx, config = {}) {
   const dshKeysProjected = Object.keys(snapshot.activeFor('dsh').dshEnvironment).length > 0
   if (!dshGated && readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
   // An install with no managed credential has no authority hook, so its holds need their own listener.
-  if (!dshGated) installDshHoldGate(ctx, holdGate)
+  if (!dshGated) installDshHoldGate(ctx, holdGate, () => applyEngine)
   const piConfig = config.pi
   config = { ...config, get pi() {
     const current = snapshot.current
@@ -198,7 +207,7 @@ export async function apply(ctx, config = {}) {
   const pendingAtStartup = table => new Set(table.entries().filter(([, row]) => row.pending).map(([id]) => id))
   const inheritedHermes = pendingAtStartup(mappings)
   const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
-  const applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
+  applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
     deps: { liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan,
       // Admission hooks install at boot only; a Host that booted without any managed dsh model has
       // no gate, and nothing here may fabricate one mid-apply.

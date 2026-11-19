@@ -639,6 +639,23 @@ test('dashboard renders live-applied and failed dsh outcomes without restart wor
   assert.match(dshLine(), /次回Host再起動時に適用されます/)
 })
 
+test('dashboard shows the refusal wording of an apply refused before writing for an apply refused before writing', async t => {
+  const refusal = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
+  const h = await dashboardHarness(t, async url => url.endsWith('/apply')
+    ? Response.json({ error: refusal, refused: true }, { status: 409 })
+    : Response.json(overview()))
+  await h.click('Runtimes'); await h.click('Apply')
+  assert.match(textOf(h.render()), new RegExp(refusal.replace(/[.]/g, '\.')))
+  assert.doesNotMatch(textOf(h.render()), /適用できません/)
+  assert.doesNotMatch(textOf(h.render()), /変更の一部が保存された/)
+  // Only the apply route's own refusals are rendered verbatim; a bare 409 keeps the busy copy.
+  const busy = await dashboardHarness(t, async url => url.endsWith('/apply')
+    ? Response.json({ error: 'Managed runtimes must be idle before applying configuration' }, { status: 409 })
+    : Response.json(overview()))
+  await busy.click('Runtimes'); await busy.click('Apply')
+  assert.match(textOf(busy.render()), /適用できません。実行中の処理が完了してから再試行してください/)
+})
+
 test('dashboard discloses a live apply that landed one namespace as a partial save, not a refusal', async t => {
   // The seam wrote llm-pi-ai before failing on agent-default-model; the answer says so via committed.
   const h = await dashboardHarness(t, async url => url.endsWith('/apply')

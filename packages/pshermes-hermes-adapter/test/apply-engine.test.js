@@ -7,6 +7,7 @@ import { createApplyEngine, firstPublishError } from '../src/apply-engine.js'
 import { readPending, setPending } from '../src/pending-holds.js'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
+import { installDashboardService } from '../src/dashboard-service.js'
 import { stringify } from 'yaml'
 
 async function fixture(t, overrides = {}) {
@@ -312,7 +313,9 @@ test('apply engine surfaces a settings revision conflict as a refusal, not a cra
   } })
   const before = await readPending(f.directory)
   const current = f.snapshot.current
-  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'settings namespace "llm-pi-ai" changed since it was read' })
+  // Nothing was written, so the engine marks this a refusal rather than a failure: the dashboard
+  // answers 409 with the seam's own words instead of a generic 400.
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'settings namespace "llm-pi-ai" changed since it was read', refused: true })
   assert.deepEqual(await readPending(f.directory), before)
   assert.equal(f.snapshot.current, current)
   assert.deepEqual(f.calls, ['prepare'], 'a refused conflict publishes nothing')
@@ -327,6 +330,8 @@ test('apply engine discloses a first replace that landed before a conflict refus
   const result = await f.engine.requestApply()
   assert.equal(result.ok, false)
   assert.equal(result.committed, true, 'dsh already serialized the first namespace into its own profile')
+  // A landed write is a partial save, never a refusal: the dashboard must keep its 500 + warning.
+  assert.equal(result.refused, undefined)
   assert.deepEqual(f.calls, ['prepare'], 'still nothing published raw')
   assert.equal((await readPending(f.directory)).holds.dsh, 'credential', 'the consumed hold stands')
 })
@@ -557,4 +562,37 @@ test('apply keeps serving a configuration that was already published', async t =
     hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart',
   } })
   assert.deepEqual(calls, ['publish'])
+})
+
+// I4/I6: the engine's refusal/partial distinction only matters if it survives the real route and the
+// client's copy. Mount the actual dashboard route over this fixture instead of asserting flags.
+async function mountedApply(t, overrides) {
+  const f = await fixture(t, overrides)
+  const registered = new Map()
+  installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) { registered.set(route.path, route) } } } },
+    { directory: f.directory, applyEngine: f.engine }, { createAuth: async () => assert.fail('no auth route requested') })
+  const response = await registered.get('/api/pshermes/dashboard/apply').fetch(new Request('http://localhost/api/pshermes/dashboard/apply', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }))
+  return { f, status: response.status, body: await response.json() }
+}
+
+test('dashboard apply route answers a pre-write settings conflict as a 409 refusal in the seam words', async t => {
+  const conflict = 'settings namespace "llm-pi-ai" changed since it was read'
+  const { f, status, body } = await mountedApply(t, { liveDshApply: async () => {
+    throw Object.assign(new Error(conflict), { code: 'SETTINGS_CONFLICT' })
+  } })
+  assert.equal(status, 409)
+  assert.deepEqual(body, { error: conflict, refused: true })
+  assert.equal((await readPending(f.directory)).holds.dsh, 'credential', 'the refused apply kept its hold')
+  assert.equal(f.snapshot.current.hermesEnvironment.KEY, 'old', 'and published nothing')
+})
+
+test('dashboard apply route still answers a landed-then-failed settings conflict as a 500 partial save', async t => {
+  const { status, body } = await mountedApply(t, { liveDshApply: async () => {
+    throw Object.assign(new Error('settings namespace "agent-default-model" changed since it was read'),
+      { code: 'SETTINGS_CONFLICT', landed: true })
+  } })
+  assert.equal(status, 500, 'a landed write is a failure, never a refusal')
+  assert.deepEqual(body, { error: 'Configuration operation failed. Check the configuration and try again.', committed: true })
+  assert.equal(body.refused, undefined)
 })

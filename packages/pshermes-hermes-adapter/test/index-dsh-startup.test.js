@@ -330,6 +330,27 @@ test('index dsh startup sends a signed-out chatgpt install to the dashboard', as
   assert.deepEqual(services.map(deps => deps.ready), [{ state: 'uninitialized' }])
 })
 
+test('a dsh listener registered mid-mount reads no lease yet instead of a dead binding', async t => {
+  const f = await fixture(t)
+  // The managed listener registers before the engine exists. Its closure must see `undefined` and
+  // fall through to the persisted hold; a `let` initialized later would throw instead.
+  const atRegistration = []
+  let services
+  await start(t, f.directory, {
+    installDshAuthentication: async (ctx, options) => {
+      const { holdGate } = options
+      atRegistration.push({ engine: options.applyEngine(), hold: await holdGate('dsh') })
+      installDshAuthentication(ctx, options)
+    },
+    installDashboardService: (_ctx, deps) => { services = deps.applyEngine },
+  })
+  assert.equal(atRegistration.length, 1)
+  assert.equal(atRegistration[0].engine, undefined, 'no lease exists while the mount is still wiring')
+  // The gate answered from persisted state rather than throwing on the not-yet-assigned binding.
+  assert.deepEqual(atRegistration[0].hold, { kind: 'model', message: 'モデル構成の適用待ちです' })
+  assert.equal(typeof services.requestApply, 'function', 'the same getter resolves the mounted engine')
+})
+
 test('installed apply lease is shared by Hermes, Pi and dsh admissions, never legacy mounts', async t => {
   const f = await fixture(t)
   const services = [], mounts = [], captures = []

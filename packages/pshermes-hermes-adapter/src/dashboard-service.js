@@ -209,8 +209,12 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
   const resultResponse = (result, applying = false) => {
     if (!result.ok) {
       const busy = applying && [applyRunningError, applyBusyError].includes(result.error)
-      return respond({ error: busy ? result.error : 'Configuration operation failed. Check the configuration and try again.',
-        ...(result.committed ? { committed: result.committed } : {}) }, result.committed ? 500 : busy ? 409 : 400)
+      // A refusal before any write is the seam's own answer (another profile's plan, a namespace
+      // edited since it was read): the same 409 and the same words Setup would use. A partial save
+      // stays a 500 failure, because something was written.
+      return respond({ error: busy || result.refused ? result.error : 'Configuration operation failed. Check the configuration and try again.',
+        ...(result.committed ? { committed: result.committed } : {}), ...(result.refused ? { refused: true } : {}) },
+      result.committed ? 500 : busy || result.refused ? 409 : 400)
     }
     return respond({ ok: true, ...(result.incomplete !== undefined ? { incomplete: result.incomplete } : {}),
       ...(result.committed !== undefined ? { committed: result.committed } : {}),
