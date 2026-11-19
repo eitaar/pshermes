@@ -1054,6 +1054,39 @@ for (const change of ['before switch', 'during switch']) {
   })
 }
 
+// Issue #96: a never-prompted session has no persisted sessions row, so Hermes's in-place switch
+// leaves active_list naming the creation model until the first prompt seals it. That is expected
+// behaviour, not evidence of a failed switch -- the acknowledgement is what confirms this one.
+test('a Hermes model change on a never-prompted session is confirmed by its acknowledgement', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  // `stuckModelSwitch`: the switch is acknowledged and applied in place, but the live row keeps the
+  // creation model -- exactly the state the issue reports for a session that never ran a prompt.
+  const h = await host(state(), { nativeInfo: modelRoute, stuckModelSwitch: true }, { modelRoute })
+  try {
+    await h.readSettings()
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'high' })
+    assert.equal(h.shared.modelRoute.model, 'other', 'the view follows the acknowledged switch')
+    assert.equal((await h.readSettings()).model, 'other')
+    assert.equal(h.shared.effort, 'high', 'the reasoning follow-up still runs for the skipped readback')
+  } finally { await h.dispose() }
+})
+
+// The other half of the same line: once the session has messages its row is persisted, so a row that
+// still names the creation model is exactly the failed switch it always was.
+test('a Hermes model change on a prompted session still requires the live row to match', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), { nativeInfo: modelRoute, stuckModelSwitch: true }, { modelRoute })
+  try {
+    h.agent.followup(message('seal the session'))
+    await tick()
+    h.complete()
+    await h.agent.whenIdle()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    assert.equal((await h.readSettings()).model, 'chosen', 'the view keeps the model it actually ran')
+  } finally { await h.dispose() }
+})
+
 test('Hermes refuses an unconfirmed expensive model, a deferral and an unapplied switch', async () => {
   const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
   for (const [overrides, pattern] of [

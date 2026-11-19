@@ -635,7 +635,9 @@ window.__ModuleLoader__.load({
               signal: AbortSignal.timeout(30_000),
             })
             const result = await response.json()
-            if (!response.ok) throw new Error(result.error ?? 'モデルを変更できませんでした')
+            // 503 carries `reason` for diagnosis; the owner cannot act on a refusal it cannot read.
+            if (!response.ok) throw new Error(result.error === undefined ? 'モデルを変更できませんでした'
+              : [result.error, result.reason].filter(part => typeof part === 'string' && part).join(' — '))
             current = { ...(result.selected ?? { model: entry.model, provider: entry.provider }) }
             directory.syncInputs?.()
             return { ok: true, value: { selected: current } }

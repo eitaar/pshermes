@@ -517,6 +517,39 @@ for (const [answer, ok, pattern] of [[{ selected: { model: 'luna', provider: 'no
     assert.deepEqual(h.started, [], 'no harness session is started')
     h.dispose()
   })
+
+// Issue #96: the 503 already carries `reason`. Without it the owner sees "could not confirm" and
+// has nothing to act on, so the diagnosis must reach the same message the picker shows.
+test('composer model selection surfaces the server reason behind a 503', async () => {
+  const id = 'session-pshermes-hermes-owned'
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
+  async url => {
+    if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+      { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+      { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    ] })
+    if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+    if (url === '/api/pshermes/hermes/model') return Response.json({
+      error: 'Could not confirm the hermes model; the view keeps its native model',
+      reason: 'Hermes model change was not confirmed' }, { status: 503 })
+    throw new Error(`Unexpected request ${url}`)
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  const result = await directory.sessions.selectModel({ sessionId: id, model: 'luna', provider: 'nous' })
+  assert.equal(result.ok, false)
+  // Both halves reach the owner: the fixed copy, and the reason this one failed.
+  assert.match(result.error.message, /Could not confirm the hermes model/)
+  assert.match(result.error.message, /Hermes model change was not confirmed/)
+  h.dispose()
+})
 }
 
 const overview = () => ({ registryValid: true, incomplete: [{ providerId: 'new', secretEnv: 'NEW_KEY' }],

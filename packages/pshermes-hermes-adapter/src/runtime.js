@@ -659,9 +659,19 @@ export function createRuntime(ctx, config, deps, emit) {
         if (reply?.deferred === true) throw new Error('Hermes deferred the model change; no change was made')
         // Read the live session back: the acknowledgement is not the effective model.
         // No matching live row, or one that names another model, is not evidence of the switch.
+        //
+        // Except on a never-prompted session: it has no persisted sessions row yet, so Hermes's own
+        // marker write FK-fails (a harmless upstream WARNING) and active_list keeps naming the
+        // creation model until the first prompt seals the session. A row that still names the model
+        // this session was running BEFORE the switch is that in-place switch -- the one Hermes logged
+        // as 'Model switched in-place' -- and not evidence of a failed one; the acknowledgement above
+        // plus that log semantics is what confirms it. `settings.model` is the previous model: the
+        // runtime's record of the native's own last report (session.create, resume, session.info).
+        // Every other gate still applies, and no row at all or a row naming a third model stays a refusal.
         const live = await gateway.request('session.active_list', {})
         const row = (live?.sessions ?? []).find(item => item?.id === nativeSessionId || item?.session_key === nativeStoredId)
-        if (row?.model !== model) throw new Error('Hermes model change was not confirmed')
+        const unsealedSwitch = before.messages.length === 0 && settings !== undefined && row?.model === settings.model
+        if (row?.model !== model && !unsealedSwitch) throw new Error('Hermes model change was not confirmed')
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')
         // Hermes already runs this model: the view follows it before the fallible reasoning step,
