@@ -646,6 +646,9 @@ export function createRuntime(ctx, config, deps, emit) {
           throw new Error('Hermes history is unverified or changed; reconciliation required before changing model')
         }
         // The provider travels in the value: Hermes reads it from there, and keeps the change session-scoped.
+        // Snapshot the model this session runs BEFORE the switch: a session.info arriving during the
+        // config.set await would otherwise rewrite `settings` and become the baseline the readback compares.
+        const previousModel = typeof settings?.model === 'string' && settings.model ? settings.model : undefined
         const reply = await gateway.request('config.set', { key: 'model', session_id: nativeSessionId,
           value: `${model} --provider ${provider} --session`,
           confirm_expensive_model: selection.confirmExpensive === true })
@@ -665,12 +668,13 @@ export function createRuntime(ctx, config, deps, emit) {
         // creation model until the first prompt seals the session. A row that still names the model
         // this session was running BEFORE the switch is that in-place switch -- the one Hermes logged
         // as 'Model switched in-place' -- and not evidence of a failed one; the acknowledgement above
-        // plus that log semantics is what confirms it. `settings.model` is the previous model: the
-        // runtime's record of the native's own last report (session.create, resume, session.info).
+        // plus that log semantics is what confirms it. `previousModel` is that pre-switch model, snapshotted
+        // before any await, so a mid-flight session.info cannot rewrite what this guard compares; an
+        // unestablished (absent, null or empty) previous model disables the exception entirely.
         // Every other gate still applies, and no row at all or a row naming a third model stays a refusal.
         const live = await gateway.request('session.active_list', {})
         const row = (live?.sessions ?? []).find(item => item?.id === nativeSessionId || item?.session_key === nativeStoredId)
-        const unsealedSwitch = before.messages.length === 0 && settings !== undefined && row?.model === settings.model
+        const unsealedSwitch = before.messages.length === 0 && previousModel !== undefined && row?.model === previousModel
         if (row?.model !== model && !unsealedSwitch) throw new Error('Hermes model change was not confirmed')
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')

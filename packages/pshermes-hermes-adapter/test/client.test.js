@@ -517,6 +517,7 @@ for (const [answer, ok, pattern] of [[{ selected: { model: 'luna', provider: 'no
     assert.deepEqual(h.started, [], 'no harness session is started')
     h.dispose()
   })
+}
 
 // Issue #96: the 503 already carries `reason`. Without it the owner sees "could not confirm" and
 // has nothing to act on, so the diagnosis must reach the same message the picker shows.
@@ -550,7 +551,6 @@ test('composer model selection surfaces the server reason behind a 503', async (
   assert.match(result.error.message, /Hermes model change was not confirmed/)
   h.dispose()
 })
-}
 
 const overview = () => ({ registryValid: true, incomplete: [{ providerId: 'new', secretEnv: 'NEW_KEY' }],
   auth: { state: 'signed-out', active: null, registrations: [] }, pending: { hermes: 'model', pi: 'credential', dsh: 'model' },

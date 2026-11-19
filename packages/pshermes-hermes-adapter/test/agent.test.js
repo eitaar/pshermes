@@ -80,7 +80,10 @@ async function host(shared = state(), overrides = {}, config = {}) {
       if (method === 'session.active_list') {
         if (overrides.missingActiveSession) return { sessions: [] }
         return { sessions: [{ id: 'live-' + shared.serial,
-          session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1', model: shared.model ?? overrides.nativeInfo?.model,
+          session_key: shared.mapping.get(sessionId)?.storedId ?? 'stored-1',
+          // `rowModel` is honoured even when null: the null/absent previous-model case needs an
+          // explicitly model-less live row, which `??` would silently replace.
+          model: 'rowModel' in shared ? shared.rowModel : shared.model ?? overrides.nativeInfo?.model,
           running: false }] }
       }
       if (method === 'session.interrupt') {
@@ -156,6 +159,8 @@ async function host(shared = state(), overrides = {}, config = {}) {
   })
   return { ...handle, shared, registry, notifications,
     delta: text => emit('message.delta', { text }),
+    // A native report arriving mid-flight, exactly as the gateway delivers one.
+    nativeInfo: info => emit('session.info', info, 'live-' + shared.serial),
     complete(text = 'done', usage = { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 }) {
       shared.rows.push({ row_id: shared.rows.length + 1, role: 'assistant', text })
       // The real gateway always attaches session-cumulative usage here.
@@ -1064,16 +1069,50 @@ test('a Hermes model change on a never-prompted session is confirmed by its ackn
   const h = await host(state(), { nativeInfo: modelRoute, stuckModelSwitch: true }, { modelRoute })
   try {
     await h.readSettings()
-    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
-    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'high' })
+    // `medium` differs from the creation effort: a skipped applyReasoning would leave `high` here.
+    const selected = await h.setModel({ model: 'other', provider: 'p', efforts: ['high', 'medium'],
+      reasoningEffort: 'medium' })
+    assert.deepEqual(selected, { model: 'other', provider: 'p', reasoningEffort: 'medium' })
     assert.equal(h.shared.modelRoute.model, 'other', 'the view follows the acknowledged switch')
     assert.equal((await h.readSettings()).model, 'other')
-    assert.equal(h.shared.effort, 'high', 'the reasoning follow-up still runs for the skipped readback')
+    assert.equal(h.shared.effort, 'medium', 'the reasoning follow-up really ran for the skipped readback')
   } finally { await h.dispose() }
 })
 
-// The other half of the same line: once the session has messages its row is persisted, so a row that
-// still names the creation model is exactly the failed switch it always was.
+// The exception compares against the model established BEFORE the switch. A native report that lands
+// mid-flight (session.info) must not become that baseline, or a row naming a model that never ran as
+// the previous one would be accepted as this switch's in-place outcome.
+test('a model report landing mid-switch cannot stand in for the previous model', async () => {
+  const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
+  const h = await host(state(), {
+    nativeInfo: modelRoute,
+    // The row names a third model: neither the established previous model nor the requested one.
+    stuckModelSwitch: true,
+    onModelSwitch: () => { h.shared.rowModel = 'third'; h.nativeInfo({ model: 'third', provider: 'p' }) },
+  }, { modelRoute })
+  try {
+    await h.readSettings()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    // The mid-flight report legitimately changes what the runtime observes; what matters is that the
+    // unconfirmed pick is not adopted.
+    assert.notEqual((await h.readSettings()).model, 'other', 'the view never adopts the unconfirmed pick')
+  } finally { await h.dispose() }
+})
+
+// A missing or invalid native model is recorded as null, so an unestablished previous model must
+// never satisfy the exception against a likewise-modelless row: no previous state means no evidence.
+test('a never-prompted switch with no established previous model is still refused', async () => {
+  const shared = state()
+  shared.rowModel = null
+  // No native model was ever reported, so the runtime has no previous model to compare against.
+  const h = await host(shared, { nativeInfo: {}, stuckModelSwitch: true })
+  try {
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
+    assert.notEqual((await h.readSettings()).model, 'other', 'the view never adopts the unconfirmed pick')
+  } finally { await h.dispose() }
+})
+
+
 test('a Hermes model change on a prompted session still requires the live row to match', async () => {
   const modelRoute = { model: 'chosen', provider: 'p', reasoningEffort: 'high' }
   const h = await host(state(), { nativeInfo: modelRoute, stuckModelSwitch: true }, { modelRoute })
