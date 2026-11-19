@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { parse, parseDocument, stringify } from 'yaml'
-import { prepareModelConfiguration, publishModelConfiguration, environment, dshSettingsSections, hasNonVolatileDshDrift } from '../src/model-configuration.js'
+import { prepareModelConfiguration, publishModelConfiguration, environment, dshSettingsSections, hasNonVolatileDshDrift, ownershipManifestName } from '../src/model-configuration.js'
 import { validateRegistry } from '../src/model-registry.js'
 import { readinessOf } from '../src/readiness.js'
 import { validateNativeConfiguration } from '../src/native-model-validation.js'
@@ -411,6 +411,56 @@ test('hasNonVolatileDshDrift is false after a pure settings-seam write and true 
   assert.match(dshWrite(taggedName).before, /!!js/)
   assert.doesNotMatch(dshWrite(taggedName).content, /!!js/)
   assert.equal(hasNonVolatileDshDrift(taggedName), true)
+})
+
+/**
+ * A real first-publication plan: the adapter row is already on disk with exact non-volatile rows
+ * (as `dsh plugin add` leaves it) while no ownership manifest exists yet, so a registry edit can
+ * show up as a volatile-only dsh difference.
+ */
+async function firstPublicationPlan(f) {
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  await rm(join(f.directory, ownershipManifestName))
+  f.registry.providers.second = { baseUrl: 'https://second.invalid/v1', api: 'openai-completions', apiKeyEnv: 'SECOND_KEY' }
+  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other' }
+  f.registry.defaults.dsh = 'second/other'
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nSECOND_KEY=second-secret\n', { mode: 0o600 })
+  return prepareModelConfiguration(f.directory)
+}
+
+test('hasNonVolatileDshDrift is false for a first publication that changes only the volatile namespaces', async t => {
+  const f = await fixture(t)
+  const plan = await firstPublicationPlan(f)
+  assert.equal(plan.writes.find(write => write.file.endsWith(ownershipManifestName)).before, undefined)
+  assert.notEqual(dshWrite(plan).before, undefined)
+  assert.notEqual(dshWrite(plan).content, dshWrite(plan).before)
+  // The whole difference is what the settings seam carries, so a first Setup can apply live.
+  assert.deepEqual(dshSettingsSections(plan).default, { provider: 'second', model: 'other' })
+  assert.deepEqual(Object.keys(dshSettingsSections(plan).providers), ['river', 'second'])
+  assert.equal(hasNonVolatileDshDrift(plan), false)
+})
+
+test('hasNonVolatileDshDrift keeps a first publication without a profile file on the raw path', async t => {
+  const f = await fixture(t)
+  const plan = await firstPublicationPlan(f)
+  // prepareModelConfiguration requires the profile file, so the absent-profile write is the plan
+  // shape the seam consumer must still judge as drift rather than as an unchanged volatile row.
+  const withoutProfile = { ...plan, writes: plan.writes.map(write => write.file === plan.targets.dsh ? { ...write, before: undefined } : write) }
+  assert.equal(hasNonVolatileDshDrift(withoutProfile), true)
+})
+
+test('hasNonVolatileDshDrift keeps a first publication with a changed non-volatile row on the raw path', async t => {
+  const f = await fixture(t)
+  const plan = await firstPublicationPlan(f)
+  const movedRegistry = editedDshBefore(plan, document => dshRow(document, 'pshermes-hermes-adapter')
+    .setIn(['config', 'modelRegistryDir'], document.createNode('/elsewhere/central')))
+  assert.equal(hasNonVolatileDshDrift(movedRegistry), true)
+  const withoutManagedDefault = editedDshBefore(plan, document => {
+    document.contents.items = document.contents.items.filter(item =>
+      !item?.get?.('insert', true)?.items?.some(entry => entry?.get?.('id') === 'pshermes-managed-default'))
+  })
+  assert.equal(hasNonVolatileDshDrift(withoutManagedDefault), true)
 })
 
 test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {
