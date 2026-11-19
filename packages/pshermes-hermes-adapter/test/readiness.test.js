@@ -100,6 +100,25 @@ test('an unparsable dsh profile is stale rather than a raw error', async t => {
     { state: 'stale' })
 })
 
+// A tag is part of the row: a literal and a same-text !!js expression are different configurations,
+// and toJS() would erase exactly that difference.
+test('a dsh row whose literal became a same-text !!js expression is stale', async t => {
+  const f = await fixture(t)
+  const compare = async (content, before) => {
+    const plan = { targets: { dsh: f.dsh }, registry: { providers: {} }, writes: [{ file: f.dsh, content, before }] }
+    return (await readinessOf({ modelRegistryDir: f.directory }, { prepare: async () => plan, env: {} })).state
+  }
+  const literal = '- id: pshermes-hermes-adapter\n  disabled: true\n'
+  const tagged = '- id: pshermes-hermes-adapter\n  disabled: !!js true\n'
+  assert.equal(await compare(tagged, literal), 'stale', 'a tag is a meaning, not formatting')
+  assert.equal(await compare(literal, tagged), 'stale', 'and the difference is symmetric')
+  // An unchanged tagged row is not drift: dsh's own expressions are legitimate profile content.
+  assert.equal(await compare(tagged, tagged), 'active')
+  // A live Apply serializes the profile itself, so quoting, key order and comments stay accepted.
+  assert.equal(await compare('- id: pshermes-hermes-adapter\n  disabled: !!js true\n  config: {x: alpha, y: 2}\n',
+    '# owner note\n- config: {y: 2, x: "alpha"} # inline\n  id: pshermes-hermes-adapter\n  disabled: !!js true\n'), 'active')
+})
+
 // yaml records syntax errors without throwing and toJS still converts the recovered nodes, so a
 // truncated profile can recover to the same value as a well-formed one; corruption is not equality.
 test('a corrupt but recoverable dsh profile is stale, not equal by its recovered value', async t => {

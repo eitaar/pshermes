@@ -1,8 +1,8 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { parseDocument } from 'yaml'
+import { parseDocument, isMap, isSeq } from 'yaml'
 import { createCentralAuth } from './central-auth.js'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { defect } from './model-registry.js'
@@ -26,31 +26,53 @@ function defectText(location, message) {
 }
 
 /**
- * Equal meaning in different bytes: a live Apply lets dsh serialize its own profile, so its formatting
- * is not drift. Only meaning matters here; the tag-sensitive comparison is the drift detector's job.
- * A parse the reader itself calls malformed is not meaning: yaml records those errors and `toJS` would
- * still convert the recovered nodes, letting truncated bytes compare equal to a well-formed profile.
- * Tag warnings are not errors and stay accepted — dsh's `!!js` values are legitimate profile content.
+ * Equal meaning in different bytes: a live Apply lets dsh serialize its own profile, so its formatting,
+ * quoting and key order are not drift. A tag IS the meaning — a literal and a same-text `!!js`
+ * expression are different rows — so every node's tag travels with its value instead of being dropped
+ * by `toJS`. A parse the reader itself calls malformed is not meaning: yaml records those errors and
+ * the recovered nodes would still convert, letting truncated bytes compare equal to a whole profile.
  */
 const sameYamlMeaning = (left, right) => {
-  const meaning = source => {
+  const comparable = source => {
     const document = parseDocument(source)
     // Malformed is never a meaning, and a sentinel would compare equal to itself for two bad inputs.
     if (document.errors.length) throw document.errors[0]
-    return document.toJS({ maxAliasCount: 0 })
+    return comparableNode(document.contents)
   }
-  try { return isDeepStrictEqual(meaning(left), meaning(right)) } catch { return false }
+  try { return isDeepStrictEqual(comparable(left), comparable(right)) } catch { return false }
+}
+
+/** Tag, then value, then key order-independent children; an alias compares as the name it repeats. */
+function comparableNode(node) {
+  if (isSeq(node)) return ['seq', node.tag ?? null, node.items.map(comparableNode)]
+  if (isMap(node)) {
+    const pairs = node.items.map(pair => [comparableNode(pair.key), comparableNode(pair.value)])
+    return ['map', node.tag ?? null, pairs.sort(([left], [right]) => {
+      const a = JSON.stringify(left), b = JSON.stringify(right)
+      return a === b ? 0 : a < b ? -1 : 1
+    })]
+  }
+  return ['scalar', node?.tag ?? null, node?.toJSON?.() ?? null]
 }
 
 /** Only the defect channel's own text reaches the dashboard; raw parser errors never do. */
 const sanitizedDefect = error => error?.message?.startsWith('Model configuration: ')
   ? error.message : defectText('readiness', 'cannot prepare the model configuration')
 
-/**
- * The defect that says the location itself is unclassifiable, so no store may be opened on it.
+/** A defect that says the location itself is unclassifiable, so no store may be opened on it.
  * Shared so the service recognizes it without matching the text privately.
  */
 export const absoluteDirectoryDefect = defectText('readiness', 'configuration directory must be absolute')
+
+/** The same file named two ways; Windows paths are case-insensitive. */
+export const sameLocation = (left, right) => process.platform === 'win32'
+  ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right)
+
+/**
+ * Refusal for a plan whose dsh target is not the profile this Host is running: the settings seam
+ * persists to the running profile, so publishing a plan aimed elsewhere would rewrite foreign rows.
+ */
+export const foreignProfileRefusal = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
 
 /**
  * The native Hermes home this machine serves. A projection aimed anywhere else would configure a
