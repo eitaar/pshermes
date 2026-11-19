@@ -41,10 +41,13 @@ no settings service (it resolves only on a profile-backed boot), and when the pl
 projects only one of the two namespaces — the ordinary live path requires both. Files are
 a separate matter from adoption: the live path publishes every other write at once,
 `generated/dsh.env` included, and skips only the dsh profile file, which dsh serializes
-itself; the new bytes reach dsh's credential answers once the apply activates the slice,
-because publication alone moves nothing. Verified by test only: the suite is green at 1198
-tests / 1039 pass / 0 fail / 159 skipped, and no live-browser confirmation of the flow has
-been run for this slice.
+itself; the new bytes reach dsh's credential answers only when three things hold together —
+the projection-reading override was installed at boot (an Active mount installs one; a stale
+mount mounts its admission gate without the projection and answers no central key, so there
+the bytes resolve nothing until the restart), the apply cleared that generation's dsh hold,
+and the apply activated the slice. Publication alone never resolves anything. Verified by
+test only: the suite is green at 1198 tests / 1039 pass / 0 fail / 159 skipped, and no
+live-browser confirmation of the flow has been run for this slice.
 
 ## dsh-web-only startup (2026-11-18)
 
