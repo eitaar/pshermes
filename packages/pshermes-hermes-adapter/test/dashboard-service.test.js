@@ -579,6 +579,29 @@ test('dashboard setup publish keeps the raw path when a non-volatile dsh row dri
   assert.notEqual(pending.dshActivation, undefined, 'the raw publication stages its restart evidence')
 })
 
+// A route lives for the whole mount, so a later Setup request can see the rows an earlier raw
+// publication wrote. That earlier publication was never adopted by this Host: its marker is the
+// evidence, and a live seam write now would clear it while the owner still waits on the restart.
+test('dashboard setup publish keeps the restart pending a raw publication already staged', async t => {
+  const seams = []
+  const f = await liveSetupFixture(t, { deps: {
+    firstPublishLiveApply: async () => { seams.push('seam'); return 'applied' },
+  } })
+  const drifted = f.dshProjected.replace(/modelRegistryDir: .*/, 'modelRegistryDir: /elsewhere/central')
+  await fs.writeFile(join(f.directory, 'dsh.yml'), drifted)
+  assert.deepEqual((await f.request('setup/publish')).body,
+    { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true }, 'the drifted first request publishes raw')
+  const staged = await readPending(f.directory)
+  assert.notEqual(staged.dshActivation, undefined)
+  // No restart happened, and the raw publication just wrote the projection: the second request now
+  // sees exact on-disk rows, which is exactly what the drift guard alone would admit.
+  const second = await f.request('setup/publish')
+  assert.deepEqual(seams, [], 'an unadopted raw publication owns the restart: the seam never runs')
+  assert.deepEqual(second.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true },
+    'the second request cannot promise what the standing marker still waits on')
+  assert.deepEqual(await readPending(f.directory), staged, 'the marker the owner is waiting on survives')
+})
+
 test('dashboard setup publish keeps the raw path for a chatgpt-referencing first publication', async t => {
   const seams = []
   // The dsh default stays on the ChatGPT route: admission hooks only install at boot, so a live
@@ -591,6 +614,27 @@ test('dashboard setup publish keeps the raw path for a chatgpt-referencing first
   assert.deepEqual(response.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
   assert.deepEqual(seams, [], 'a ChatGPT plan waits for the boot-time admission hooks')
   assert.notEqual((await readPending(f.directory)).dshActivation, undefined)
+})
+
+test('dashboard setup publish reports a failed live seam without a rawer publication behind it', async t => {
+  // `landed` means the seam serialized dsh's own bytes before it failed (index.js:58-66), so the
+  // seam-owned profile is not asserted here: only that nothing else published and no hold was staged.
+  const f = await liveSetupFixture(t, { deps: {
+    firstPublishLiveApply: async () => { throw Object.assign(new Error('boom'), { landed: true }) },
+  } })
+  const failed = await f.request('setup/publish', {}, 500)
+  assert.deepEqual(failed.body, { error: setupPublication }, 'a non-refusal seam error keeps the publication copy')
+  assert.equal('refused' in failed.body, false, 'a seam failure is not the owner refusing')
+  // Indoor state: the manifest, the pi and hermes projections were never published.
+  assert.equal(await fs.readFile(join(f.directory, 'hermes', 'config.yaml'), 'utf8').catch(() => null), null)
+  assert.equal(await fs.readFile(join(f.directory, 'pi', 'models.json'), 'utf8').catch(() => null), null)
+  assert.equal(await fs.readFile(join(f.directory, '.pshermes-model-ownership.json'), 'utf8').catch(() => null), null,
+    'no ownership manifest: the remaining raw publication never ran')
+  assert.equal(await fs.readFile(join(f.directory, 'generated', 'dsh.env'), 'utf8').catch(() => null), null,
+    'and the dsh environment file the plan also writes stayed unwritten')
+  // Nothing staged: the seam never let this request reach the staging step.
+  assert.deepEqual(await readPending(f.directory), { version: 1, holds: { hermes: 'none', pi: 'none', dsh: 'none' },
+    generations: { hermes: 0, pi: 0, dsh: 0 } }, 'no hold stands for a publication that never completed')
 })
 
 test('dashboard setup publish answers a refused live seam without publishing anything', async t => {

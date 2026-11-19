@@ -11,7 +11,7 @@ import { prepareModelConfiguration, publishModelConfiguration, runtimeTargets, h
 import { validateNativeConfiguration } from './native-model-validation.js'
 import { openHostAdmissions } from './native-auth.js'
 import { discoverProviderModels, discoveryCopies } from './model-discovery.js'
-import { withPendingWriter } from './pending-holds.js'
+import { withPendingWriter, readPending } from './pending-holds.js'
 import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders, foreignProfileRefusal,
   sameLocation } from './readiness.js'
 import { addProvider, writeProviderSecret, addModel, updateModel, removeModel, setRuntimeDefault,
@@ -198,8 +198,10 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
       .map(harness => [harness, 'model']))
     // The seam is the refuse-capable step, so it runs before any raw write: a refusal leaves nothing
     // published and no hold staged, and the profile bytes it owns are then never republished raw.
+    // A marker from an earlier raw request on this same mount owns the restart the owner still waits
+    // on; publishing live would clear it (apply-engine's captured.dshActivation gate, same reason).
     const sections = liveFirstPublishSections(plan)
-    if (sections !== undefined) {
+    if (sections !== undefined && (await readPending(directory)).dshActivation === undefined) {
       try {
         if (await firstPublishLiveApply(sections, plan) === 'applied') {
           try {
