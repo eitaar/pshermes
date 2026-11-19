@@ -1094,8 +1094,10 @@ test('a model report landing mid-switch cannot stand in for the previous model',
     await h.readSettings()
     await assert.rejects(h.setModel({ model: 'other', provider: 'p' }), /not confirmed/i)
     // The mid-flight report legitimately changes what the runtime observes; what matters is that the
-    // unconfirmed pick is not adopted.
+    // unconfirmed pick is not adopted. The persisted view stays untouched too: updateView only
+    // runs on the confirmed path, so the fixture's rememberView slot remains empty here.
     assert.notEqual((await h.readSettings()).model, 'other', 'the view never adopts the unconfirmed pick')
+    assert.equal(h.shared.modelRoute, undefined, 'no view write lands for an unconfirmed switch')
   } finally { await h.dispose() }
 })
 
