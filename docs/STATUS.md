@@ -3,35 +3,48 @@
 ## dsh live apply through the Host settings seam (2026-11-19)
 
 Apply no longer needs a Host restart for the ordinary dsh change. dsh's `llm-pi-ai`
-providers and its `agent-default-model` default are volatile rows, so the plan's projected
-body for each namespace is written through the Host's own settings service
-(`ctx.get('settings').replace`) instead of the profile bytes. dsh re-registers the models
-from the resulting `loader/volatile-update` and serializes its own profile, so pshermes
-never double-writes and the published-identity fingerprint stays intact. This shrinks the
-dsh exception [ADR-0145](adr/0145-dsh-web-only-startup.md) states: a restart is now the
-exception, not the rule. Design:
+providers and its `agent-default-model` default are volatile rows, so the registry-managed
+part of each namespace is written through the Host's own settings service
+(`ctx.get('settings').replace`) instead of the profile bytes. Registry-managed is the
+whole claim: the replace carries the managed providers, so a provider the owner hand-added
+to the profile, or an unmanaged field inside a managed provider, is not preserved by it —
+those survive only on the raw paths. dsh re-registers the models from the resulting
+`loader/volatile-update` and serializes its own profile, so pshermes never double-writes
+and the published-identity fingerprint stays intact. This shrinks the dsh exception
+[ADR-0145](adr/0145-dsh-web-only-startup.md) states: a restart is now the exception, not
+the rule. Design:
 [dsh live apply](superpowers/specs/2026-11-19-pshermes-dsh-live-apply.md).
 
 Three consequences made the live path real rather than cosmetic. The dsh model list is
 no longer frozen at mount: `chatgptModelsForDsh` is built inside each snapshot slice, so
 the admission gate reads `snapshot.activeFor('dsh').chatgptModelsForDsh` per stream and a
-model the apply just added is admitted as soon as the dsh hold clears. Readiness compares
-the dsh target semantically when the bytes differ — both sides parsed, both well-formed,
-deep-equal — so a profile dsh serialized itself is Active, while a truncated or malformed
-file still classifies as drift and only a real difference is stale. The failure
-semantics are the hold's, not the write's: a `settings/conflict` is refused before
-anything is published, and any other live write failure reports `failed` and keeps the
-hold rather than promising that a restart would adopt something. Runtimes shows the
+model the apply just added is admitted as soon as the dsh hold clears. That is a promise
+about a gate that exists: the gate itself is installed at boot, and only when the install
+already had a managed dsh model. An API-key-only install installs none, so the *first*
+ChatGPT model added there reports `applied` from the seam — true, the write landed — while
+no gate exists to admit its streams until the Host restarts and installs one.
+Readiness compares the dsh target semantically when the bytes differ — both sides parsed,
+both well-formed, deep-equal — so a profile dsh serialized itself is Active, while a
+truncated or malformed file still classifies as drift and only a real difference is stale.
+The failure semantics are the hold's, not the write's: a `settings/conflict` is refused
+before the remaining raw publication, and any other live write failure reports `failed`
+and keeps the hold rather than promising that a restart would adopt something. The two
+replaces are sequential, so a conflict on the second leaves the first landed — the refusal
+stops the rest of the apply, it does not undo a write already made. Runtimes shows the
 difference, because only `pending-host-restart` now means the raw fallback.
 
 What remains, stated plainly: the first Setup publication still adopts at the next Host
 restart, because it writes the non-volatile rows — the adapter row, the
-`pshermes-managed-default` bridges, isolate — that the settings seam cannot express, and
-the same raw fallback is taken when a plan carries a row-level difference or the Host has
-no settings service (it resolves only on a profile-backed boot). Credential publication
-to `generated/dsh.env` and the resolve override's adoption boundary are unchanged.
-Verified by test only: the suite is green at 1198 tests / 1039 pass / 0 fail / 159
-skipped, and no live-browser confirmation of the flow has been run for this slice.
+`pshermes-managed-default` bridges, isolate — that the settings seam cannot express. The
+same raw fallback is taken when a plan carries a row-level difference, when the Host has
+no settings service (it resolves only on a profile-backed boot), and when the plan
+projects only one of the two namespaces — the ordinary live path requires both. Files are
+a separate matter from adoption: the live path publishes every other write at once,
+`generated/dsh.env` included, and skips only the dsh profile file, which dsh serializes
+itself; the new bytes reach dsh's credential answers once the apply activates the slice,
+because publication alone moves nothing. Verified by test only: the suite is green at 1198
+tests / 1039 pass / 0 fail / 159 skipped, and no live-browser confirmation of the flow has
+been run for this slice.
 
 ## dsh-web-only startup (2026-11-18)
 

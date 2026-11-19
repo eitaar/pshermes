@@ -51,20 +51,31 @@ first-run initialization.
   [ADR-0140](0140-one-startup-lock-instead-of-an-ownership-ledger.md)): dsh's
   `llm-pi-ai` providers and `agent-default-model` default are both volatile, so a model,
   provider or default change is written through the Host's own settings seam and dsh
-  re-registers it without a restart; the admission gate reads the live active slice, so a
-  newly added model is admitted as soon as its hold clears, and readiness compares the dsh
-  target semantically, so bytes dsh serialized itself are not drift. A Host restart is
+  re-registers it without a restart; readiness compares the dsh target semantically, so
+  bytes dsh serialized itself are not drift, and the replace carries the registry-managed
+  providers only — a provider hand-added to the profile, or an unmanaged field inside a
+  managed one, survives only on the raw paths, not through the seam. The live write is
+  the seam's own success; that the namespace reaches dsh, and that an admission gate
+  admits the result, are separate facts. An admission gate installed at boot reads the
+  live active slice, so a model added to an already-gated install is admitted as soon as
+  its dsh hold clears; an install that booted with no managed dsh model — an
+  API-key-only install, for one — has no gate to read that slice, so the *first* ChatGPT
+  model added there still needs the restart. The live path therefore applies while both
+  namespaces are projected and the Host offers a settings service. A Host restart is
   still required for (a) the first Setup publication, (b) any plan whose change involves
   the non-volatile rows — the adapter row, the `pshermes-managed-default` bridges,
-  isolate — which falls back to raw publication for the next restart, and (c) a Host with
-  no settings service, where the same raw fallback applies. Walks back this record's
-  earlier blanket reading that dsh adopts anything only when it loads the projected
-  configuration; credential publication to `generated/dsh.env` is unchanged and still
-  waits for the restart. Hermes becomes Active only after its backend restarts. Pi
-  applies at next spawn with a prompt-free verification child the projected
-  configuration must load. The setup publish route reports per-runtime publication,
-  never restart effects; the Apply route is the one that observes Hermes's restart and
-  clears its hold. Amended by
+  isolate — which falls back to raw publication for the next restart, (c) a Host with no
+  settings service, where the same raw fallback applies, and (d) a plan that projects
+  only one of the two namespaces, which also falls back. Published files are not deferred:
+  the live path still publishes every other write — `generated/dsh.env` included — at
+  once, and skips only the dsh profile file, which dsh serializes itself. What waits is
+  adoption: the new bytes reach dsh's credential answers only once the apply activates the
+  slice, and publication alone moves nothing. Walks back this record's earlier blanket
+  reading that dsh adopts anything only when it loads the projected configuration.
+  Hermes becomes Active only after its backend restarts. Pi applies at next spawn with a
+  prompt-free verification child the projected configuration must load. The setup publish
+  route reports per-runtime publication, never restart effects; the Apply route is the one
+  that observes Hermes's restart and clears its hold. Amended by
   [the dsh live-apply design](../superpowers/specs/2026-11-19-pshermes-dsh-live-apply.md).
 - **A directly started dsh resolves managed keys through the resolve override**
   (Task 5): the plugin replaces dsh's whole `credentials.resolve` chain so a projected
@@ -75,7 +86,9 @@ first-run initialization.
   rather than an ambient shell value. This replaces the launcher's spawn-time env
   injection with an admission-time resolution: stored-value and unset changes become
   visible per resolution within one adopted generation, while a newly published central
-  key still waits for the Host restart — the same adoption boundary injection had.
+  key answers only once that generation is the active slice — a live apply activates it,
+  and a raw publication still waits for the Host restart, the same adoption boundary
+  injection had.
 
 Install/start documentation therefore names only: install the two plugin tarballs into
 a dsh profile (plugin manager or `pnpm add` local tarball), run `dsh web`, then use the
