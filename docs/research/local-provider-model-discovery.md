@@ -39,3 +39,17 @@ In an isolated dsh 0.2.2-rc.3 `web` profile, the browser sent a prompt on `fixtu
 Reopening the picker in the same conversation still showed **only A**. There were zero additional upstream listing requests during reopen. The before/after screenshots were byte-identical; the browser document, session ID, Host and provider processes, and hashes of all 10 monitored configuration files were unchanged. No Apply, reload, restart, synthetic catalog event or adapter update was used. The stock client's `ModelCatalogDirectory.load()` reuses a ready catalog; the stock Host adapter's `listModels()` reads its configured snapshot. The in-process probe above supplied the update that the live integration does not yet deliver.
 
 The authenticated browser also read the Host's provider status (200); the same Host endpoint without authentication and the provider admin status with only the inference key both returned 401. This checks status reads, not management writes or real SIWC. Evidence: `%TEMP%/pshermes-picker-evidence-D2pyek/run-KlwwKE/{report.json,before.png,after.png}`. B could not be selected in this UI, so no B turn was sent.
+
+### 2026-11-21: refreshing a route already owned by the stock adapter
+
+**Implementation gate: blocked on the tested paths.** A disposable dsh 0.2.2-rc.3 Host ran one stock `llm-pi-ai` registration with a local `pshermes` route and an unrelated `neighbor` route. The provider CLI listed A+B. The owner could read management status, but the proposed production picker refresh route returned 404 (expected 204). A separate fixture-only handler exercised the following operations; it was not a product endpoint.
+
+| Operation on the existing Host | B visible / usable by `prepareCall`? | Side effect |
+| --- | --- | --- |
+| Emit `llm/models-updated` without changing the adapter | No; A only, `UNKNOWN_MODEL` for B | Event invalidation alone cannot add a model. Registering the same route again was rejected with `DUPLICATE_ADAPTER`. |
+| `entry.fiber.update(next, true)` (no save) | Yes / yes | Profile bytes were unchanged, but four adapter topology events fired. The unrelated route was absent during at least one event. |
+| Restore A, then `entry.update({config: next})` | Yes / yes | No topology event or immediate file change, **but B entered the raw settings**. Changing only the neighbor's display name through the native settings service subsequently wrote B into the profile patch. |
+
+An immediate file hash and a successful model lookup are therefore insufficient. Both setter experiments used only disposable settings. Neither was adopted, no B inference was sent, and no browser/tool-loop success is claimed. A separate pshermes-owned route registered at startup is a candidate, **not** a verified repair or a migration of the stock route. Keep the existing routes and real profiles untouched.
+
+Evidence: `%TEMP%/pshermes-picker-evidence-sz2DUY/run-SCt773/report.json`. The fixture driver and plugin remain in the isolated worktree under `.superpowers/sdd/2026-11-21-dsh-provider-picker/{stock-gate,gate-plugin}.mjs`.
