@@ -44,7 +44,10 @@ export async function discoverProviderModels({ provider, apiKey, accessToken, fe
     if (!record(body) || !Array.isArray(body.data) || body.data.some(model => !record(model) || !present(model.id))) {
       return refusal('invalid-catalog')
     }
-    candidates = body.data.map(model => ({ model: model.id, name: model.id }))
+    candidates = body.data.map(model => {
+      const endpoints = ['/v1/responses', '/v1/chat/completions'].filter(path => Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes(path))
+      return { model: model.id, name: model.id, ...(endpoints.length ? { endpoints } : {}) }
+    })
   }
   // Any supplied credential, not just the one this request used: a catalog field that echoes either escapes.
   if (candidates.some(({ model, name }) => [apiKey, accessToken].some(credential => echoes(model, credential) || echoes(name, credential)))) {

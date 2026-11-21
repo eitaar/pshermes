@@ -1,0 +1,41 @@
+# Can pshermes add a model without copying native config?
+
+Baseline: pshermes develop f13b35bf931916751a29ea194514d830580ec63e. These are isolated native mechanism probes, not product acceptance or an applied design.
+
+| Native target | Experiment | Limit |
+|---|---|---|
+| dsh 0.2.2-rc.3 | Mounted real Cordis and dsh-llm. A test LlmAdapter registered once for pshermes reads a loopback GET /v1/models in listModels. Returned A, then A+B on the second GET after mutating server data; llm/models-updated delivered in-process; resolveModelInfo returned B. | Not the stock llm-pi-ai adapter, browser or stream. Its stock discovery.ts explicitly only returns candidates. Native dsh-client-ui-model-selection/src/client/service.ts:55 subscribes to the remote event and refreshes the catalog. |
+| Pi 1.5.2 | Created ModelRuntime with in-memory auth, modelsPath:null and no startup network refresh. Re-registered the same test provider with A then A+B. getAvailableSnapshot returned the two exact lists synchronously. | Test supplies definitions, not HTTP discovery. dist/modes/rpc/rpc-mode.js:386-406 reads this snapshot for both set_model and get_available_models; neither triggers a fetch. The running child needs a registration/update path before set_model. |
+| Hermes d923a5eb48 | Disposable HERMES_HOME with one provider row; a loopback /v1/models returned only A. Native switch_model with an explicit custom provider accepted an unlisted B unchanged and returned the same endpoint. One non-loopback name resolution attempt was blocked. | Switch resolution, not UI enumeration, Gateway activation, or inference. Native discovery can persist its own cache; this is different from pshermes distributing configuration. |
+
+Current pshermes [Pi and Hermes catalogs](../../packages/pshermes-hermes-adapter/src/index.js) use activeFor(...).catalogFor(...), not the provider HTTP list. [Snapshot](../../packages/pshermes-hermes-adapter/src/configuration-snapshot.js) derives model and effort choices from adopted registry entries. [Configuration projection](../../packages/pshermes-hermes-adapter/src/model-configuration.js) turns Hermes discovery off. Reuse central validation, eligibility and capability metadata even if model-file publication goes away. See also the [Hermes upstream regression](https://github.com/NousResearch/hermes-agent/blob/d923a5eb48/tests/hermes_cli/test_model_switch_user_provider_slug_verbatim.py) and [Pi provider interface](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/custom-provider.md).
+
+Next acceptance check: use a scratch Host and fake upstream, record native config hashes/PIDs, open all three conversations before adding B, change only the central catalog, select B through each picker and observe B on both the streaming request and tool-result continuation with the same session ID. No restart or config distribution. This does not by itself qualify SIWC payload shaping, account isolation or migration of old persisted identities.
+
+## 2026-11-20 follow-up: throwaway relay
+
+The Pi RPC probe re-registered its extension from a control file and ran its local tool. In the dsh and Hermes drivers, the native stream returned a function call, but **the driver constructed the tool result**. Hermes accepted an unlisted ID; that is not picker discovery. These probes established useful runtime seams, not three production tool loops. They also did not establish separation of client and upstream credentials (the fixtures reused the dummy bearer). The historical report is under `%TEMP%/pshermes-probe/`.
+
+## 2026-11-21: provider package, native tool loops
+
+**Pi 1.5.2, dsh 0.2.2-rc.3 and Hermes `d923a5eb48` passed** against the [actual provider CLI](../../packages/pshermes/README.md#offline-verification), with a disposable home and a fake Responses upstream per run. The upstream exposed only A until its first inference request, then added B. Each driver read the new list from the provider; none supplied a tool result on the model's behalf.
+
+| Runtime | How the existing conversation selected B |
+| --- | --- |
+| Pi | Re-registered the extension provider from the new list, then called `session.setModel` on the same AgentSession. No `models.json` or `auth.json` appeared. |
+| dsh | Updated the in-memory profile backing the same pi-ai adapter, emitted `llm/models-updated`, then called `agent.model.select`. The native tool executor ran the tool. |
+| Hermes | Passed the listed ID to native `switch_model`, applied its result to the same `AIAgent`, and submitted the next turn with the first turn's returned history. The temporary `config.yaml` was unchanged. The I/O guard refused unrelated bundled plugins. |
+
+All three upstreams observed exactly **A → B → B**: first reply, tool call, then continuation with the matching call ID and the value returned by the tool's single invocation. Each request used the upstream bearer, distinct from the harness's key. Each runtime returned `offline complete`.
+
+All 13 provider package tests passed, with no skips. The adapter's ordinary regression suite ran in an isolated home without opt-in native contract flags: 1,117 passed, 0 failed, 159 skipped (1,276 total). Skips do not count as acceptance.
+
+This tests native selection and tool execution with API-key authentication. It does not test discovery by opening a browser picker, incremental rendering before EOF, real SIWC payload acceptance, or live dsh Host management. Keep the existing Apply route.
+
+### Real dsh Host: reopening the stock picker did not show B
+
+In an isolated dsh 0.2.2-rc.3 `web` profile, the browser sent a prompt on `fixture/probe-a` and displayed the fake upstream's reply. The stock composer picker listed only A. After closing the picker, we added B **only to the fake upstream** and confirmed that the running provider's authenticated `GET /v1/models` returned both `fixture/probe-a` and `fixture/probe-b`.
+
+Reopening the picker in the same conversation still showed **only A**. There were zero additional upstream listing requests during reopen. The before/after screenshots were byte-identical; the browser document, session ID, Host and provider processes, and hashes of all 10 monitored configuration files were unchanged. No Apply, reload, restart, synthetic catalog event or adapter update was used. The stock client's `ModelCatalogDirectory.load()` reuses a ready catalog; the stock Host adapter's `listModels()` reads its configured snapshot. The in-process probe above supplied the update that the live integration does not yet deliver.
+
+The authenticated browser also read the Host's provider status (200); the same Host endpoint without authentication and the provider admin status with only the inference key both returned 401. This checks status reads, not management writes or real SIWC. Evidence: `%TEMP%/pshermes-picker-evidence-D2pyek/run-KlwwKE/{report.json,before.png,after.png}`. B could not be selected in this UI, so no B turn was sent.

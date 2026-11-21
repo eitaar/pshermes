@@ -36,7 +36,7 @@ function validateDashboardDraft(registry, secrets) {
   return validateRegistryDraft(draft, available)
 }
 
-async function atomicWrite(directory, name, content) {
+export async function atomicWrite(directory, name, content) {
   if (await realpath(directory) !== resolve(directory)) defect(name, 'symlinked target directory is not supported')
   const file = join(directory, `.pshermes-${randomUUID()}.tmp`)
   const handle = await open(file, 'wx', 0o600)
@@ -57,7 +57,7 @@ async function atomicWrite(directory, name, content) {
 }
 
 function validateProviderSecret(secretEnv, value) {
-  if (!envKey(secretEnv) || missing(value) || /[\r\n\x00]/.test(value)
+  if (!envKey(secretEnv) || missing(value) || /[\r\n]/.test(value) || value.includes('\0')
     || (value.includes('"') && value.includes("'"))) defect('secret', 'expected a nonempty single-line dotenv credential')
 }
 
@@ -66,7 +66,8 @@ async function storeProviderSecret(directory, secretEnv, value) {
   environment(source, 'adjacent .env')
   const lines = source.split(/\r?\n/).filter(line => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1] !== secretEnv)
   while (lines.at(-1) === '') lines.pop()
-  lines.push(`${secretEnv}=${value.includes("'") ? '"' + value + '"' : "'" + value + "'"}`)
+  const quote = value.includes("'") ? '"' : "'"
+  lines.push(`${secretEnv}=${quote}${value}${quote}`)
   const output = `${lines.join('\n')}\n`
   if (environment(output, 'adjacent .env')[secretEnv] !== value) defect('secret', 'dotenv roundtrip failed')
   await atomicWrite(directory, '.env', output)
@@ -224,8 +225,8 @@ export async function saveRegistry(directory, source) {
       if (!before) return [harness, 'model']
       const oldState = repairRuntimeState(previous, before, harness)
       const newState = repairRuntimeState(registry, after, harness)
-      return [harness, !isDeepStrictEqual(oldState.model, newState.model) ? 'model'
-        : !isDeepStrictEqual(oldState.credential, newState.credential) ? 'credential' : 'none']
+      if (!isDeepStrictEqual(oldState.model, newState.model)) return [harness, 'model']
+      return [harness, isDeepStrictEqual(oldState.credential, newState.credential) ? 'none' : 'credential']
     })
     await atomicWrite(directory, 'models.yml', source)
   } catch (error) {

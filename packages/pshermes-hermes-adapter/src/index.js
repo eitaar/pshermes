@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
 import { createApplyEngine, liveRefusedCode, publishedConfigurationIdentity } from './apply-engine.js'
+import { installProviderHostRoutes } from './local-provider-host.js'
 import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
@@ -117,6 +118,7 @@ export async function apply(ctx, config = {}) {
   // F4: dsh's profile boot provides `profileContext` (`patchPath` = this profile's cordis.patch.yml)
   // before any entry mounts, so the first publish can compare against the profile actually running.
   // A Host not booted from a profile has no live identity to compare, so the check is skipped there.
+  if (config.localProviderDirectory !== undefined) installProviderHostRoutes(ctx, config.localProviderDirectory)
   const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in, repair and initialization all start here, so the dashboard is the one service
