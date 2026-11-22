@@ -20,6 +20,12 @@ Set `PSHERMES_INFERENCE_KEY` to a random local secret and `MY_UPSTREAM_KEY` to t
 - `/admin/status` and `/admin/refresh` require a per-process Host key. Put the configuration in an owner-controlled directory: `.pshermes-provider-host.json` there is a **private** rendezvous file, never an asset, query parameter or client setting. The provider atomically replaces it at startup with owner-only permissions. A stopped provider's key is not valid on a later launch.
 - To mount the two owner-only dsh backend routes, set the **Host plugin** option `localProviderDirectory` to that absolute directory. dsh authenticates the owner on exact `connection.fetch` routes: `GET /api/pshermes/provider/status` and `POST /api/pshermes/provider/refresh` (`application/json`, `{}`). Only the Host reads the rendezvous file. This is the backend seam, not a shipped sidebar migration.
 
+## Opt in to the live dsh picker
+
+Stop the target Host for the initial cutover. Keep the existing canonical and native dsh provider ID `pshermes`, its loopback `http://127.0.0.1:<port>/v1` definition, its local inference-key reference, and the existing connection-qualified model ID. Set the adapter row's `localProviderDirectory` to the absolute provider directory. Publish the prepared configuration once while the Host is stopped, then start it. The projection withdraws only the owned stock `pshermes` fields; if unmanaged fields remain on that route, it refuses to publish.
+
+On startup the plugin registers the same provider ID. The Host reads the current port from the private rendezvous and uses the inference key from the adjacent registry `.env` to refresh the sender. The owner's browser asks for a refresh via `GET /api/pshermes/provider/models`; success has an empty response. There is no second catalog in the browser and no session migration. This cutover does not convert bare model IDs to qualified IDs.
+
 ## Offline verification
 
 `npm test` uses dummy credentials and disposable directories. The optional native probes start the actual provider CLI against a loopback Responses fixture. Supply the installed runtime paths and run from this package:
@@ -28,6 +34,7 @@ Set `PSHERMES_INFERENCE_KEY` to a random local secret and `MY_UPSTREAM_KEY` to t
 | --- | --- |
 | `node probes/run.mjs pi` | `PSHERMES_PI_CLI` (Pi 1.5.2 bundle `dist/bundle/cli.js`) |
 | `node probes/run.mjs dsh` | `PSHERMES_DSH_ENTRY` (dsh 0.2.2-rc.3 `lib/bin.js`) |
+| `node probes/run.mjs dsh-picker` | `PSHERMES_DSH_ENTRY`, `PSHERMES_AGENT_BROWSER_BIN` (native CLI), `AGENT_BROWSER_EXECUTABLE_PATH` (Chromium); absolute paths |
 | `node probes/run.mjs hermes` | `PSHERMES_HERMES_PYTHON`, `PSHERMES_HERMES_SOURCE` |
 
-Each probe owns its temporary home and passes no upstream secret to the harness. It reads the picker data from the provider, switches the same session from A to B, and checks three actual upstream POSTs (A/B/B), one matching tool return, retained history, and the final native answer. The catalog glue in the probes is not an installed UI. Real SIWC service compatibility, entitlement and live Host/browser integration are separate gates; keep the current Apply path until then.
+Each probe owns its temporary home and passes no upstream secret to the harness. It reads the picker data from the provider, switches the same session from A to B, and checks three actual upstream POSTs (A/B/B), one matching tool return, retained history, and the final native answer. The `dsh-picker` lane uses the stock WebUI of an isolated real Host; the other lanes test native harness behavior, not their pickers. Real SIWC compatibility, entitlement and migration of an installed profile remain separate gates. Keep the current Apply path.

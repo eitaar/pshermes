@@ -563,10 +563,30 @@ window.__ModuleLoader__.load({
       const models = ctx.modelDirectories
       const originalDirectoryFor = models.directoryFor
       const adapted = new WeakSet()
+      let refreshingLocalModels
       const directoryFor = function (sessionId) {
         const directory = originalDirectoryFor.call(this, sessionId)
         const harness = ownedHarness(sessionId, ctx.sessions.list.getSnapshot().byId[sessionId])
-        if (!harness || !directory || typeof directory.store?.update !== 'function' || adapted.has(directory)) return directory
+        if (!directory || adapted.has(directory)) return directory
+        if (!harness) {
+          if (typeof directory.load !== 'function' || ctx.sessions.subagentAddress?.(sessionId) !== undefined) return directory
+          const nativeLoad = directory.load
+          // Hook the picker, not the shared catalog: the Host's change notification reloads that catalog.
+          directory.load = async function (...args) {
+            refreshingLocalModels ??= fetch('/api/pshermes/provider/models', {
+              cache: 'no-store', signal: AbortSignal.timeout(16_000),
+            }).catch(() => {}).finally(() => { refreshingLocalModels = undefined })
+            await refreshingLocalModels
+            return nativeLoad.apply(this, args)
+          }
+          adapted.add(directory)
+          ctx.sessions.scope(sessionId).effect(() => () => {
+            directory.load = nativeLoad
+            adapted.delete(directory)
+          }, 'pshermes.local-model-directory')
+          return directory
+        }
+        if (typeof directory.store?.update !== 'function') return directory
         adapted.add(directory)
         const nativeCatalog = directory.catalog
         const nativeProjected = directory.projected

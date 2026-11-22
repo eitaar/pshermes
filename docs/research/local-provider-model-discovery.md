@@ -53,3 +53,25 @@ The authenticated browser also read the Host's provider status (200); the same H
 An immediate file hash and a successful model lookup are therefore insufficient. Both setter experiments used only disposable settings. Neither was adopted, no B inference was sent, and no browser/tool-loop success is claimed. A separate pshermes-owned route registered at startup is a candidate, **not** a verified repair or a migration of the stock route. Keep the existing routes and real profiles untouched.
 
 Evidence: `%TEMP%/pshermes-picker-evidence-sz2DUY/run-SCt773/report.json`. The fixture driver and plugin remain in the isolated worktree under `.superpowers/sdd/2026-11-21-dsh-provider-picker/{stock-gate,gate-plugin}.mjs`.
+
+## Same-ID startup cutover: Host verified
+
+The owner approved a one-time, stopped-Host switch of the existing local `pshermes` route to the plugin. It does not replace a live adapter, create a second provider ID or change dsh itself. When `localProviderDirectory` is configured for that route, publication omits the owned stock fields while retaining the dsh default. Unmanaged fields on the withdrawn route must be migrated explicitly.
+
+In a disposable real Host, calling the owner refresh endpoint returned an empty **204**. After an upstream-only addition, the production sender listed `fixture/probe-a` and `fixture/probe-b`, and native `prepareCall` on the unchanged provider ID resolved B. The unrelated provider stayed registered and the profile patch did not change. Anonymous Host status and inference-key-only provider admin calls returned **401**. Evidence: `%TEMP%/pshermes-picker-evidence-xLBiYI/run-QbDhip/report.json`. This Host-only check does not count as browser selection.
+
+## Warm dsh stock picker: browser verification
+
+`node probes/run.mjs dsh-picker` starts a disposable dsh 0.2.2-rc.3 Host, the provider CLI, Chromium and a fake Responses upstream with separate local/upstream keys. Only the regular WebUI sends prompts or selects a model. The fixture plugin registers one harmless tool; it cannot change the catalog.
+
+| Check | Observed |
+| --- | --- |
+| Before wiring picker-open | A answered. Reopening after the upstream added B timed out waiting for the B row: one listing and one inference POST in total. |
+| After wiring picker-open | A stayed checked; B appeared enabled and unchecked. The unrelated model stayed selectable. |
+| After clicking B | The same conversation received the final answer. Exact upstream POST models: **A, B, B**. B received the earlier A turn and the matching tool-call output from one real execution. |
+| No migration during the turn | Same Host, provider, browser document and session. All **11** tracked configuration hashes stayed unchanged; no Apply or restart. |
+| Teardown | An initial run passed the UI assertions but exited nonzero on Windows `EBUSY` deleting the temporary home. The strict probe now reports PASS only after the browser closes and the home has been removed; the rerun exited zero. |
+
+Regression checks with the cutover in place: provider **13/13**; adapter **1,121 passed, 0 failed, 159 skipped** in a disposable home. The native dsh sender probe also passed, including removal of B and refusal before dispatch.
+
+This qualifies the stock dsh picker on the isolated API-key/Responses route. It does not qualify a live SIWC account, Chat Completions in the browser, Pi/Hermes pickers or an installed owner profile.

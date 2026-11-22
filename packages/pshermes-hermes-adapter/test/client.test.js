@@ -450,6 +450,30 @@ test('a refused creation surfaces its error without opening or retrying', async 
 })
 
 
+test('native picker opens share one Host refresh without changing selection or wrapping the shared catalog', async () => {
+  const calls = [], selected = { provider: 'pshermes', model: 'work/a' }
+  const delayed = Promise.withResolvers()
+  const catalog = { async load() { return selected } }
+  const original = async function () { return this.catalog.load() }
+  const directory = { load: original, catalog, select() { assert.fail('opening must not select') } }
+  const h = await load({ directories: { native: directory } }, async (url, options) => {
+    calls.push(url)
+    assert.equal(options.cache, 'no-store')
+    return delayed.promise
+  })
+  const view = h.modelDirectories.directoryFor('native')
+  assert.equal(view, directory)
+  const first = view.load(), second = h.modelDirectories.directoryFor('native').load()
+  assert.deepEqual(calls, ['/api/pshermes/provider/models'])
+  assert.equal(await catalog.load(), selected, 'a notification reload does not recursively refresh the Host')
+  delayed.resolve(new Response(null, { status: 204 }))
+  assert.deepEqual(await Promise.all([first, second]), [selected, selected])
+  await view.load()
+  assert.equal(calls.length, 2, 'a later open refreshes again')
+  h.dispose()
+  assert.equal(directory.load, original)
+})
+
 test('an owned view keeps dsh selection identity and serves its harness catalogue', async () => {
   const id = 'session-pshermes-hermes-owned'
   const calls = []
@@ -478,6 +502,7 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
   // An effort change on the current model stays in the conversation.
   assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
   assert(calls.some(call => call.url === '/api/pshermes/hermes/reasoning'))
+  assert.ok(calls.every(call => call.url !== '/api/pshermes/provider/models'))
   assert.deepEqual(h.opened, [])
   h.dispose()
   assert.equal(directory.sessions, directory.sessions)
