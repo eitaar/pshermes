@@ -579,18 +579,19 @@ test('composer model selection surfaces the server reason behind a 503', async (
 
 const overview = () => ({ registryValid: true, incomplete: [{ providerId: 'new', secretEnv: 'NEW_KEY' }],
   auth: { state: 'signed-out', active: null, registrations: [] }, pending: { hermes: 'model', pi: 'credential', dsh: 'model' },
-  registry: { providers: { new: { baseUrl: 'https://example.invalid', api: 'openai-completions', apiKeyEnv: 'NEW_KEY' } },
-    models: { 'new/basic': { provider: 'new', model: 'basic', capabilities: { input: ['text'], contextWindow: 1000, maxTokens: 100, reasoning: [] } } },
-    defaults: { hermes: 'new/basic', pi: 'new/basic', dsh: 'new/basic' } } })
+  usesChatgpt: false })
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)]
-const textOf = tree => !tree || typeof tree === 'boolean' ? '' : typeof tree !== 'object' ? String(tree)
-  : [tree.props?.children].flat(Infinity).map(textOf).join(' ')
+const textOf = tree => {
+  if (!tree || typeof tree === 'boolean') return ''
+  if (typeof tree === 'object') return [tree.props?.children].flat(Infinity).map(textOf).join(' ')
+  return String(tree)
+}
 async function dashboardHarness(t, respond = async () => Response.json(overview())) {
   const states = [], refs = [], effects = [], cleanups = [], calls = [], timers = []
   let cursor = 0, mounted = false
   const react = {
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], value => { states[i] = typeof value === 'function' ? value(states[i]) : value }] },
-    useRef(initial) { const i = cursor++; return refs[i] ??= { current: initial } },
+    useRef(initial) { const i = cursor++; refs[i] ??= { current: initial }; return refs[i] },
     useEffect(effect) { cursor++; if (!mounted) effects.push(effect) },
   }
   const h = await load({ react, setTimeout: (fn, delay) => { timers.push({ fn, delay }); return 0 } }, async (url, options) => {
@@ -604,7 +605,7 @@ async function dashboardHarness(t, respond = async () => Response.json(overview(
   for (const effect of effects) cleanups.push(effect())
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)) }
   await flush()
-  t.after(() => cleanups.forEach(cleanup => cleanup?.()))
+  t.after(() => { for (const cleanup of cleanups) cleanup?.() })
   const click = async label => {
     const button = nodes(render()).find(n => n.type === 'button' && textOf(n) === label)
     assert.ok(button, label); await button.props.onClick(); await flush()
@@ -728,7 +729,7 @@ test('dashboard discloses a live apply that landed one namespace as a partial sa
 test('dashboard unreadable mutation responses are unconfirmed, never successful or retried', async t => {
   for (const [button, path, body] of [['ChatGPT にログイン', 'auth/login', '<html>proxy</html>'],
     ['ログアウト', 'auth/logout', '{'], ['Apply', 'apply', '<html>proxy</html>']]) {
-    const h = await dashboardHarness(t, async url => url.endsWith('/' + path)
+    const h = await dashboardHarness(t, async url => url.endsWith(`/${path}`)
       ? new Response(body, { status: 200 }) : Response.json(overview()))
     if (path === 'apply') await h.click('Runtimes')
     await h.click(button)
@@ -736,20 +737,17 @@ test('dashboard unreadable mutation responses are unconfirmed, never successful 
     assert.match(textOf(h.render()), /サーバーの応答を確認できませんでした。変更が保存されたか不明です。この画面を再読み込みして状態を確認してください/)
     assert.ok(nodes(h.render()).some(n => n.props?.role === 'alert'))
     await h.timers.at(-1).fn(); await h.flush()
-    assert.equal(h.calls.filter(c => c.url.endsWith('/' + path)).length, 1)
+    assert.equal(h.calls.filter(c => c.url.endsWith(`/${path}`)).length, 1)
   }
-  const repair = await dashboardHarness(t, async url => url.endsWith('/registry')
-    ? new Response('<html>proxy</html>', { status: 200 }) : Response.json(overview()))
-  await repair.click('レジストリを修復')
-  assert.match(textOf(repair.render()), /サーバーの応答を確認できませんでした。レジストリを再読み込みしてください/)
-  assert.equal(nodes(repair.render()).some(n => n.props?.name === 'source'), false)
 })
 
 test('dashboard failed overview refresh suppresses stale success and distinguishes last read from unconfirmed state', async t => {
   for (const status of [500, 403, 401, 'unreadable']) {
     let failing = false
-    const h = await dashboardHarness(t, async (_url, options) => options?.method === 'POST' ? Response.json({ ok: true })
-      : failing ? new Response('<html>unavailable</html>', { status: status === 'unreadable' ? 200 : status }) : Response.json(overview()))
+    const h = await dashboardHarness(t, async (_url, options) => {
+      if (options?.method === 'POST') return Response.json({ ok: true })
+      return failing ? new Response('<html>unavailable</html>', { status: status === 'unreadable' ? 200 : status }) : Response.json(overview())
+    })
     await h.click('Runtimes'); await h.click('Apply'); await h.click('Overview')
     assert.match(textOf(h.render()), /Registry: Valid/)
     assert.match(textOf(h.render()), /保存しました/)
@@ -817,8 +815,10 @@ test('dashboard acknowledges a successful mutation when a newer successful poll 
 
 test('dashboard retains acknowledged operation history through failed polls until the next successful read', async t => {
   let failing = false
-  const h = await dashboardHarness(t, async (_url, options) => options?.method === 'POST' ? Response.json({ state: 'stored' })
-    : failing ? new Response('unavailable', { status: 500 }) : Response.json(overview()))
+  const h = await dashboardHarness(t, async (_url, options) => {
+    if (options?.method === 'POST') return Response.json({ state: 'stored' })
+    return failing ? new Response('unavailable', { status: 500 }) : Response.json(overview())
+  })
   await h.click('ChatGPT にログイン')
   assert.match(textOf(h.render()), /保存しました/)
   failing = true
@@ -831,28 +831,6 @@ test('dashboard retains acknowledged operation history through failed polls unti
   await h.timers.at(-1).fn(); await h.flush()
   assert.match(textOf(h.render()), /Registry: Valid/)
   assert.doesNotMatch(textOf(h.render()), /保存は完了しました|保存しました|最新の状態は未確認です/)
-})
-
-test('dashboard transient overview failure keeps provider drafts mounted but disables submission', async t => {
-  let status = 200
-  const h = await dashboardHarness(t, async () => status === 200 ? Response.json(overview()) : new Response('unavailable', { status }))
-  await h.click('Providers')
-  nodes(h.render()).find(n => n.props?.name === 'id').props.onChange({ target: { value: 'typed-provider' } })
-  nodes(h.render()).find(n => n.props?.name === 'baseUrl').props.onChange({ target: { value: 'https://typed.invalid/v1' } })
-  status = 500
-  await h.timers.at(-1).fn(); await h.flush()
-  const form = nodes(h.render()).find(n => n.type === 'form' && n.props['aria-label'] === 'Add provider')
-  assert.ok(form, 'the same provider form remains in the rendered tab during transient failure')
-  assert.equal(nodes(form).find(n => n.props?.name === 'id').props.value, 'typed-provider')
-  assert.equal(nodes(form).find(n => n.props?.name === 'baseUrl').props.value, 'https://typed.invalid/v1')
-  assert.equal(nodes(form).find(n => n.type === 'button' && n.props.type === 'submit').props.disabled, true)
-  status = 403
-  await h.timers.at(-1).fn(); await h.flush()
-  assert.match(textOf(h.render()), /この画面にアクセスできません/)
-  assert.equal(nodes(h.render()).some(n => n.type === 'form'), false)
-  status = 200
-  await h.timers.at(-1).fn(); await h.flush()
-  assert.equal(nodes(h.render()).find(n => n.props?.name === 'id').props.value, 'typed-provider')
 })
 
 test('dashboard keeps the previous acknowledgement while a new mutation stalls or returns unreadable JSON', async t => {
@@ -906,19 +884,6 @@ test('managed create refusal and signed-out dashboard show the sign-in action wi
   assert.ok(textOf(panel.render()).includes(message))
 })
 
-test('provider form explains the required reference and displays the sanitized validation reason', async t => {
-  const reason = 'Model configuration: providers[2]: supported api and apiKeyEnv reference required'
-  const h = await dashboardHarness(t, async url => url.endsWith('/providers')
-    ? Response.json({ error: 'Configuration operation failed.', errors: [reason] }, { status: 400 }) : Response.json(overview()))
-  await h.click('Providers')
-  const form = nodes(h.render()).find(n => n.type === 'form' && n.props['aria-label'] === 'Add provider')
-  await form.props.onSubmit({ preventDefault() {} })
-  assert.ok(textOf(nodes(h.render()).find(n => n.props.role === 'alert')).includes(reason))
-  const reference = nodes(form).find(n => n.props.name === 'apiKeyEnv')
-  assert.equal(reference.props.required, true)
-  assert.match(reference.props['aria-label'], /環境変数名.*必須/)
-})
-
 test('dashboard refuses a parsed overview whose auth registrations are not an array instead of rendering an exception', async t => {
   const h = await dashboardHarness(t, async () => Response.json({ ...overview(), auth: { state: 'signed-out' } }))
   assert.doesNotThrow(() => h.render())
@@ -949,10 +914,7 @@ test('dashboard overview pairs status labels with values and scopes its interact
   for (const rule of ['[data-pshermes-dashboard]', '[aria-pressed="true"]', ':disabled', '[role="alert"]']) assert.ok(css.includes(rule))
 })
 
-const chatgptOverview = ready => ({ ...overview(), ready,
-  registry: { providers: { openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
-    models: { 'openai/gpt': { provider: 'openai', model: 'gpt', capabilities: { input: ['text'], contextWindow: 1000, maxTokens: 100, reasoning: [] } } },
-    defaults: { hermes: 'openai/gpt', pi: 'openai/gpt', dsh: 'openai/gpt' } } })
+const chatgptOverview = ready => ({ ...overview(), ready, usesChatgpt: true })
 const setupOverview = state => ({ ...overview(),
   pending: { hermes: 'model', pi: 'model', dsh: 'none' }, ready: { state } })
 const tabButtons = tree => nodes(tree).filter(n => n.type === 'button' && n.props['aria-pressed'] !== undefined)
@@ -960,7 +922,7 @@ const tabButtons = tree => nodes(tree).filter(n => n.type === 'button' && n.prop
 test('dashboard Setup tab exists only where a configuration can be published', async t => {
   for (const state of ['uninitialized', 'stale']) {
     const h = await dashboardHarness(t, async () => Response.json(setupOverview(state)))
-    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Setup', 'Overview', 'Providers', 'Models', 'Runtimes'], state)
+    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Setup', 'Overview', 'Runtimes'], state)
     assert.equal(tabButtons(h.render())[0].props['aria-pressed'], true, `${state} leads with Setup`)
     assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Setup')
     const publish = nodes(h.render()).find(n => n.type === 'button' && textOf(n) === '設定を生成して適用')
@@ -970,7 +932,7 @@ test('dashboard Setup tab exists only where a configuration can be published', a
   // A running configuration and a defective registry have nothing to publish from this tab.
   for (const ready of [{ state: 'active' }, { state: 'validation', defect: 'Model configuration: providers: invalid object or unknown field' }]) {
     const h = await dashboardHarness(t, async () => Response.json({ ...overview(), ready }))
-    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Overview', 'Providers', 'Models', 'Runtimes'], ready.state)
+    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Overview', 'Runtimes'], ready.state)
     assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Overview')
     assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === '設定を生成して適用'), false)
     if (ready.state === 'validation') {
@@ -989,7 +951,7 @@ test('dashboard Setup offers sign-in only where a model routes to a ChatGPT prov
   assert.deepEqual(login.body, { consent: true })
   // A signed-in store and a registry that needs no ChatGPT account both drop the prompt.
   for (const value of [chatgptOverview({ state: 'uninitialized' }), setupOverview('uninitialized')]) {
-    if (value.registry.providers.openai) value.auth = { state: 'stored', active: 'a', registrations: [] }
+    if (value.usesChatgpt) value.auth = { state: 'stored', active: 'a', registrations: [] }
     const h = await dashboardHarness(t, async () => Response.json(value))
     assert.doesNotMatch(textOf(h.render()), /ChatGPT セッションを作成するには/)
     assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === 'ChatGPT にログイン'), false)
@@ -1077,16 +1039,6 @@ test('dashboard Setup never renders a published-but-unrestarted Hermes as Active
   }
 })
 
-test('dashboard Setup pins the qualifier rendering while the Hermes hold stands', async t => {
-  const h = await dashboardHarness(t, async (_url, options) => Response.json(options?.method === 'POST'
-    ? { ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true }
-    : setupOverview('stale')))
-  await h.click('設定を生成して適用')
-  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
-  assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'hermes')), /hermes: Pending · hold: model/)
-  assert.match(textOf(outcome), /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
-})
-
 test('dashboard Setup points to Overview instead of posting a login that needs an account choice', async t => {
   const chosen = { ...chatgptOverview({ state: 'uninitialized' }),
     auth: { state: 'signed-out', active: null, registrations: [{ id: 'a' }, { id: 'b' }] } }
@@ -1113,46 +1065,6 @@ const publishThen = state => (_url, options) => options?.method === 'POST'
   ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
   : Response.json({ ...overview(), pending: { hermes: 'model', pi: 'model', dsh: 'none' }, ready: { state } })
 
-// The seam path answers with `dsh: 'applied'` and no `hostRestartRequired` at all, while the raw
-// path keeps staging a restart marker. The client's only restart claim is the per-runtime value
-// itself (it never reads `hostRestartRequired`), so the seam shape must read as a live apply.
-test('dashboard Setup renders the seam-path dsh outcome as applied, never as a pending restart', async t => {
-  const h = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
-    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'applied' } })
-    : Response.json(setupOverview('stale')))
-  await h.click('設定を生成して適用')
-  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
-  assert.ok(outcome, 'the per-runtime outcome is rendered in the Setup tab')
-  const dshLine = textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'dsh'))
-  assert.match(dshLine, /Active/)
-  assert.doesNotMatch(dshLine, /次回Host再起動時に適用されます/, 'a live apply cleared the hold; nothing awaits a restart')
-  const text = textOf(h.render())
-  assert.doesNotMatch(text, /まず Host を再起動してください/, 'this mount keeps its apply engine, so a restart is not the recovery')
-  // A seam publish still writes Hermes' own files, so its applied never proves a restart ran.
-  assert.match(text, /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
-})
-
-// Regression pin for the raw path: the legacy shape keeps today's restart suffix, and the client
-// still derives it from `dsh: 'pending-host-restart'` rather than from `hostRestartRequired`.
-test('dashboard Setup keeps the raw-path restart wording when dsh stages a marker', async t => {
-  const h = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
-    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' },
-      hostRestartRequired: true })
-    : Response.json(setupOverview('stale')))
-  await h.click('設定を生成して適用')
-  const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
-  const dshLine = textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'dsh'))
-  assert.match(dshLine, /Pending/)
-  assert.match(dshLine, /次回Host再起動時に適用されます/)
-  // The flag alone is not what words the line: dropping it changes nothing the owner reads.
-  const flagless = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
-    ? Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } })
-    : Response.json(setupOverview('stale')))
-  await flagless.click('設定を生成して適用')
-  assert.equal(textOf(nodes(flagless.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))),
-    textOf(outcome))
-})
-
 test('dashboard Setup sends an uninitialized mount to a Host restart instead of Apply', async t => {
   const h = await dashboardHarness(t, publishThen('uninitialized'))
   assert.match(textOf(h.render()), /設定がまだ公開されていません/)
@@ -1176,157 +1088,4 @@ test('dashboard Runtimes disables Apply only while the mount has no engine', asy
   const active = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state: 'active' } }))
   await active.click('Runtimes')
   assert.equal(applyButton(active.render()).props.disabled, false, 'an applied mount keeps Apply')
-})
-
-const modelsOverview = () => ({ ...overview(), incomplete: [],
-  registry: { providers: {
-    river: { baseUrl: 'https://river.invalid/v1', api: 'openai-completions', apiKeyEnv: 'RIVER_KEY' },
-    ghost: { baseUrl: 'https://ghost.invalid/v1', api: 'openai-completions', apiKeyEnv: 'GHOST_KEY' } },
-  models: {}, defaults: { hermes: '', pi: '', dsh: '' } } })
-const discoverButton = tree => nodes(tree).find(n => n.type === 'button' && textOf(n) === '候補を取得して全登録')
-
-test('dashboard models tab registers discovered candidates and reports the outcome', async t => {
-  const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-    ? Response.json({ ok: true, added: ['river/m1', 'river/m2'], skipped: [] })
-    : Response.json(modelsOverview()))
-  await h.click('Models')
-  const row = provider => nodes(h.render()).find(n => n.type === 'li' && textOf(n).startsWith(provider))
-  assert.match(textOf(row('river')), /候補を取得して全登録/)
-  assert.match(textOf(row('ghost')), /候補を取得して全登録/)
-  // The second row's own button must send the second row's provider, not the first one's.
-  const ghostButton = nodes(row('ghost')).find(n => n.type === 'button' && textOf(n) === '候補を取得して全登録')
-  assert.ok(ghostButton, 'the ghost row owns its own discover button')
-  await ghostButton.props.onClick(); await h.flush()
-  const call = h.calls.find(c => c.url.endsWith('/models/discover'))
-  assert.equal(call.options.method, 'POST')
-  assert.deepEqual(call.body, { providerId: 'ghost' })
-  assert.match(textOf(h.render()), /2 件を登録しました（スキップ 0 件）/)
-  // Counts only: the added IDs belong to the registry list, not to a copy this client invents.
-  assert.doesNotMatch(textOf(h.render()), /river\/m1/)
-})
-
-test('dashboard models tab shows a fixed refusal copy when discovery fails', async t => {
-  // Every refusal the route can answer with is rendered as-is; none is invented here.
-  for (const [copy, status] of [
-    ['候補の取得に失敗しました。エンドポイントと資格を確認してください', 400],
-    ['候補の取得に失敗しました。資格が拒否されました', 400],
-    ['候補の取得に失敗しました。応答形式を確認してください', 400],
-    ['ChatGPT セッションを作成するには、ダッシュボードでログインしてください。', 400],
-    ['Provider API key has surrounding whitespace', 400],
-    ['Unknown provider ID', 404],
-  ]) {
-    const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-      ? Response.json({ error: copy }, { status }) : Response.json(modelsOverview()))
-    await h.click('Models'); await h.click('候補を取得して全登録')
-    assert.equal(textOf(nodes(h.render()).find(n => n.props?.role === 'alert')), copy)
-    assert.doesNotMatch(textOf(h.render()), /件を登録しました/)
-    assert.equal(discoverButton(h.render()).props.disabled, false, `${status} leaves the retry available`)
-  }
-  // A batch that wrote before failing is a partial save: the route sends committed and no ok/added.
-  const partial = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-    ? Response.json({ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: false } }, { status: 500 })
-    : Response.json(modelsOverview()))
-  await partial.click('Models'); await partial.click('候補を取得して全登録')
-  const text = textOf(partial.render())
-  assert.match(text, /変更の一部が保存された可能性があります/)
-  assert.match(text, /保存結果: YAML=true, env=false/)
-  assert.doesNotMatch(text, /件を登録しました/)
-})
-
-test('dashboard discover button is disabled while a discovery is in flight', async t => {
-  let finish
-  const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-    ? new Promise(resolve => { finish = resolve }) : Response.json(modelsOverview()))
-  await h.click('Models')
-  const first = discoverButton(h.render()).props.onClick()
-  const second = discoverButton(h.render()).props.onClick()
-  await h.flush()
-  assert.equal(discoverButton(h.render()).props.disabled, true)
-  finish(Response.json({ ok: true, added: ['river/m1'], skipped: ['river/m2'] }))
-  await Promise.all([first, second])
-  assert.equal(h.calls.filter(call => call.url.endsWith('/models/discover')).length, 1, 'a double click posts once')
-  assert.match(textOf(h.render()), /1 件を登録しました（スキップ 1 件）/)
-  assert.equal(discoverButton(h.render()).props.disabled, false)
-})
-
-test('dashboard models tab never renders an unfixed discovery error or malformed save metadata', async t => {
-  // A route that echoes a diagnostic or a credential into `error` must not reach the alert: only
-  // the fixed sentences the route documents are shown, and everything else is replaced.
-  for (const [body, status] of [
-    [{ error: 'upstream exploded: key=sk-live-MARKER-1' }, 400],
-    [{ error: 'MARKER-2' }, 404],
-    [{ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: 'MARKER-3', env: false } }, 500],
-    [{ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: 'MARKER-4' } }, 500],
-    [{ error: 'Configuration operation failed. Check the configuration and try again.', committed: { note: 'MARKER-5' } }, 500],
-  ]) {
-    const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-      ? Response.json(body, { status }) : Response.json(modelsOverview()))
-    await h.click('Models'); await h.click('候補を取得して全登録')
-    const text = textOf(h.render())
-    assert.doesNotMatch(text, /MARKER/, `${status} must not render the payload's own words`)
-    assert.doesNotMatch(text, /件を登録しました/)
-    const alert = textOf(nodes(h.render()).find(n => n.props?.role === 'alert'))
-    const copy = status === 500
-      ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
-      : '操作を完了できませんでした。入力と状態を確認してください'
-    assert.ok(alert.startsWith(copy), `${status} keeps the generic determination`)
-    // Only present booleans are formatted, and only after the generic determination.
-    assert.match(alert.slice(copy.length),
-      /^(\n保存結果: (YAML|env)=(true|false)(, (YAML|env)=(true|false))?)?$/,
-      'malformed metadata is never interpolated')
-    assert.equal(discoverButton(h.render()).props.disabled, false)
-  }
-  // A well-formed partial save keeps its established line.
-  const valid = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-    ? Response.json({ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: false } }, { status: 500 })
-    : Response.json(modelsOverview()))
-  await valid.click('Models'); await valid.click('候補を取得して全登録')
-  assert.match(textOf(valid.render()), /保存結果: YAML=true, env=false/)
-})
-
-test('dashboard models tab refuses to announce a discovery it cannot confirm', async t => {
-  // Neither shape is the route's success contract, and both could have written models already.
-  for (const body of [{}, { ok: true, added: 'river/m1', skipped: [] }, { ok: true, added: [], skipped: undefined },
-    { ok: false, added: [], skipped: [] }]) {
-    const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-      ? Response.json(body) : Response.json(modelsOverview()))
-    await h.click('Models'); await h.click('候補を取得して全登録')
-    const text = textOf(h.render())
-    assert.doesNotMatch(text, /件を登録しました|保存しました/, JSON.stringify(body))
-    assert.match(text, /操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みして確認してください/)
-    assert.equal(discoverButton(h.render()).props.disabled, false)
-  }
-})
-
-test('dashboard keeps a non-2xx failure on its failure path even when its body looks like success', async t => {
-  // A 500 that carries {ok:true, added, skipped} is still a failure: the counts must never
-  // replace the partial-save refusal that explains what happened.
-  const h = await dashboardHarness(t, async url => url.endsWith('/models/discover')
-    ? Response.json({ ok: true, added: ['river/m1'], skipped: [], error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true, env: false } }, { status: 500 })
-    : Response.json(modelsOverview()))
-  await h.click('Models'); await h.click('候補を取得して全登録')
-  const text = textOf(h.render())
-  assert.doesNotMatch(text, /件を登録しました/)
-  assert.match(text, /変更の一部が保存された可能性があります/)
-  assert.match(text, /保存結果: YAML=true, env=false/)
-  assert.equal(textOf(nodes(h.render()).find(n => n.props?.role === 'alert')),
-    '変更の一部が保存された可能性があります。状態を確認してから再試行してください\n保存結果: YAML=true, env=false',
-    'the partial save stays the alert; the injected counts never replace it')
-})
-
-test('dashboard registry repair reports the YAML-only commit a failed hold leaves behind', async t => {
-  // repairRegistry writes models.yml, then records holds; a hold failure answers committed:{yaml:true}
-  // with no env field. That saved YAML is a confirmed fact and must not be dropped.
-  const h = await dashboardHarness(t, async (url, options) => url.endsWith('/registry') && !options?.method
-    ? Response.json({ source: 'providers:\n  river:\n    baseUrl: https://river.invalid/v1\n' })
-    : url.endsWith('/registry') && options?.method === 'POST'
-    ? Response.json({ error: 'Configuration operation failed. Check the configuration and try again.', committed: { yaml: true } }, { status: 500 })
-    : Response.json(overview()))
-  await h.click('Overview'); await h.click('レジストリを修復')
-  const form = nodes(h.render()).find(n => n.type === 'form' && n.props['aria-label'] === 'Save registry')
-  await form.props.onSubmit({ preventDefault() {} }); await h.flush()
-  const text = textOf(h.render())
-  assert.match(text, /変更の一部が保存された可能性があります/)
-  assert.match(text, /保存結果: YAML=true/, 'the confirmed YAML write is still reported')
-  assert.doesNotMatch(text, /env=/, 'no env line is invented for a field the response omits')
 })

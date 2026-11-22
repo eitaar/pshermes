@@ -5,13 +5,12 @@ import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 
 const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
-test('index installs dashboard routes with the canonical directory, snapshot and apply engine', () => {
+test('index installs dashboard routes with the canonical directory and apply engine', () => {
   const calls = []
   const options = wiring({ installDashboardService: (ctx, input) => calls.push({ ctx, input }) })
   assert.equal(calls.length, 1)
   assert.equal(typeof calls[0].ctx.provide, 'function')
   assert.equal(calls[0].input.directory, '/registry')
-  assert.equal(calls[0].input.snapshot, options.snapshot)
   assert.equal(calls[0].input.applyEngine.deps, options.deps)
   // The setup route resolves the installed dsh/Pi schemas from the Host's own entry.
   assert.equal(calls[0].input.dshEntry, process.argv[1])

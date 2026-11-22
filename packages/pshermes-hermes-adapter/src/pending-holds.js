@@ -52,7 +52,7 @@ async function writePending(directory, pending) {
   const file = join(directory, `.pshermes-${randomUUID()}.tmp`)
   const handle = await open(file, 'wx', 0o600)
   try {
-    await handle.writeFile(JSON.stringify(pending, null, 2) + '\n', 'utf8')
+    await handle.writeFile(`${JSON.stringify(pending, null, 2)}\n`, 'utf8')
     await handle.sync()
   } finally { await handle.close() }
   try { await rename(file, join(directory, fileName)) } finally { await rm(file, { force: true }) }
@@ -69,31 +69,15 @@ function serialized(directory, operation) {
   return run
 }
 
-/**
- * A publication and the pending-state evidence it implies share the per-directory writer, so no
- * concurrent raise can land between the published bytes and the generation staged for them.
- * `operation(pending, stage)` may call `stage(holds)` to make holds durable on their own, which is
- * what keeps evidence a later retry can no longer see. It then returns `{ dshActivation?, holds? }`,
- * applied to the same document; a throw writes nothing more.
- */
-export async function withPendingWriter(directory, operation) {
+/** Record intent before publication. A failed publish retains the holds but never confirms activation. */
+export function publishWithHolds(directory, holds, publish) {
   return serialized(directory, async () => {
     const pending = await readPending(directory)
-    // A harness staged once is not applied again by the final write: the kind is raise-only, but its
-    // generation would advance twice for one publication and break the clear fence.
-    const staged = new Set()
-    const stage = async holds => {
-      const entries = Object.entries(holds).filter(([harness]) => !staged.has(harness))
-      if (!entries.length) return
-      for (const [harness, kind] of entries) {
-        applyKind(pending, harness, kind)
-        staged.add(harness)
-      }
-      await writePending(directory, pending)
-    }
-    const { dshActivation, holds = {} } = await operation(pending, stage)
-    if (dshActivation) pending.dshActivation = dshActivation
-    for (const [harness, kind] of Object.entries(holds)) if (!staged.has(harness)) applyKind(pending, harness, kind)
+    const entries = Object.entries(holds)
+    for (const [harness, kind] of entries) applyKind(pending, harness, kind)
+    if (entries.length) await writePending(directory, pending)
+    const fingerprint = await publish()
+    pending.dshActivation = { generation: pending.generations.dsh, fingerprint }
     await writePending(directory, pending)
   })
 }

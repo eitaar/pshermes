@@ -57,7 +57,9 @@ async function start(t, directory, overrides = {}, config = {}) {
     { modelRegistryDir: directory, ...config })
   return { frozenModels, async stream(options = { provider: 'openai', model: frozenModels[0], sessionId: 'session' }) {
     let dispatched = false
-    for await (const _ of stream(options, async function* () { dispatched = true })) {}
+    for await (const chunk of stream(options, async function* () { yield 'sent' })) {
+      dispatched = chunk === 'sent'
+    }
     return dispatched
   } }
 }
@@ -172,21 +174,6 @@ test('index default-directory startup mounts the dashboard without reading or cl
   assert.deepEqual(services[0].ready, { state: 'uninitialized' })
   // The first publication resolves the installed dsh/Pi schemas from the Host's own entry.
   assert.equal(services[0].dshEntry, process.argv[1])
-})
-
-// Setup's live seam branch is reachable only through a dep on installDashboardService's THIRD
-// argument, and the uninitialized mount installs no managed keys, so a seam apply there could not
-// verify a provider key that lives only in the central .env. Wiring it is a policy decision, not an
-// accident: fail here rather than in a half-written profile.
-test('index uninitialized startup mounts the dashboard without the first-publication live seam', async t => {
-  const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-seam-mount-'))
-  t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
-  const injected = []
-  await start(t, undefined, { defaultModelRegistryDir: () => defaultDirectory,
-    installDashboardService: (_ctx, _deps, options) => injected.push(options) })
-  assert.equal(injected.length, 1, 'the uninitialized mount installs the dashboard once')
-  assert.equal(injected[0]?.firstPublishLiveApply, undefined,
-    'the uninitialized mount must not enable the live seam until key resolution on that mount is decided')
 })
 
 test('index dsh startup preserves old pending files without activation evidence', async t => {

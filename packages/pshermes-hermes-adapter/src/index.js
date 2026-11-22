@@ -126,7 +126,7 @@ export async function apply(ctx, initialConfig = {}) {
     && !sameLocation(liveLocations.profilePatch, prepared.targets.dsh)))) throw new Error('Local provider cutover requires its published Host profile')
   if (!localDsh && localProviderDirectory !== undefined) installProviderHostRoutes(ctx, localProviderDirectory)
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
-    // Sign-in, repair and initialization all start here, so the dashboard is the one service
+    // Sign-in and initialization start here, so the dashboard is the one service
     // that exists before a configuration is applied; model routes and admissions wait for it.
     installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations })
     return
@@ -239,7 +239,7 @@ export async function apply(ctx, initialConfig = {}) {
       } catch { return false }
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
-  installDashboardService(ctx, { directory: registryDirectory, snapshot, applyEngine, ready, dshEntry, liveLocations })
+  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, dshEntry, liveLocations })
   // The managed route uses a native provider row in the user's own home and ambient environment.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()

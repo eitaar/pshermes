@@ -70,7 +70,7 @@ dsh web --profile web
 ```
 
 WebUIのサイドバーの`pshermes`パネルは、まだ何も公開されていないとき**Setup**タブを表示します。
-設定もログインも、以後はダッシュボード上で行います。
+設定はローカルのファイルで編集し、ログインと設定の公開はダッシュボードで行います。
 
 1. **使うモデルを登録します。**
    上で指定したフォルダに、[テンプレート](docs/examples/central-models.yml)を参考に`models.yml`を用意してください。
@@ -78,7 +78,6 @@ WebUIのサイドバーの`pshermes`パネルは、まだ何も公開されて�
    `defaults.dsh`、`defaults.pi`、`defaults.hermes`には、それぞれで使える既定モデルを指定します。
    APIキーは同じフォルダの`.env`に保存し、`models.yml`からキーの名前で参照します。
    テンプレートの例示用URLはそのまま使えないので、忘れずに置き換えてください。
-   （ダッシュボードのProvidersタブやModelsタブで、プロバイダ・モデル・既定値を編集することもできます。）
 2. **ChatGPTを使う場合は、一度ログインします。**
    `models.yml`のプロバイダ`openai`に`auth: chatgpt`、`api: openai-responses`、`baseUrl: https://api.openai.com/v1`を設定してください。
    このプロバイダには`apiKeyEnv`を指定しません。
@@ -90,7 +89,7 @@ WebUIのサイドバーの`pshermes`パネルは、まだ何も公開されて�
    pshermesはネイティブのスキーマに対して計画を検証し、各ハーネスのファイルを書き込み、ハーネスごとの保留ホールドを発行します。
 4. **Hostを再起動して、各ランタイムを適用します。**
    dshは起動時に限って公開された Generation を採用するため、公開後は`dsh web`を再起動してください。
-   再起動後はSetupタブは消え、通常のOverview・Providers・Models・Runtimesタブになります。
+   再起動後はSetupタブは消え、OverviewとRuntimesが残ります。
    PiとHermesは、それぞれのランタイムが設定を取り込むまで保留ホールドが残ります。
    **Runtimes**タブで**Apply**を押すと、Hermesは再起動し、Piは次の起動で適用されます。
    各ホールドは、該当ランタイムへの反映が確認できた時点で消えます。

@@ -194,7 +194,7 @@ Evidence associating a particular staged configuration generation with the succe
 
 ### Registry Editing Surface
 
-An interface, such as a configuration file or WebUI editor, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority.
+An interface, currently the local configuration file, that changes the same global Canonical Model Registry rather than maintaining a separate registry authority.
 
 ### pshermes Dashboard
 
@@ -202,7 +202,7 @@ A global configuration-management view in the existing dsh WebUI, reached throug
 
 ### Central Secret Editing
 
-An authorized edit of provider credentials in pshermes' canonical adjacent `.env`, including through the WebUI, without embedding secret values into the Canonical Model Registry or revealing stored secret values on readback.
+An authorized edit of provider credentials in pshermes' canonical adjacent `.env`, on disk, without embedding secret values into the Canonical Model Registry or revealing stored secret values on readback.
 
 ### Routine Managed OAuth Renewal
 
@@ -230,7 +230,7 @@ An unreadable or invalid canonical registry file whose current contents cannot f
 
 ### Canonical Registry Repair
 
-An explicit correction of an Invalid Canonical Registry that restores a valid global registry without resetting it or silently substituting previously cached contents. Before pshermes has started, repair must be possible through editing local configuration files and reading startup diagnostics; an already-running WebUI may offer the previously specified repair editor when the file becomes invalid after startup.
+An explicit correction of an Invalid Canonical Registry that restores a valid global registry without resetting it or silently substituting previously cached contents. Repair is file-based whether the Host is running or stopped; the dashboard reports invalid input without returning raw file contents.
 
 ### Post-Repair Model Admission
 

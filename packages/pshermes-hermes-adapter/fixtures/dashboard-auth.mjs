@@ -7,14 +7,12 @@ import { installDashboardService } from '../src/dashboard-service.js'
 import { openHostAdmissions } from '../src/native-auth.js'
 
 export const dashboard = '/api/pshermes/dashboard/'
-export const routeMethods = { overview: 'GET', providers: 'POST', 'providers/secret': 'POST', models: 'POST',
-  'models/update': 'POST', 'models/remove': 'POST', 'models/discover': 'POST', defaults: 'POST', registry: 'POST', apply: 'POST',
-  'auth/login': 'POST', 'auth/logout': 'POST' }
+export const routeMethods = { overview: 'GET', apply: 'POST', 'auth/login': 'POST', 'auth/logout': 'POST' }
 const base = dashboard + 'auth/'
 export function routes(directory, deps) {
   const registered = new Map()
   const ctx = { effect: fn => fn(), connection: { fetch: { register(route) {
-    assert.deepEqual(route.methods, route.path.endsWith('/registry') ? ['GET', 'POST'] : [routeMethods[route.path.slice(dashboard.length)]])
+    assert.deepEqual(route.methods, [routeMethods[route.path.slice(dashboard.length)]])
     assert.equal(route.requestBody, 'buffered')
     registered.set(route.path, route)
   } } } }

@@ -1,11 +1,8 @@
-import { readFile, lstat, mkdir, open, rename, rm, realpath } from 'node:fs/promises'
+import { readFile, lstat, mkdir, rename, rm, realpath } from 'node:fs/promises'
 import { isAbsolute, join, dirname, resolve } from 'node:path'
-import { parseEnv } from 'node:util'
-import { randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
+import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { stagePrivateFile } from './private-file.js'
 import { defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
 import { dshAccessReference } from './dsh-auth.js'
 import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
@@ -29,8 +26,7 @@ function yamlDocument(source, location, native = false) {
     return document
   } catch { defect(location, 'invalid YAML syntax, duplicate key or alias') }
 }
-/** Registry draft parsing for the dashboard's comment-preserving edits. */
-export function parseRegistryDocument(source) { return yamlDocument(source, 'registry') }
+const parseRegistry = source => yamlDocument(source, 'registry').toJS({ maxAliasCount: 0 })
 function json(source, location) {
   try {
     // Match Pi's native JSONC support: line comments and trailing commas only.
@@ -227,8 +223,17 @@ function ownedPaths(value) {
   return value
 }
 
-/** Registry drafts validate exactly as startup does; the name states the pre-write intent. */
-export function validateRegistryDraft(registry, secrets) { return validateRegistry(registry, secrets) }
+/** Read-only diagnostics; a missing key is reported by name, never supplied to a runtime. */
+export async function inspectRegistry(directory) {
+  try {
+    const registry = parseRegistry(await read(join(directory, 'models.yml'), 'registry'))
+    const secrets = environment(await read(join(directory, '.env'), 'adjacent .env', true, true) ?? '', 'adjacent .env')
+    const incomplete = []
+    const entries = validateRegistry(registry, secrets, incomplete)
+    const usesChatgpt = Object.values(entries).some(models => models.some(entry => entry.definition.auth === 'chatgpt'))
+    return { registryValid: true, incomplete, usesChatgpt }
+  } catch { return { registryValid: false } }
+}
 
 /** Every native file the projection owns, keyed by output name. */
 function nativeTargets(registry, directory) {
@@ -345,7 +350,7 @@ export async function prepareModelConfiguration(directory) {
   directory = resolve(directory)
   const registryFile = join(directory, 'models.yml')
   const registrySource = await read(registryFile, 'registry')
-  const registry = yamlDocument(registrySource, 'registry').toJS({ maxAliasCount: 0 })
+  const registry = parseRegistry(registrySource)
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
@@ -533,19 +538,7 @@ export async function publishModelConfiguration(plan) {
       const parent = dirname(output.file)
       await mkdir(parent, { recursive: true, mode: 0o700 })
       if (await realpath(parent) !== resolve(parent)) defect('publication', 'symlinked target directory is not supported')
-      const file = join(parent, `.pshermes-${randomUUID()}.tmp`)
-      const handle = await open(file, 'wx', 0o600)
-      staged.push({ file, target: output.file })
-      try {
-        if (process.platform === 'win32') {
-          const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
-          const { stdout } = await promisify(execFile)(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
-          const sid = stdout.match(/S-1-[0-9-]+/)?.[0]
-          if (!sid) defect('publication', 'cannot resolve current Windows user')
-          await promisify(execFile)(join(system32, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', `*${sid}:(F)`], { windowsHide: true })
-        }
-        await handle.writeFile(output.content, 'utf8'); await handle.sync()
-      } finally { await handle.close() }
+      staged.push({ file: await stagePrivateFile(output.file, output.content), target: output.file })
     }
     for (const { file, target } of staged) await rename(file, target)
   } catch {

@@ -1,10 +1,3 @@
-/** Fixed refusal copies; the provider's own response text never leaves this module. */
-export const discoveryCopies = {
-  unreachable: '候補の取得に失敗しました。エンドポイントと資格を確認してください',
-  unauthorized: '候補の取得に失敗しました。資格が拒否されました',
-  invalidCatalog: '候補の取得に失敗しました。応答形式を確認してください',
-}
-
 const chatgptCatalog = 'https://api.openai.com/v1/models'
 const refusal = reason => ({ ok: false, reason })
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)

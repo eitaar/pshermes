@@ -1,6 +1,6 @@
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { lstat, readFile, realpath, rename, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import { atomicWrite } from './dashboard-registry.js'
+import { stagePrivateFile } from './private-file.js'
 import { registerLocalSender } from './dsh-local-models.js'
 
 const filename = '.pshermes-provider-host.json'
@@ -15,7 +15,9 @@ async function checkDirectory(directory) {
 /** A new port and key on every launch. Neither belongs in browser state or harness environments. */
 export async function publishProviderHost(directory, port, key) {
   await checkDirectory(directory)
-  await atomicWrite(directory, filename, JSON.stringify({ port, key }))
+  const target = join(directory, filename)
+  const file = await stagePrivateFile(target, JSON.stringify({ port, key }))
+  try { await rename(file, target) } finally { await rm(file, { force: true }) }
 }
 
 async function readHandle(directory) {
