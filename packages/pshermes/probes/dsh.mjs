@@ -9,8 +9,9 @@ const pi = await load('dsh-llm-pi-ai'), llm = await load('dsh-llm')
 let tick = 0
 const routes = new Map(), catalogUpdates = []
 const directory = process.env.PROBE_DIRECTORY
+const a = `${process.env.PROBE_QUALIFIER}/a`, b = `${process.env.PROBE_QUALIFIER}/b`
 const localDsh = { directory, inferenceKey: process.env.PROBE_LOCAL, entries: [{
-  model: 'fixture/a', name: 'Fixture A', capabilities: { input: ['text'], contextWindow: 32000, maxTokens: 2000 },
+  model: a, name: 'Fixture A', capabilities: { input: ['text'], contextWindow: 32000, maxTokens: 2000 },
   reasoning: { off: null }, definition: { api: 'openai-responses' },
 }] }
 const path = '/api/pshermes/provider/models'
@@ -36,8 +37,8 @@ try {
   } })
   ctx.on('session/event', (_s, e) => events.push(e)); await mount((await load('dsh-agent-loop')).default)
   const list = async () => (await ctx.llm.listModels('pshermes')).map(m => m.id)
-  assert.deepEqual(await list(), ['fixture/a'])
-  const agent = await ctx.agentLoop.create('local-provider-fixture', { provider: 'pshermes', model: 'fixture/a' }, { cwd: process.env.HOME })
+  assert.deepEqual(await list(), [a])
+  const agent = await ctx.agentLoop.create('local-provider-fixture', { provider: 'pshermes', model: a }, { cwd: process.env.HOME })
   async function prompt(text, want) {
     agent.followup(llm.createUserMessage({ source: { kind: 'user', rpcId: 'probe' }, content: [{ type: 'text', text }] })); await agent.whenIdle()
     const reason = events.filter(e => e.type === 'turn/end').at(-1)?.data.reason
@@ -50,9 +51,9 @@ try {
   await refresh()
   assert.deepEqual(catalogUpdates.slice(beforeUpdate), ['pshermes'])
   assert.deepEqual((await ctx.llm.listModels('neighbor')).map(m => m.id), ['other'])
-  const ids = await list(); assert.deepEqual(ids, ['fixture/a', 'fixture/b']); agent.model.select({ provider: 'pshermes', model: ids[1] })
+  const ids = await list(); assert.deepEqual(ids, [a, b]); agent.model.select({ provider: 'pshermes', model: ids[1] })
   await prompt('second fixture input', 'offline complete'); assert.equal(tick, 1)
   await refresh()
-  assert.deepEqual(await list(), ['fixture/a'])
-  await assert.rejects(ctx.llm.prepareCall({ provider: 'pshermes', model: 'fixture/b' }), { code: 'UNKNOWN_MODEL' })
+  assert.deepEqual(await list(), [a])
+  await assert.rejects(ctx.llm.prepareCall({ provider: 'pshermes', model: b }), { code: 'UNKNOWN_MODEL' })
 } finally { for (const f of forks.reverse()) await f.dispose() }

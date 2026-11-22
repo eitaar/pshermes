@@ -39,7 +39,7 @@ const rows = [
   { id: 'ui-settings-general', config: { welcomeNoticeVersion: '2026-09-28.1' } },
 ]
 await writeFile(patch, JSON.stringify(rows))
-const A = 'fixture/a', B = 'fixture/b'
+const A = `${process.env.PROBE_QUALIFIER}/a`, B = `${process.env.PROBE_QUALIFIER}/b`
 await writeFile(join(registry, 'models.yml'), JSON.stringify({ version: 1,
   providers: { pshermes: { baseUrl: process.env.PROBE_URL, api: 'openai-responses', apiKeyEnv: 'FIXTURE_LOCAL_KEY' } },
   models: { a: { provider: 'pshermes', model: A, capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 2000, reasoning: [] } } },
@@ -115,7 +115,7 @@ try {
     await ab('find', 'last', 'button[aria-label="New session"]', 'click')
   }
   const current = `${element(slot)}?.getAttribute('aria-label')`
-  await ab('wait', '--fn', `${current}?.includes('fixture/a')`)
+  await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(A)})`)
   const id = await ev(sid)
   assert.ok(id)
   stage = 'warm A'
@@ -135,7 +135,7 @@ try {
   for (const row of [[A,'true',false],[B,'false',false],['neighbor-model','false',false]]) assert.ok(seen.some(actual => JSON.stringify(actual) === JSON.stringify(row)))
   assert.deepEqual(await hashes(), expectedHashes)
   stage = 'select and send B'
-  await ab('click', radio(B)); await ab('wait', '--fn', `${current}?.includes('fixture/b')`)
+  await ab('click', radio(B)); await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(B)})`)
   await prompt('second fixture input', 'offline complete')
   assert.equal(await ev(sid), id)
   assert.equal(await ev('window.__pickerProbe'), documentId)

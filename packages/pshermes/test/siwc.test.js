@@ -66,6 +66,23 @@ test('SIWC refuses incompatible requests before admission and never redirects th
   assert.equal(new Headers(calls[0][1].headers).get('authorization'), 'Bearer fixture-access')
 })
 
+test('SIWC validates headerless events and still rejects an explicit non-SSE type', async t => {
+  const config = await setup(t)
+  let response
+  const app = createServer({ config, siwc: { authorize: async () => ({ accessToken: 'fixture-access', registrationId: 'r' }) },
+    fetch: async url => String(url).endsWith('/models') ? listing() : response })
+  const events = event('response.created') + event('response.completed')
+  response = new Response(new TextEncoder().encode(events))
+  const ok = await post(app, 'responses', validInput)
+  assert.equal(ok.status, 200)
+  assert.equal(ok.headers.get('content-type'), 'text/event-stream')
+  assert.equal(await ok.text(), events)
+  response = new Response(new TextEncoder().encode(event('response.created')))
+  await assert.rejects((await post(app, 'responses', validInput)).text(), /Unverified SIWC response/)
+  response = new Response(events, { headers: { 'content-type': 'text/html' } })
+  assert.equal((await post(app, 'responses', validInput)).status, 502)
+})
+
 test('SIWC does not settle truncated SSE or forward raw credential errors', async t => {
   const config = await setup(t)
   let response

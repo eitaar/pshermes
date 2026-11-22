@@ -25,7 +25,7 @@ export async function relay({ connection, model, registrationId }, route, input,
     await upstream.body?.cancel()
     return refusal('upstream-rejected', upstream.status >= 400 ? upstream.status : 502)
   }
-  const type = upstream.headers.get('content-type') ?? 'application/json'
+  const type = upstream.headers.get('content-type') ?? (plan ? 'text/event-stream' : 'application/json')
   if (plan && (!upstream.body || type.split(';')[0].trim().toLowerCase() !== 'text/event-stream')) {
     await upstream.body?.cancel()
     return refusal('invalid-siwc-response', 502)

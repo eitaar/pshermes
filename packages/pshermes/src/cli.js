@@ -30,4 +30,3 @@ try {
   server.close()
   throw error
 }
-

@@ -6,6 +6,13 @@ const provider = 'pshermes'
 const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
+// Only SIWC offering IDs carry a registration before the first slash.
+const planModel = id => /^[^/@]+@[^/]+\//u.test(id)
+const planCompat = { supportsMaxOutputTokens: false, supportsLongCacheRetention: false,
+  supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
+const planInstructions = body => ({ ...body, input: body.input.map(item =>
+  item.role === 'system' ? { ...item, role: 'developer' } : item) })
+
 function descriptor(row, baseUrl, entry, defaults) {
   const preferred = entry?.definition.api
   const supports = api => Object.hasOwn(endpoints, api) && row.supported_endpoints.includes(endpoints[api])
@@ -15,6 +22,7 @@ function descriptor(row, baseUrl, entry, defaults) {
   const efforts = entry?.reasoning
   const reasoning = !!efforts && Object.values(efforts).some(value => value !== null)
   return {
+    ...(planModel(row.id) ? { compat: planCompat } : {}),
     provider, id: row.id, name: entry?.name ?? row.id, api, baseUrl, cost, reasoning,
     ...(reasoning ? { thinkingLevelMap: Object.fromEntries(thinkingLevels
       .filter(level => efforts[level] !== null).map(level => [level, efforts[level] ?? null])) } : {}),
@@ -39,7 +47,9 @@ export async function registerLocalSender(ctx, { entries, inferenceKey }, readLi
     retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, provider),
   }
   const noRedirect = (input, init) => fetch(input, { ...init, redirect: 'error' })
-  const dispatch = method => (model, context, opts) => protocols[model.api][method](model, context, { ...opts, fetch: noRedirect })
+  const dispatch = method => (model, context, opts) => protocols[model.api][method](model, context, {
+    ...opts, fetch: noRedirect, ...(planModel(model.id) ? { temperature: undefined, onPayload: planInstructions } : {}),
+  })
   const wire = { id: provider, name: provider, auth: { apiKey: { name: provider,
     resolve: async ({ credential }) => ({ source: provider, auth: { apiKey: credential.key } }) } },
     stream: dispatch('stream'), streamSimple: dispatch('streamSimple') }

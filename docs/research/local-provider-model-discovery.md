@@ -75,3 +75,11 @@ In a disposable real Host, calling the owner refresh endpoint returned an empty 
 Regression checks with the cutover in place: provider **13/13**; adapter **1,121 passed, 0 failed, 159 skipped** in a disposable home. The native dsh sender probe also passed, including removal of B and refusal before dispatch.
 
 This qualifies the stock dsh picker on the isolated API-key/Responses route. It does not qualify a live SIWC account, Chat Completions in the browser, Pi/Hermes pickers or an installed owner profile.
+
+## 2026-11-22: dummy SIWC from the stock dsh picker
+
+Both `node probes/run.mjs dsh-siwc` and `node probes/run.mjs dsh-picker-siwc` exited zero after cleanup. They used a disposable registration. Only the provider process redirected its pinned OpenAI models and Responses requests to a loopback fixture; no real login or inference was performed.
+
+The stock picker kept A selected when B appeared. After an explicit switch, the upstream received **A, B, B** with the fixture bearer. The B requests preserved both user inputs and A’s reply; the continuation contained the matching result from exactly one native tool execution. The final answer appeared in the same browser conversation without Apply, reload or restart. All 11 monitored config hashes were unchanged. This also exercised a valid SSE response without a `Content-Type`; the relay tests separately rejected truncation and an explicit non-SSE type.
+
+After removing dashboard model editing, a separate disposable Host showed Overview and Runtimes without returning raw registry data; all nine retired HTTP operations returned 404. The check did not click sign-in or Apply. Provider tests: **14 passed**. Adapter: **1,018 passed, 0 failed, 159 skipped**. The Pi, Hermes and dsh API-key native probes still passed. None of these results establishes real-account SIWC compatibility or migrates a daily profile.
