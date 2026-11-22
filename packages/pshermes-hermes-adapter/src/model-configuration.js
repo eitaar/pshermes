@@ -12,6 +12,7 @@ import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
+const stockDsh = (entries, local) => local ? entries.filter(entry => entry.provider !== 'pshermes') : entries
 const ownershipName = '.pshermes-model-ownership.json'
 /** The manifest that tells Apply a first publication from a recovery of an activated one. */
 export const ownershipManifestName = ownershipName
@@ -294,7 +295,7 @@ export function dshSettingsSections(fresh) {
   const defaultRow = rowWithConfig(document, 'agent-default-model')
   const { provider, model } = defaultRow === undefined ? {} : configOf(defaultRow)
   return {
-    providers: rowHasConfigKey(document, 'llm-pi-ai', 'providers') ? managedDshProviders(fresh.entries.dsh) : undefined,
+    providers: rowHasConfigKey(document, 'llm-pi-ai', 'providers') ? managedDshProviders(stockDsh(fresh.entries.dsh, fresh.localDsh)) : undefined,
     default: typeof provider === 'string' && typeof model === 'string' ? { provider, model } : undefined,
   }
 }
@@ -390,6 +391,20 @@ export async function prepareModelConfiguration(directory) {
       }
     }
   }
+  const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
+  const adapterConfig = configOf(adapter)
+  const localEntries = entries.dsh.filter(entry => entry.provider === 'pshermes')
+  let localDsh
+  if (adapterConfig.localProviderDirectory !== undefined && localEntries.length) {
+    const { providerId, definition } = localEntries[0]
+    if (providerId !== 'pshermes' || !/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(definition.baseUrl)
+      || typeof adapterConfig.localProviderDirectory !== 'string' || !isAbsolute(adapterConfig.localProviderDirectory)
+      || adapter.getIn(['config', 'localProviderDirectory'], true)?.tag) {
+      defect('native.dsh', 'the local pshermes route requires its own loopback provider and a literal absolute localProviderDirectory')
+    }
+    localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[definition.apiKeyEnv] }
+  }
+  const stockEntries = stockDsh(entries.dsh, localDsh)
   const providerRow = row(dshDocument, 'llm-pi-ai')
   const dsh = configOf(providerRow)
   if (![pi, piSettings, hermes].every(object)) defect('native', 'native configuration roots must be objects')
@@ -417,7 +432,7 @@ export async function prepareModelConfiguration(directory) {
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
   for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {
-    const nativeEntries = harness === 'hermes' ? nativeHermesEntries : entries[harness]
+    const nativeEntries = harness === 'dsh' ? stockEntries : entries[harness]
     const generated = assignments(nativeEntries, harness, harness === 'hermes'
       ? { keyCommand: entry => hermesAuthentication?.keyCommandFor(entry) } : {})
     for (const entry of nativeEntries) {
@@ -435,6 +450,10 @@ export async function prepareModelConfiguration(directory) {
       if (get(tree, override) !== undefined) { remove(tree, override); conflicts.add(`native.${harness}`) }
     }
     paths[harness] = projection(tree, generated, ownedPaths(previous.paths[harness] ?? []), `native.${harness}`, conflicts)
+  }
+  if (localDsh) {
+    if (dsh.providers?.pshermes !== undefined) defect('native.dsh', 'pshermes retains unmanaged stock provider fields; migrate them before the cutover')
+    dsh.providers ??= {}
   }
   const defaults = Object.fromEntries(harnesses.map(harness => [harness, entries[harness].find(entry => entry.id === registry.defaults[harness])]))
   paths.piSettings = projection(piSettings, [[['defaultProvider'], defaults.pi.provider], [['defaultModel'], defaults.pi.model],
@@ -462,15 +481,13 @@ export async function prepareModelConfiguration(directory) {
   const bridge = insertedRow(dshDocument, 'pshermes-managed-default')
   bridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default'))
   configOf(bridge); configOf(nativeDefaultBridge)
-  const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
-  const adapterConfig = configOf(adapter)
   adapter.set('config', syncNode(adapter.get('config', true), { ...adapterConfig, modelRegistryDir: directory }, dshDocument))
   adapter.setIn(['config', 'modelRegistryDir'], dshDocument.createNode(directory))
   arrays(pi)
   arrays(dsh)
   providerRow.set('config', syncNode(providerRow.get('config', true), dsh, dshDocument))
   // Managed values must be literals, even when an old !!js node has equal text.
-  for (const [path, value] of assignments(entries.dsh, 'dsh')) {
+  for (const [path, value] of assignments(stockEntries, 'dsh')) {
     const nativePath = path[2] === 'models'
       ? [...path.slice(0, 3), dsh.providers[path[1]].models.findIndex(model => model.id === path[3]), path[4]] : path
     providerRow.setIn(['config', ...nativePath], dshDocument.createNode(value))
@@ -499,7 +516,7 @@ export async function prepareModelConfiguration(directory) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
-  return { registry, entries, environments, writes, targets, hermesAuthentication, conflicts: [...conflicts], directory,
+  return { registry, entries, environments, writes, targets, localDsh, hermesAuthentication, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
   }

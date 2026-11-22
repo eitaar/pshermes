@@ -21,7 +21,7 @@ import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 const source = (await readFile(new URL('../src/index.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 const body = source.slice(source.indexOf('export async function apply('), source.indexOf('\n/**\n * The seat'))
   .replace('export async function apply', 'async function apply')
-async function start(t, directory, overrides = {}) {
+async function start(t, directory, overrides = {}, config = {}) {
   let stream, frozenModels
   const disposers = []
   t.after(async () => { for (const dispose of disposers.reverse()) await dispose?.() })
@@ -54,7 +54,7 @@ async function start(t, directory, overrides = {}) {
     openChangeStore: async () => ({ close() {} }), createPiChanges: () => ({}), createPiDeletion: () => ({}),
     ...overrides }
   await new Function(...Object.keys(dependencies), `${body}; return apply`)(...Object.values(dependencies))(ctx,
-    directory === undefined ? {} : { modelRegistryDir: directory })
+    { modelRegistryDir: directory, ...config })
   return { frozenModels, async stream(options = { provider: 'openai', model: frozenModels[0], sessionId: 'session' }) {
     let dispatched = false
     for await (const _ of stream(options, async function* () { dispatched = true })) {}
@@ -142,6 +142,20 @@ test('index dsh startup refuses corrupt pending state before exposing managed se
   const f = await fixture(t)
   await writeFile(join(f.directory, '.pshermes-pending.json'), '{')
   await assert.rejects(start(t, f.directory, { installDashboardService: () => assert.fail('must not expose services') }), /pending: invalid JSON/)
+})
+
+test('a local sender is not exposed before checking persisted holds', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.directory, '.pshermes-pending.json'), '{')
+  let registered = false
+  const overrides = {
+    prepareModelConfiguration: async directory => ({
+      ...await prepareModelConfiguration(directory), localDsh: { directory },
+    }),
+    installProviderHostRoutes(_ctx, _directory, localDsh) { registered ||= !!localDsh },
+  }
+  await assert.rejects(start(t, f.directory, overrides, { localProviderDirectory: f.directory }), /pending: invalid JSON/)
+  assert.equal(registered, false, 'invalid pending state must refuse before registering the sender')
 })
 
 test('index default-directory startup mounts the dashboard without reading or clearing pending state', async t => {

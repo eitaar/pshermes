@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { startBackend, discoverBackend } from './backend.js'
 import { createApplyEngine, liveRefusedCode, publishedConfigurationIdentity } from './apply-engine.js'
 import { installProviderHostRoutes } from './local-provider-host.js'
@@ -38,7 +39,7 @@ export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'l
  * settings service rather than its profile bytes. The service resolves only on a profile-backed
  * Host, so it is looked up per apply: a required inject would deadlock every other mount.
  */
-export const liveDshSettingsApply = async (ctx, { providers, default: configured }, { plan, admitChatgpt } = {}) => {
+export const liveDshSettingsApply = async (ctx, { providers, default: configured }, { plan, admitChatgpt, localDsh } = {}) => {
   // An unprojected namespace is not an empty one: the plan has no live path, so neither does this.
   if (providers === undefined || configured === undefined) return 'fallback'
   // The seam persists to the running profile's patch, so a plan aimed at another file would rewrite
@@ -50,7 +51,7 @@ export const liveDshSettingsApply = async (ctx, { providers, default: configured
   }
   // Admission hooks install at boot only. A plan that introduces dsh's first ChatGPT model onto a
   // Host that never installed the gate cannot admit it live, so the honest answer is a restart.
-  if (admitChatgpt === false) return 'fallback'
+  if (admitChatgpt === false || !isDeepStrictEqual(localDsh, plan?.localDsh)) return 'fallback'
   const settings = ctx.get('settings')
   if (settings === undefined) return 'fallback'
   // Both namespaces are read before either write: the SDK detects a conflict only against a
@@ -92,10 +93,10 @@ async function verifyDshRegistration(llm, providers) {
 }
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
-export async function apply(ctx, config = {}) {
+export async function apply(ctx, initialConfig = {}) {
   // Resolved once, before anything acquires state on it: an empty value names nothing and a
   // relative one names a different directory per working directory, so neither may take the lock.
-  const candidate = orUndefined(config.modelRegistryDir) ?? orUndefined(process.env.PSHERMES_MODEL_CONFIG_DIR)
+  const candidate = orUndefined(initialConfig.modelRegistryDir) ?? orUndefined(process.env.PSHERMES_MODEL_CONFIG_DIR)
   const registryDirectory = candidate ?? defaultModelRegistryDir()
   // One pshermes per configuration directory. A lock whose holder is gone is free,
   // so a crash, an aborted sign-in and a reboot all start the same way. A relative candidate is
@@ -118,8 +119,12 @@ export async function apply(ctx, config = {}) {
   // F4: dsh's profile boot provides `profileContext` (`patchPath` = this profile's cordis.patch.yml)
   // before any entry mounts, so the first publish can compare against the profile actually running.
   // A Host not booted from a profile has no live identity to compare, so the check is skipped there.
-  if (config.localProviderDirectory !== undefined) installProviderHostRoutes(ctx, config.localProviderDirectory)
   const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
+  const localDsh = readiness.state === 'active' ? prepared?.localDsh : undefined
+  const { localProviderDirectory } = initialConfig
+  if (localDsh && (localProviderDirectory !== localDsh.directory || (liveLocations.profilePatch
+    && !sameLocation(liveLocations.profilePatch, prepared.targets.dsh)))) throw new Error('Local provider cutover requires its published Host profile')
+  if (!localDsh && localProviderDirectory !== undefined) installProviderHostRoutes(ctx, localProviderDirectory)
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in, repair and initialization all start here, so the dashboard is the one service
     // that exists before a configuration is applied; model routes and admissions wait for it.
@@ -179,8 +184,9 @@ export async function apply(ctx, config = {}) {
   if (!dshGated && readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
   // An install with no managed credential has no authority hook, so its holds need their own listener.
   if (!dshGated) installDshHoldGate(ctx, holdGate, () => applyEngine)
-  const piConfig = config.pi
-  config = { ...config, get pi() {
+  if (localDsh) await installProviderHostRoutes(ctx, localDsh.directory, localDsh, dshEntry)
+  const piConfig = initialConfig.pi
+  const config = { ...initialConfig, get pi() {
     const current = snapshot.current
     return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
       centralAuthentication: false,
@@ -210,7 +216,7 @@ export async function apply(ctx, config = {}) {
   const inheritedHermes = pendingAtStartup(mappings)
   const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
   applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
-    deps: { liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan,
+    deps: { liveDshApply: (sections, plan) => liveDshSettingsApply(ctx, sections, { plan, localDsh,
       // Admission hooks install at boot only; a Host that booted without any managed dsh model has
       // no gate, and nothing here may fabricate one mid-apply.
       admitChatgpt: dshGated || !(plan?.entries?.dsh ?? []).some(needsManagedAuthentication) }),

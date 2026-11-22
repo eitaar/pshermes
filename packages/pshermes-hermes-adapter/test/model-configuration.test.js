@@ -288,6 +288,35 @@ test('one provider projects both models to every harness independently of their 
   assert.deepEqual(dsh.find(row => row.id === 'llm-pi-ai'), parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai'))
 })
 
+test('the stopped-Host cutover withdraws only the owned pshermes row, never its default or other harnesses', async t => {
+  const f = await fixture(t)
+  f.registry.providers.pshermes = { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' }
+  f.registry.models.local = { ...structuredClone(f.registry.models['river/basic']), provider: 'pshermes', model: 'work/a' }
+  f.registry.defaults.dsh = 'local'
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nLOCAL_INFERENCE=fixture-local-key\n', { mode: 0o600 })
+  const original = await prepareModelConfiguration(f.directory)
+  await publishModelConfiguration(original)
+  const doc = parseDocument(await readFile(f.dsh, 'utf8'))
+  const adapter = doc.contents.items.find(row => row.get('id') === 'pshermes-hermes-adapter')
+  adapter.setIn(['config', 'localProviderDirectory'], f.directory)
+  await writeFile(f.dsh, doc.toString())
+  const cutover = await prepareModelConfiguration(f.directory)
+  const projected = parse(output(cutover, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers
+  assert.deepEqual(Object.keys(projected).sort(), ['local', 'river'])
+  assert.deepEqual(Object.keys(dshSettingsSections(cutover).providers), ['river'])
+  assert.deepEqual(dshSettingsSections(cutover).default, { provider: 'pshermes', model: 'work/a' })
+  for (const suffix of ['models.json', 'settings.json', 'config.yaml']) assert.equal(output(cutover, suffix), output(original, suffix))
+  const stock = doc.contents.items.find(row => row.get('id') === 'llm-pi-ai')
+  stock.setIn(['config', 'providers', 'pshermes', 'timeoutMs'], 9000)
+  await writeFile(f.dsh, doc.toString())
+  await assert.rejects(prepareModelConfiguration(f.directory), /unmanaged/)
+  stock.deleteIn(['config', 'providers', 'pshermes', 'timeoutMs'])
+  await writeFile(f.dsh, doc.toString())
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  assert.ok((await prepareModelConfiguration(f.directory)).writes.every(w => w.before === w.content))
+})
+
 test('dshSettingsSections yields the volatile provider and default namespaces from the plan', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
