@@ -8,14 +8,20 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
   harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact, holdGate,
-  getCatalog = () => catalog, getDefaultEntry = () => defaultEntry }) {
+  getCatalog = () => catalog, getSessionCatalog = getCatalog, getDefaultEntry = () => defaultEntry }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
   // The same wire model may reach one harness through several providers, so the provider belongs
   // to the identity: a model alone is only usable when exactly one entry serves it.
-  const routeFor = (model, provider) => getCatalog().find(entry => entry.model === model
-    && (provider === undefined || entry.provider === provider))
+  const routeFor = (model, provider, entries = getCatalog()) => {
+    const matches = entries.filter(entry => entry.model === model && (provider === undefined || entry.provider === provider))
+    return matches.length === 1 ? matches[0] : undefined
+  }
+  const sessionCatalog = async (id, refresh = false) => {
+    try { return await getSessionCatalog(id, refresh) } catch { return undefined }
+  }
+  const unavailableCatalog = () => Response.json({ error: 'Model catalog unavailable' }, { status: 503, headers: { 'cache-control': 'no-store' } })
   const ambiguous = model => getCatalog().filter(entry => entry.model === model).length > 1
   const defaultRoute = () => {
     const entry = getDefaultEntry()
@@ -60,8 +66,16 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   }
   ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/models`, methods: ['GET'], requestBody: 'buffered',
-    fetch: () => Response.json({ models: getCatalog().map(entry => ({ model: entry.model, harness, provider: entry.provider,
-      reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers: { 'cache-control': 'no-store' } }),
+    async fetch(request) {
+      const headers = { 'cache-control': 'no-store' }
+      const ids = harness === 'pi' && request ? new URL(request.url).searchParams.getAll('sessionId') : []
+      if (ids.length > 1 || (ids.length && (!ids[0] || ids[0].length > 256))) return Response.json({ error: 'Expected one sessionId' }, { status: 400, headers })
+      if (ids.length && !mappings.views().some(([id]) => id === ids[0])) return Response.json({ error: 'Pi view is not available' }, { status: 404, headers })
+      const entries = ids.length ? await sessionCatalog(ids[0], true) : getCatalog()
+      if (!entries) return unavailableCatalog()
+      return Response.json({ models: entries.map(entry => ({ model: entry.model, harness, provider: entry.provider,
+        reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers })
+    },
   }), `pshermes-${harness}.models-route`)
   ctx.effect(() => ctx.connection.fetch.register({
     path: `${basePath}/sessions`, methods: ['POST'], requestBody: 'buffered',
@@ -141,7 +155,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
       const view = typeof input?.sessionId === 'string' && mappings.views().find(([id]) => id === input.sessionId)?.[1]
       // The view's own model decides which efforts this harness accepts.
-      const route = view?.modelRoute && routeFor(view.modelRoute.model)
+      const entries = view?.modelRoute ? await sessionCatalog(input.sessionId) : []
+      if (!entries) return unavailableCatalog()
+      const route = view?.modelRoute && routeFor(view.modelRoute.model, view.modelRoute.provider, entries)
       if (!input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => !['sessionId', 'reasoningEffort'].includes(key))
         || !view || route === undefined || route.provider !== view.modelRoute.provider
@@ -182,8 +198,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       if (!mappings.views().some(([id]) => id === input.sessionId)) {
         return Response.json({ error: `Not an owned ${harness} view` }, { status: 404, headers })
       }
-      const entry = input.provider !== undefined ? routeFor(input.model, input.provider)
-        : ambiguous(input.model) ? undefined : routeFor(input.model)
+      const entries = await sessionCatalog(input.sessionId)
+      if (!entries) return unavailableCatalog()
+      const entry = routeFor(input.model, input.provider, entries)
       if (!entry) return Response.json({ error: `This ${harness} view cannot run that model` }, { status: 400, headers })
       const efforts = entry.reasoning?.efforts?.map(effort => effort.id) ?? []
       if (input.reasoningEffort !== undefined && !efforts.includes(input.reasoningEffort)) {

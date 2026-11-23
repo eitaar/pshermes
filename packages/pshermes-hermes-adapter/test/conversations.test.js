@@ -9,7 +9,7 @@ import { createApplyEngine } from '../src/apply-engine.js'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
-  harness = 'hermes', defaultEntry, beforePublish, deleting = [], holdGate, getCatalog, getDefaultEntry } = {}) {
+  harness = 'hermes', defaultEntry, beforePublish, deleting = [], holdGate, getCatalog, getSessionCatalog, getDefaultEntry } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -33,7 +33,7 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, holdGate, getCatalog, getDefaultEntry,
+    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, holdGate, getCatalog, getSessionCatalog, getDefaultEntry,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -405,6 +405,28 @@ test('a model change on an owned view is routed to the harness and never creates
   assert.deepEqual(calls, [['owned', { model: 'luna', provider: 'nous', efforts: ['high'], reasoningEffort: 'high', confirmExpensive: false }]])
   assert.deepEqual(h.mounted, mountedBefore, 'a model change never mounts a view')
   assert.equal(h.published.length, publishedBefore, 'a model change never publishes a session')
+})
+
+test('the Pi picker refreshes its own child and validates a switch against that child without refreshing again', async t => {
+  const a = { provider: 'pshermes', model: 'fixture/a', reasoning: { efforts: [{ id: 'off' }] } }
+  const b = { ...a, model: 'fixture/b' }
+  const refreshed = [], switched = []
+  const h = await host({ harness: 'pi', catalog: [a], saved: ['left', 'right'].map(id => [id, { cwd: '/work', modelRoute: a }]),
+    getSessionCatalog: async (id, refresh) => { if (refresh) refreshed.push(id); return id === 'left' ? [a, b] : [a] },
+    setModel: async (id, selection) => { switched.push(id); return selection },
+  })
+  t.after(h.disposeAll)
+  const get = id => h.routes.get('/api/pshermes/pi/models').fetch(new Request('http://localhost/models?sessionId=' + id))
+  const select = id => h.routes.get('/api/pshermes/pi/model').fetch(new Request('http://localhost/model', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: id, model: b.model, provider: b.provider }),
+  }))
+  assert.deepEqual((await (await get('left')).json()).models.map(row => row.model), ['fixture/a', 'fixture/b'])
+  assert.equal((await get('unknown')).status, 404)
+  assert.equal((await select('right')).status, 400)
+  assert.equal((await select('left')).status, 200)
+  assert.deepEqual(refreshed, ['left'])
+  assert.deepEqual(switched, ['left'])
 })
 
 test('a model change reports busy, unconfirmed and unverified harness answers distinctly', async () => {

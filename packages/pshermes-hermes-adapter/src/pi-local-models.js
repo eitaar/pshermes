@@ -1,0 +1,58 @@
+import { discoverProviderModels } from './model-discovery.js'
+
+const provider = 'pshermes'
+const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
+const defaults = { input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 16384,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+
+export default function (pi) {
+  let listener
+  pi.on('session_start', (_event, ctx) => {
+    const registry = ctx.modelRegistry
+    const source = registry.getProvider(provider)
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(source?.baseUrl)) return
+    const configured = new Map(source.getModels().map(model => [model.id, model]))
+    let last, key
+    pi.registerProvider(provider, { async refreshModels({ allowNetwork, credential, baseUrl, signal }) {
+      if (baseUrl !== source.baseUrl) return []
+      // Pi recomposes this provider cache-only before it asks for a network refresh.
+      if (!allowNetwork) return last
+      if (credential?.type !== 'api_key' || !credential.key) return (last = [])
+      const result = await discoverProviderModels({ provider: { baseUrl }, apiKey: credential.key,
+        fetch: (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(13_000)]) }) })
+      signal.throwIfAborted()
+      if (result.reason === 'unreachable' && key === credential.key) return last
+      key = credential.key
+      const rows = result.ok ? result.candidates : []
+      const unique = new Set()
+      const models = []
+      for (const { model: id, endpoints: paths } of rows) {
+        if (!/^[^/\s]+\/.+$/u.test(id) || unique.has(id)) return (last = [])
+        unique.add(id)
+        const known = configured.get(id)
+        const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
+        if (api) models.push({ ...(known ?? defaults), id, name: known?.name ?? id, api, baseUrl })
+      }
+      last = models
+      return last
+    } })
+    if (!process.send) return
+    let refreshing
+    listener = async message => {
+      if (message?.type !== 'pshermes/pi-models' || typeof message.id !== 'string') return
+      let models
+      try {
+        if (message.refresh && ctx.isIdle()) {
+          refreshing ??= registry.refresh({ providers: [provider], allowNetwork: true, signal: AbortSignal.timeout(15_000) })
+            .finally(() => { refreshing = undefined })
+        }
+        const result = await refreshing
+        if (result?.aborted || result?.errors.size) throw new Error('Pi catalog refresh failed')
+        models = registry.getAvailable().filter(model => model.provider === provider).map(model => model.id)
+      } catch { /* Never expose a credential or a native error over this channel. */ }
+      if (process.connected) process.send({ type: message.type, id: message.id, models }, () => {})
+    }
+    process.on('message', listener)
+  })
+  pi.on('session_shutdown', () => { if (listener) process.off('message', listener) })
+}

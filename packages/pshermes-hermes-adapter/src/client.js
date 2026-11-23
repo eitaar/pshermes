@@ -517,7 +517,8 @@ window.__ModuleLoader__.load({
           } },
           async load() {
             try {
-              const response = await fetch(`/api/pshermes/${harness}/models`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+              const query = harness === 'pi' ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
+              const response = await fetch(`/api/pshermes/${harness}/models${query}`, { cache: 'no-store', signal: AbortSignal.timeout(harness === 'pi' ? 17_000 : 10_000) })
               if (!response.ok) throw new Error('モデル対応表を取得できませんでした')
               const result = await response.json()
               if (!Array.isArray(result.models)) throw new Error('モデル対応表を確認できませんでした')
@@ -526,7 +527,7 @@ window.__ModuleLoader__.load({
                 { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
               if (settingsResponse.ok) {
                 const settings = await settingsResponse.json()
-                const entry = catalog.find(candidate => candidate.model === (settings.model ?? settings.selectedModel))
+                const entry = entryFor({ model: settings.model ?? settings.selectedModel, provider: settings.provider })
                 const effort = settings.reasoningEffort ?? settings.selectedReasoningEffort
                 if (entry) current = { model: entry.model, provider: entry.provider, ...(effort ? { reasoningEffort: effort } : {}) }
               }

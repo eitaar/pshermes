@@ -189,6 +189,8 @@ export async function apply(ctx, initialConfig = {}) {
   const config = { ...initialConfig, get pi() {
     const current = snapshot.current
     return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
+      localModels: Boolean(localProviderDirectory && current.entriesFor('pi')?.some(entry => entry.provider === 'pshermes'
+        && entry.providerId === 'pshermes' && /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(entry.definition.baseUrl))),
       centralAuthentication: false,
       centralAuthenticationProvider: current.centralAuthenticationProvider }
   } }
@@ -292,6 +294,14 @@ export async function apply(ctx, initialConfig = {}) {
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
     getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
+    async getSessionCatalog(id, refresh) {
+      const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined
+      const catalog = snapshot.activeFor('pi').catalogFor('pi')
+      if (!ids) return catalog
+      const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
+      return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(model => local.get(model)
+        ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } })]
+    },
     getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),
     mount: async options => {
       const selected = snapshot.activeFor('pi').entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model

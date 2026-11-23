@@ -285,6 +285,17 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   return {
     start: () => start(), respondUI,
+    async readLocalModels(refresh) {
+      // Inspect only the current child. Opening a picker must not start or recover a conversation.
+      if (!config.pi?.localModels || status !== 'ready' || disposed || staleChild() || mappings.deletion?.(id)) return
+      const child = client
+      const request = 'pshermes/pi-models'
+      if (!refresh || deps.applyEngine?.applying) return child.request(request)
+      return withRuntimeWork(deps.applyEngine, async () => {
+        const held = await deps.holdGate?.('pi')
+        return child.request(request, { refresh: !held && !running && !recoveryRequired && !mappings.get(id)?.pending })
+      })
+    },
     async prepareDeletion() {
       if (running) throw new Error('Pi work must be inactive before deletion')
       disposed = true
