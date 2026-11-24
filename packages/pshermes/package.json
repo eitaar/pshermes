@@ -11,20 +11,24 @@
     ".": "./src/index.js",
     "./package.json": "./package.json"
   },
-  "files": ["src", "README.md"],
+  "files": [
+    "src",
+    "README.md"
+  ],
   "scripts": {
     "test": "node --test"
   },
   "dependencies": {
-    "hono": "^4.13.13",
     "@hono/node-server": "^1.14.0",
+    "hono": "^4.13.13",
     "yaml": "^2.8.1"
   },
   "peerDependencies": {
     "@pshermes/hermes-adapter": "0.0.1"
   },
   "devDependencies": {
-    "@pshermes/hermes-adapter": "file:../pshermes-hermes-adapter"
+    "@pshermes/hermes-adapter": "file:../pshermes-hermes-adapter",
+    "playwright-core": "1.65.0"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

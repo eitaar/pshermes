@@ -15,6 +15,8 @@ const file = name => fileURLToPath(new URL(name, import.meta.url))
 const lane = process.argv[2]
 assert.ok(['pi', 'dsh', 'hermes', 'dsh-picker', 'dsh-picker-siwc', 'hermes-picker', 'dsh-siwc'].includes(lane))
 const browser = lane === 'dsh-picker' || lane === 'dsh-picker-siwc' || lane === 'hermes-picker', plan = lane.endsWith('-siwc')
+const hermesPicker = lane === 'hermes-picker'
+const callName = hermesPicker ? 'tool_call' : 'fixture_tick'
 const root = await mkdtemp(join(tmpdir(), `pshermes-provider-${lane}-`))
 const home = join(root, 'harness'); await mkdir(home)
 const local = randomUUID(), upstreamKey = randomUUID(), tick = `tick-${randomUUID()}`
@@ -66,19 +68,21 @@ const upstream = createServer(async (req, res) => {
     if (n > 1) { assert.ok(history.includes('first fixture reply')); assert.ok(history.includes('second fixture input')) }
     if (browser && n === 2) {
       assert.ok(listings.includes('a,b'), 'no fresh catalog read before sending B')
-      if (!plan) assert.ok(body.tools?.some(tool => tool.name === 'fixture_tick'), 'fixture tool not offered')
+      if (!plan) assert.ok(body.tools?.some(tool => tool.name === callName), 'fixture tool not offered')
+      if (hermesPicker) assert.ok(JSON.stringify(body.tools).includes('fixture_tick'), 'fixture absent from bridge catalog')
     }
     if (n === 3) {
       const output = body.input.filter(i => i.type === 'function_call_output')
       assert.equal(output.length, 1); assert.equal(output[0].call_id, 'call_fixture'); const result = JSON.stringify(output[0].output)
       assert.ok(result.includes(tick), `native tool returned ${result.replaceAll(local, '[redacted]').replaceAll(upstreamKey, '[redacted]').slice(0, 300)}`)
-      const calls = body.input.filter(i => i.type === 'function_call' && i.name === 'fixture_tick')
+      const calls = body.input.filter(i => i.type === 'function_call' && i.name === callName)
       assert.equal(calls.length, 1)
       assert.equal(calls[0].call_id, output[0].call_id)
       assert.ok(body.input.indexOf(calls[0]) < body.input.indexOf(output[0]))
     }
-    const item = n === 2 ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: 'fixture_tick', arguments: '{}', status: 'completed' }
-      : { type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: n === 1 ? 'first fixture reply' : 'offline complete', annotations: [] }] }
+    const item = n === 2 ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: callName,
+      arguments: hermesPicker ? JSON.stringify({ calls: [{ name: 'fixture_tick', arguments: {} }] }) : '{}', status: 'completed' }
+      : { type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: n === 1 ? 'first fixture reply' : hermesPicker ? `offline complete ${tick}` : 'offline complete', annotations: [] }] }
     const response = { id: `resp_${n}`, object: 'response', status: 'completed', model: body.model, output: [item], usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 } }
     res.writeHead(200, plan ? {} : { 'content-type': 'text/event-stream' })
     for (const e of [{ type: 'response.created', response: { ...response, status: 'in_progress', output: [] } }, { type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }]) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
@@ -120,10 +124,10 @@ try {
   let child
   if (browser) {
     const { PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH, PSHERMES_HERMES_BIN } = process.env
-    assert.ok(PSHERMES_DSH_ENTRY && PSHERMES_AGENT_BROWSER_BIN && AGENT_BROWSER_EXECUTABLE_PATH, 'supply the dsh, agent-browser and Chromium paths')
+    assert.ok(PSHERMES_DSH_ENTRY && (hermesPicker || PSHERMES_AGENT_BROWSER_BIN) && AGENT_BROWSER_EXECUTABLE_PATH, 'supply the dsh, agent-browser and Chromium paths')
     if (lane === 'hermes-picker') assert.ok(PSHERMES_HERMES_BIN, 'supply the isolated Hermes venv binary')
     await writeFile(join(home, 'picker-fixture'), 'isolated picker')
-    child = start(process.execPath, [file(lane === 'hermes-picker' ? 'hermes-picker.mjs' : 'dsh-picker.mjs'), PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH], vars)
+    child = start(process.execPath, [file(lane === 'hermes-picker' ? 'hermes-picker.mjs' : 'dsh-picker.mjs'), PSHERMES_DSH_ENTRY, ...(hermesPicker ? [] : [PSHERMES_AGENT_BROWSER_BIN]), AGENT_BROWSER_EXECUTABLE_PATH], vars)
   } else if (lane === 'hermes') {
     assert.ok(process.env.PSHERMES_HERMES_PYTHON && process.env.PSHERMES_HERMES_SOURCE)
     child = start(process.env.PSHERMES_HERMES_PYTHON, ['-I', '-B', file('hermes.py'), process.env.PSHERMES_HERMES_SOURCE], vars)
@@ -135,7 +139,7 @@ try {
   assert.equal((await child.done)[0], 0, `${lane} failed after ${listings.length} upstream listings and ${posts.length} upstream POSTs`)
   assert.deepEqual(posts, ['a', 'b', 'b']); assert.ok(listings.includes('a') && listings.includes('a,b'))
   if (browser) {
-    assert.equal(await readFile(join(home, 'tick-count'), 'utf8'), 'tick\n')
+    assert.deepEqual((await readFile(join(home, 'tick-count'), 'utf8')).split(/\r?\n/), ['tick', ''])
     assert.equal(provider.p.exitCode, null)
     console.log('Stock picker: native tool executed once; provider process unchanged')
   }

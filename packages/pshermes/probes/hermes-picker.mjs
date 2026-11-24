@@ -2,18 +2,19 @@
 // Mirrors dsh-picker.mjs but the conversation is Hermes-owned: the pshermes Host spawns the
 // real `hermes serve` venv backend, whose agent turns run inside that separate process.
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
+import { chromium } from 'playwright-core'
+import YAML from 'yaml'
 import { prepareModelConfiguration, publishModelConfiguration } from '../../pshermes-hermes-adapter/src/model-configuration.js'
 
-const [dsh, browser, chrome] = process.argv.slice(2)
-assert.ok([dsh, browser, chrome].every(path => path && isAbsolute(path)))
+const [dsh, chrome] = process.argv.slice(2)
+assert.ok([dsh, chrome].every(path => path && isAbsolute(path)))
 const home = resolve(process.env.HOME)
 assert.equal(basename(home), 'harness')
 assert.ok(basename(dirname(home)).startsWith('pshermes-provider-hermes-picker-'))
@@ -59,10 +60,7 @@ const plan = await prepareModelConfiguration(registry)
 const files = [...plan.writes.map(w => w.file), join(registry, 'models.yml'), join(registry, '.env'), join(provider, 'provider.yml')]
 assert.ok(files.every(p => resolve(p).startsWith(home + sep)))
 await publishModelConfiguration(plan)
-// TEMPOFF removed: the plugins opt-in seeds after Host readiness, before any backend start.
-// config.yaml itself is outside the hash set: the fixture seeds it mid-run by design.
 const hashes = () => Promise.all(files.map(async p => createHash('sha256').update(await readFile(p)).digest('hex')))
-const expectedHashes = await hashes()
 const { key: hostKey } = JSON.parse(await readFile(join(provider, '.pshermes-provider-host.json'), 'utf8'))
 
 const system = Object.fromEntries(['SystemRoot', 'WINDIR', 'PATH', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'].flatMap(k => process.env[k] ? [[k, process.env[k]]] : []))
@@ -75,53 +73,9 @@ const host = spawn(process.execPath, [dsh, '--profile', 'web', '--host', '127.0.
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
 })
 const exit = once(host, 'exit')
-let log = '', opened = false, stage = 'Host startup'
+let log = '', stage = 'Host startup'
 for (const stream of [host.stdout, host.stderr]) stream.on('data', chunk => { log = (log + chunk).slice(-50000) })
-const session = `pshermes-picker-${randomUUID()}`
-const exec = promisify(execFile)
-async function ab(...args) {
-  let output
-  try {
-    output = await exec(browser, ['--json', '--session', session, ...args], { windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024,
-      env: { ...system, AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1', AGENT_BROWSER_EXECUTABLE_PATH: chrome,
-        AGENT_BROWSER_DEFAULT_TIMEOUT: '12000', AGENT_BROWSER_IDLE_TIMEOUT_MS: '90000' } })
-  } catch (error) { output = error }
-  let result
-  try { result = JSON.parse(output.stdout) } catch { throw new Error(`No agent-browser JSON for ${args[0]}`) }
-  if (!result.success) throw new Error(`Browser ${args[0]} failed: ${result.error}`)
-  return result.data
-}
-
-const abEnv = (timeout, ...args) => exec(browser, ['--json', '--session', session, ...args], { windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024,
-  env: { ...system, AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1', AGENT_BROWSER_EXECUTABLE_PATH: chrome,
-    AGENT_BROWSER_DEFAULT_TIMEOUT: timeout, AGENT_BROWSER_IDLE_TIMEOUT_MS: '90000' } }).then(output => {
-  const result = JSON.parse(output.stdout)
-  if (!result.success) throw new Error(`Browser ${args[0]} failed: ${result.error}`)
-  return result.data
-})
-const ev = async js => (await ab('eval', '-b', Buffer.from(js).toString('base64'))).result
-const slot = '[data-slot="conversation.input.model"] button'
-const editor = '[role="textbox"][data-lexical-editor][contenteditable="true"]'
-const radio = model => `[role="menuitemradio"][title="${model}"]`
-const element = selector => `document.querySelector(${JSON.stringify(selector)})`
-const sid = 'document.querySelector("[data-conversation-session]")?.dataset.conversationSession'
-async function openModeMenu() {
-  await ab('click', 'button[aria-label$="新しい会話を開始"]')
-  await ab('wait', '[role="menuitem"]')
-  const items = await ev("Array.from(document.querySelectorAll('[role=menuitem]'), n => n.textContent)")
-  const target = items.findIndex(text => text?.trim() === 'Hermes')
-  assert.ok(target >= 0, `brand menu must offer Hermes: ${JSON.stringify(items)}`)
-  // agent-browser's click cannot see these portal items; dispatch a real mouse sequence instead.
-  await ev(`(() => { const el = document.querySelectorAll('[role="menuitem"]')[${target}]; el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); el.click(); })()`)
-}
-async function prompt(input, output) {
-  await ab('focus', editor)
-  await ab('keyboard', 'inserttext', input)
-  await ab('press', 'Enter')
-  // A first Hermes turn cold-starts the real hermes serve backend; 15 minutes is the ceiling the
-  // dsh-picker never needs, but the first serve start legitimately takes tens of seconds.
-  await abEnv('900000', 'wait', '--text', output)
-}
+let browser
 try {
   const deadline = Date.now() + 120000
   const loginUrl = /http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+/
@@ -129,54 +83,70 @@ try {
     assert.ok(Date.now() < deadline && host.exitCode === null && !host.signalCode, 'isolated dsh did not become ready')
     await delay(100)
   }
-  const [login] = log.match(loginUrl)
-  stage = 'open isolated conversation'; opened = true
-  await ab('open', login)
-  await ab('wait', '--fn', '!!window.__ModuleLoader__')
-  // Seed the plugins opt-in only after the Host's startup readiness and the web client have
-  // loaded: publish deletes unknown root keys, and hermes serve reads its config only when a
-  // conversation's first turn starts it, so this stays invisible to classification and drift.
-  const bare = await readFile(join(hermes, 'config.yaml'), 'utf8')
-  const close = bare.lastIndexOf('}')
-  assert.ok(close > 0, 'the isolated hermes config must be a flow mapping')
-  await writeFile(join(hermes, 'config.yaml'), bare.slice(0, close)
-    + '\n  plugins:\n    enabled:\n      - fixture-tick\n' + bare.slice(close))
-  await ab('press', 'Escape')
-  stage = 'create Hermes-owned conversation'
-  await openModeMenu()
-  const current = `${element(slot)}?.getAttribute('aria-label')`
-  await ab('wait', '--fn', `document.querySelector("[data-conversation-session]")?.dataset.conversationSession?.startsWith("session-pshermes-hermes-")`)
-  const id = await ev(sid)
-  assert.ok(id?.startsWith('session-pshermes-hermes-'), `expected a Hermes-owned session id, got ${id}`)
+  stage = 'open isolated conversation'
+  browser = await chromium.launch({ executablePath: chrome, env: system })
+  const page = await browser.newPage({ serviceWorkers: 'block' })
+  page.setDefaultTimeout(20000)
+  await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort())
+  await page.goto(log.match(loginUrl)[0])
+  await page.waitForFunction(() => !!window.__ModuleLoader__)
+
+  // Seed after Host publication but before Hermes starts. Keep auxiliary inference and first-use writes out of the measurement.
+  const configPath = join(hermes, 'config.yaml')
+  const cfg = YAML.parse(await readFile(configPath, 'utf8'))
+  cfg.plugins = { enabled: ['fixture-tick'] }
+  cfg.auxiliary = { ...cfg.auxiliary, title_generation: { enabled: false } }
+  cfg.onboarding = { seen: { profile_build_offered: true } }
+  await writeFile(configPath, YAML.stringify(cfg))
+  const expectedHashes = await hashes()
+
+  await page.keyboard.press('Escape')
+  await page.locator('button[aria-label$="新しい会話を開始"]').click()
+  await page.getByRole('menuitem', { name: 'Hermes', exact: true }).click()
+  const session = page.locator('[data-conversation-session^="session-pshermes-hermes-"]')
+  await session.waitFor()
+  const id = await session.getAttribute('data-conversation-session')
+  const marker = randomUUID()
+  await page.evaluate(value => { window.__pickerProbe = value }, marker)
+  const slot = page.locator('[data-slot="conversation.input.model"] button')
+  async function openModels() {
+    await slot.click()
+    await page.getByRole('menuitem', { name: /モデル|Model/i }).first().click()
+  }
+  async function prompt(input, output) {
+    await page.locator('[role="textbox"][data-lexical-editor][contenteditable="true"]').focus()
+    await page.keyboard.insertText(input)
+    await page.keyboard.press('Enter')
+    await page.getByText(output, { exact: true }).last().waitFor({ timeout: 65000 })
+  }
+  const radio = model => page.locator(`[role="menuitemradio"][title="${model}"]`)
   stage = 'warm A'
   await prompt('first fixture input', 'first fixture reply')
-  stage = 'reopen the picker on A'
-  await ab('click', slot)
-  await ab('wait', '[role="menuitemradio"]')
-  await ab('wait', radio(A))
-  assert.equal(await ev(`${element(radio(A))}.getAttribute('aria-checked')`), 'true')
-  assert.equal(await ev(`!!${element(radio(B))}`), false, 'upstream-only B must not appear before its listing is verified')
-  await ab('press', 'Escape'); await ab('press', 'Escape')
-  const documentId = randomUUID()
-  await ev(`window.__pickerProbe = ${JSON.stringify(documentId)}`)
+  assert.deepEqual(await hashes(), expectedHashes)
+  await openModels()
+  assert.equal(await radio(A).getAttribute('aria-checked'), 'true')
+  assert.equal(await radio(B).count(), 0)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+
   stage = 'reopen after upstream-only B addition'
   await writeFile(join(home, 'upstream-add-b'), 'upstream lists B', { flag: 'wx' })
-  await ab('click', slot)
-  await ab('wait', radio(B))
-  const seen = await ev("Array.from(document.querySelectorAll('[role=menuitemradio]'), n => [n.title,n.getAttribute('aria-checked'),n.disabled])")
-  for (const row of [[A, 'true', false], [B, 'false', false]]) assert.ok(seen.some(actual => JSON.stringify(actual) === JSON.stringify(row)))
-  assert.ok(!seen.some(row => row[0] === 'neighbor-model'), 'the Hermes picker must not serve dsh neighbor entries')
+  await openModels()
+  assert.equal(await radio(B).getAttribute('aria-checked'), 'false')
+  assert.equal(await radio(A).getAttribute('aria-checked'), 'true')
+  assert.equal(await radio('neighbor-model').count(), 0)
   assert.deepEqual(await hashes(), expectedHashes)
   stage = 'select and send B'
-  await ab('click', radio(B)); await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(B)})`)
-  await prompt('second fixture input', 'offline complete')
-  assert.equal(await ev(sid), id)
-  assert.equal(await ev('window.__pickerProbe'), documentId)
+  await radio(B).click()
+  await page.waitForFunction(model => document.querySelector('[data-slot="conversation.input.model"] button')?.getAttribute('aria-label')?.includes(model), B)
+  await prompt('second fixture input', 'offline complete ' + process.env.PROBE_TICK)
+  assert.equal(await session.getAttribute('data-conversation-session'), id)
+  assert.equal(await page.evaluate(() => window.__pickerProbe), marker)
   assert.equal(host.exitCode, null); assert.equal(host.signalCode, null)
   assert.deepEqual(await hashes(), expectedHashes)
-  const page = await ev('({text:document.body.innerText, resources:performance.getEntriesByType("resource").map(r=>r.name)})')
-  assert.ok(![process.env.PROBE_LOCAL, hostKey].some(key => JSON.stringify(page).includes(key)))
-  console.log(`Stock Hermes picker: A still checked on reopen; B selected; same conversation and document; ${files.length} unchanged config hashes`)
+  const visible = await page.evaluate(() => [document.body.innerText, ...performance.getEntriesByType('resource').map(r => r.name)].join('\n'))
+  assert.ok(![process.env.PROBE_LOCAL, hostKey].some(key => visible.includes(key)))
+  console.log(`Hermes: final tool result visible in the same conversation; ${files.length} config hashes unchanged`)
 } catch (error) {
   const redact = value => String(value).replaceAll(process.env.PROBE_LOCAL, '[redacted]').replaceAll(hostKey, '[redacted]').replace(/token=\S+/gi, 'token=[private]')
   console.error(`Hermes picker failure at ${stage}: ${redact(error.message)}`)
@@ -186,8 +156,7 @@ try {
   process.exitCode = 1
 } finally {
   try {
-    if (opened) await ab('close')
-    await exec(browser, ['close', '--all'], { timeout: 30000 }).catch(() => {})
+    await browser?.close()
   } finally {
     if (host.exitCode === null && !host.signalCode) host.kill()
     await exit
