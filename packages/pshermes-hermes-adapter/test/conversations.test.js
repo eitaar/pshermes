@@ -429,6 +429,26 @@ test('the Pi picker refreshes its own child and validates a switch against that 
   assert.deepEqual(switched, ['left'])
 })
 
+test('the Hermes picker serves a provider-scoped live catalog to every owned view', async t => {
+  const a = { provider: 'pshermes', model: 'fixture/a', reasoning: { efforts: [{ id: 'none' }] } }
+  const b = { ...a, model: 'fixture/b' }
+  const served = []
+  const h = await host({ harness: 'hermes', catalog: [a], saved: [['left', { cwd: '/work', modelRoute: a }]],
+    getSessionCatalog: async (id, refresh) => { served.push([id, refresh]); return refresh ? [a, b] : [a, b] },
+    setModel: async (_id, selection) => selection,
+  })
+  t.after(h.disposeAll)
+  const bare = await h.routes.get('/api/pshermes/hermes/models').fetch(new Request('http://localhost/models'))
+  assert.deepEqual((await bare.json()).models.map(row => row.model), ['fixture/a'], 'a sessionless caller still reads the applied listing')
+  const list = await h.routes.get('/api/pshermes/hermes/models').fetch(new Request('http://localhost/models?sessionId=left'))
+  assert.deepEqual((await list.json()).models.map(row => row.model), ['fixture/a', 'fixture/b'], 'an owned view is served the live listing')
+  const select = await h.routes.get('/api/pshermes/hermes/model').fetch(new Request('http://localhost/model', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: 'left', model: b.model, provider: b.provider }),
+  }))
+  assert.equal(select.status, 200, 'a live model is selectable against the session catalog')
+})
+
 test('a model change reports busy, unconfirmed and unverified harness answers distinctly', async () => {
   const answers = [
     [{ code: 'pshermes/model-confirm', message: 'This model is expensive' }, 409, /expensive/],

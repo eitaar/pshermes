@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url'
 
 const file = name => fileURLToPath(new URL(name, import.meta.url))
 const lane = process.argv[2]
-assert.ok(['pi', 'dsh', 'hermes', 'dsh-picker', 'dsh-siwc', 'dsh-picker-siwc'].includes(lane))
-const browser = lane.startsWith('dsh-picker'), plan = lane.endsWith('-siwc')
+assert.ok(['pi', 'dsh', 'hermes', 'dsh-picker', 'dsh-picker-siwc', 'hermes-picker', 'dsh-siwc'].includes(lane))
+const browser = lane === 'dsh-picker' || lane === 'dsh-picker-siwc' || lane === 'hermes-picker', plan = lane.endsWith('-siwc')
 const root = await mkdtemp(join(tmpdir(), `pshermes-provider-${lane}-`))
 const home = join(root, 'harness'); await mkdir(home)
 const local = randomUUID(), upstreamKey = randomUUID(), tick = `tick-${randomUUID()}`
@@ -90,13 +90,13 @@ const env = { ...system, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPD
   PI_CODING_AGENT_DIR: home, PI_OFFLINE: '1', HERMES_HOME: home, HERMES_DISABLE_LAZY_INSTALLS: '1', DSH_HOME: home, NO_PROXY: '127.0.0.1' }
 const children = []
 function start(binary, args, vars) {
-  const p = spawn(binary, args, { cwd: home, env: { ...env, ...vars }, timeout: browser ? 220000 : 90000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn(binary, args, { cwd: home, env: { ...env, ...vars }, timeout: browser ? 540000 : 90000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   const done = once(p, 'exit'); children.push({ p, done }); p.stderr.pipe(process.stderr)
   return { p, done }
 }
 try {
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
-  const directory = lane.startsWith('dsh') ? join(home, 'provider') : root
+  const directory = lane.startsWith('dsh') || lane === 'hermes-picker' ? join(home, 'provider') : root
   if (directory !== root) await mkdir(directory)
   const config = join(directory, 'provider.yml')
   const fakeOrigin = `http://127.0.0.1:${upstream.address().port}`
@@ -116,13 +116,14 @@ try {
   const lines = createInterface({ input: provider.p.stdout })
   const [line] = await Promise.race([once(lines, 'line'), provider.done.then(() => { throw Error('provider did not start') })])
   const url = line.match(/http:\/\/127\.0\.0\.1:\d+\/v1$/)?.[0]; assert.ok(url)
-  const vars = { PROBE_URL: url, PROBE_LOCAL: local, PROBE_TICK: tick, ...(lane.startsWith('dsh') ? { PROBE_DIRECTORY: directory, PROBE_QUALIFIER: qualifier } : {}) }
+  const vars = { PROBE_URL: url, PROBE_LOCAL: local, PROBE_TICK: tick, PSHERMES_HERMES_BIN: process.env.PSHERMES_HERMES_BIN, ...(lane.startsWith('dsh') || lane === 'hermes-picker' ? { PROBE_DIRECTORY: directory, PROBE_QUALIFIER: qualifier } : {}) }
   let child
   if (browser) {
-    const { PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH } = process.env
+    const { PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH, PSHERMES_HERMES_BIN } = process.env
     assert.ok(PSHERMES_DSH_ENTRY && PSHERMES_AGENT_BROWSER_BIN && AGENT_BROWSER_EXECUTABLE_PATH, 'supply the dsh, agent-browser and Chromium paths')
+    if (lane === 'hermes-picker') assert.ok(PSHERMES_HERMES_BIN, 'supply the isolated Hermes venv binary')
     await writeFile(join(home, 'picker-fixture'), 'isolated picker')
-    child = start(process.execPath, [file('dsh-picker.mjs'), PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH], vars)
+    child = start(process.execPath, [file(lane === 'hermes-picker' ? 'hermes-picker.mjs' : 'dsh-picker.mjs'), PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH], vars)
   } else if (lane === 'hermes') {
     assert.ok(process.env.PSHERMES_HERMES_PYTHON && process.env.PSHERMES_HERMES_SOURCE)
     child = start(process.env.PSHERMES_HERMES_PYTHON, ['-I', '-B', file('hermes.py'), process.env.PSHERMES_HERMES_SOURCE], vars)

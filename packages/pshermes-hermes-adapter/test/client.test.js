@@ -487,7 +487,7 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
     directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
   async (url, options) => {
     calls.push({ url, body: options?.body && JSON.parse(options.body) })
-    if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+    if (url.split('?')[0] === '/api/pshermes/hermes/models') return Response.json({ models: [
       { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
     ] })
     if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
@@ -523,7 +523,7 @@ for (const [answer, ok, pattern] of [[{ selected: { model: 'luna', provider: 'no
       directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
     async (url, options) => {
       calls.push({ url, body: options?.body && JSON.parse(options.body) })
-      if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+      if (url.split('?')[0] === '/api/pshermes/hermes/models') return Response.json({ models: [
         { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
         { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
       ] })
@@ -557,7 +557,7 @@ test('composer model selection surfaces the server reason behind a 503', async (
   const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
     directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }] },
   async url => {
-    if (url === '/api/pshermes/hermes/models') return Response.json({ models: [
+    if (url.split('?')[0] === '/api/pshermes/hermes/models') return Response.json({ models: [
       { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
       { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
     ] })

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { startBackend, discoverBackend } from './backend.js'
 import { createApplyEngine, liveRefusedCode, publishedConfigurationIdentity } from './apply-engine.js'
 import { installProviderHostRoutes } from './local-provider-host.js'
+import { createHermesLocalModels } from './hermes-local-models.js'
 import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
@@ -122,6 +123,10 @@ export async function apply(ctx, initialConfig = {}) {
   const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
   const localDsh = readiness.state === 'active' ? prepared?.localDsh : undefined
   const { localProviderDirectory } = initialConfig
+  // Hermes has no per-child channel; its live listing is provider-scoped and verified once, then
+  // shared by every owned view. The inference key is the same local key the projection publishes.
+  const hermesLocal = createHermesLocalModels({ directory: localDsh?.directory,
+    inferenceKey: localDsh?.inferenceKey, log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
   if (localDsh && (localProviderDirectory !== localDsh.directory || (liveLocations.profilePatch
     && !sameLocation(liveLocations.profilePatch, prepared.targets.dsh)))) throw new Error('Local provider cutover requires its published Host profile')
   if (!localDsh && localProviderDirectory !== undefined) installProviderHostRoutes(ctx, localProviderDirectory)
@@ -277,6 +282,20 @@ export async function apply(ctx, initialConfig = {}) {
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
   await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.activeFor('hermes').catalogFor('hermes'),
+    // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
+    // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
+    // bare registry id. An unverified listing leaves the applied rows unchanged.
+    async getSessionCatalog(_id, refresh) {
+      const catalog = snapshot.activeFor('hermes').catalogFor('hermes')
+      const ids = await hermesLocal.read(refresh)
+      if (ids === undefined) return catalog
+      const namespace = snapshot.activeFor('hermes').entriesFor('hermes')
+        ?.find(entry => entry.providerId === 'pshermes')?.provider
+      if (!namespace) return catalog
+      const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
+      return [...catalog.filter(entry => entry.provider !== namespace),
+        ...ids.map(model => applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } })]
+    },
     getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,

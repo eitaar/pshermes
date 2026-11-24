@@ -517,8 +517,10 @@ window.__ModuleLoader__.load({
           } },
           async load() {
             try {
-              const query = harness === 'pi' ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
-              const response = await fetch(`/api/pshermes/${harness}/models${query}`, { cache: 'no-store', signal: AbortSignal.timeout(harness === 'pi' ? 17_000 : 10_000) })
+              // Both owned pickers ask through their session: Pi refreshes its own child, Hermes
+              // verifies the provider-scoped listing. A 404 names a stale view, so it must surface.
+              const query = `?sessionId=${encodeURIComponent(sessionId)}`
+              const response = await fetch(`/api/pshermes/${harness}/models${query}`, { cache: 'no-store', signal: AbortSignal.timeout(harness === 'pi' ? 17_000 : 13_000) })
               if (!response.ok) throw new Error('モデル対応表を取得できませんでした')
               const result = await response.json()
               if (!Array.isArray(result.models)) throw new Error('モデル対応表を確認できませんでした')

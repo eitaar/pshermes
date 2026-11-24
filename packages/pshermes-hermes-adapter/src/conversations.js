@@ -68,9 +68,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     path: `${basePath}/models`, methods: ['GET'], requestBody: 'buffered',
     async fetch(request) {
       const headers = { 'cache-control': 'no-store' }
-      const ids = harness === 'pi' && request ? new URL(request.url).searchParams.getAll('sessionId') : []
+      const ids = request ? new URL(request.url).searchParams.getAll('sessionId') : []
       if (ids.length > 1 || (ids.length && (!ids[0] || ids[0].length > 256))) return Response.json({ error: 'Expected one sessionId' }, { status: 400, headers })
-      if (ids.length && !mappings.views().some(([id]) => id === ids[0])) return Response.json({ error: 'Pi view is not available' }, { status: 404, headers })
+      if (ids.length && !mappings.views().some(([id]) => id === ids[0])) return Response.json({ error: `${harness === 'pi' ? 'Pi' : 'Hermes'} view is not available` }, { status: 404, headers })
       const entries = ids.length ? await sessionCatalog(ids[0], true) : getCatalog()
       if (!entries) return unavailableCatalog()
       return Response.json({ models: entries.map(entry => ({ model: entry.model, harness, provider: entry.provider,

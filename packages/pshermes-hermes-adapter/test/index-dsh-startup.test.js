@@ -39,7 +39,7 @@ async function start(t, directory, overrides = {}, config = {}) {
     openStartupLock: async () => ({ acquire() {}, release() {} }),
     openHostAdmissions: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
       binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),
-    hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
+    hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings, createHermesLocalModels: () => ({ read: async () => undefined }),
     installDshAuthentication: (ctx, options) => {
       frozenModels = typeof options.models === 'function' ? options.models() : options.models
       installDshAuthentication(ctx, options)
