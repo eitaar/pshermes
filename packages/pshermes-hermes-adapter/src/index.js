@@ -320,7 +320,7 @@ export async function apply(ctx, initialConfig = {}) {
     async getSessionCatalog(id, refresh) {
       const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined
       const catalog = snapshot.activeFor('pi').catalogFor('pi')
-      if (!ids) return catalog
+      if (!ids) return catalog.map(entry => entry.provider === 'pshermes' ? localPickerEntry(entry.model, entry) : entry)
       const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(row => {
         const model = row.id ?? row

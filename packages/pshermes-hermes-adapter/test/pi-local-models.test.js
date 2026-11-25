@@ -65,10 +65,12 @@ test('opted-in Pi refresh keeps exact protocols and only retains verified models
     const requests = []
     const context = normalizeContext({ messages: [{ role: 'user', content: 'offline', timestamp: 1 }] })
     for (const reasoning of ['low', 'high', 'max']) {
-      const result = await streamSimple({ ...plan, provider: 'pshermes' }, context, { reasoning, apiKey: 'fixture-key', maxRetries: 0,
+      const result = await streamSimple({ ...plan, provider: 'pshermes' }, context, { reasoning, maxTokens: 256, apiKey: 'fixture-key', maxRetries: 0,
         fetch: async (url, init) => {
           assert.equal(String(url), baseUrl + '/responses')
-          const { model, reasoning } = JSON.parse(init.body)
+          const body = JSON.parse(init.body)
+          assert.equal(Object.hasOwn(body, 'max_output_tokens'), false, 'SIWC rejects max_output_tokens')
+          const { model, reasoning } = body
           requests.push([model, reasoning?.effort])
           return new Response('data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}\n\n', { headers: { 'content-type': 'text/event-stream' } })
         } }).result()

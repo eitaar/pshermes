@@ -1,5 +1,7 @@
 // SIWC offering IDs alone include a registration before the first slash.
-export const siwcName = id => /^[^/@]+@[^/]+\//u.test(id) ? 'openai/' + id.slice(id.indexOf('/') + 1) : undefined
+export const siwcName = id => /^[^/@]+@[^/]+\//u.test(id) ? `openai/${id.slice(id.indexOf('/') + 1)}` : undefined
+export const planCompat = { supportsMaxOutputTokens: false, supportsLongCacheRetention: false,
+  supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
 const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 export const catalogLevels = rows => Array.isArray(rows)
   ? levels.filter(level => rows.some(row => (row?.effort ?? row) === level)) : undefined

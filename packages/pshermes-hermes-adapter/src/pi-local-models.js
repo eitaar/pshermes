@@ -1,6 +1,6 @@
 import { discoverProviderModels } from './model-discovery.js'
 
-import { siwcName, nativeThinking } from './local-model-capabilities.js'
+import { siwcName, nativeThinking, planCompat } from './local-model-capabilities.js'
 
 const provider = 'pshermes'
 const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
@@ -39,7 +39,7 @@ export default function (pi) {
         unique.add(id)
         const known = configured.get(id)
         const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
-        if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl, ...(siwcName(id) ? nativeThinking(levels) : {}) })
+        if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl, ...(siwcName(id) ? { ...nativeThinking(levels), compat: { ...known?.compat, ...planCompat } } : {}) })
       }
       last = models
       return last
