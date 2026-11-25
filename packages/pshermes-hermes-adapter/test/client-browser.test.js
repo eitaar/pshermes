@@ -258,7 +258,7 @@ test('Pi and Hermes skill chips open the actual SKILL.md in the native file prev
       assert.ok(skill, `${label} needs a filesystem skill fixture`)
       const expected = readFileSync(skill.path, 'utf8').replace(/\r\n/g, '\n').slice(0, 500)
       browser('focus', '[role=textbox]')
-      browser('keyboard', 'inserttext', '/' + skill.name)
+      browser('keyboard', 'inserttext', `/${skill.name}`)
       browser('wait', '[role=option]')
       assert.equal(browser('eval', `document.querySelector('[role=option]').textContent.startsWith(${JSON.stringify(skill.name)})`), true)
       browser('press', 'Enter')
@@ -319,7 +319,7 @@ test('owned command menus execute Hermes status and retain Pi native output and 
     browser('focus', '[role=textbox]')
     browser('press', 'Control+a')
     browser('press', 'Backspace')
-    browser('type', '[role=textbox]', '/' + name)
+    browser('type', '[role=textbox]', `/${name}`)
     browser('wait', '[role=option]')
     assert.equal(browser('eval', `Array.from(document.querySelectorAll('[role=option]')).some(e => e.textContent.startsWith(${JSON.stringify(name)}))`), true)
     browser('press', 'Enter') // Select the native leading-input claim.
@@ -352,8 +352,13 @@ test('owned command menus execute Hermes status and retain Pi native output and 
 if (entry && session) test('dashboard sidebar, overview, auth and apply browser acceptance', () => {
   browser('eval', `(() => {
     const check = window.__dashboardCheck = { fetch: window.fetch, calls: [], login: null, state: {
-      registryValid: true, incomplete: [], auth: {state:'signed-out',registrations:[]}, pending: {hermes:'credential',pi:'none',dsh:'none'}, usesChatgpt:false } };
+      canAddProvider:true, registryValid: true, incomplete: [], auth: {state:'signed-out',registrations:[]}, pending: {hermes:'credential',pi:'none',dsh:'none'}, usesChatgpt:false } };
     window.fetch = async (url, options) => {
+      if (String(url) === '/api/pshermes/provider/connections') {
+        const {id,baseUrl,apiKey} = JSON.parse(options.body);
+        if (id !== 'work' || baseUrl !== 'https://example.invalid/v1' || apiKey !== 'fixture-only') return Response.json({}, {status:400});
+        return Response.json({chatModels:0,listingFailed:false}, {status:201});
+      }
       if (!String(url).startsWith('/api/pshermes/dashboard/')) return check.fetch(url, options);
       const path = url.split('/dashboard/')[1]; const body = options.body && JSON.parse(options.body);
       check.calls.push({path,method:options.method ?? 'GET',body,cache:options.cache});
@@ -372,7 +377,14 @@ if (entry && session) test('dashboard sidebar, overview, auth and apply browser 
     browser('wait', '--text', 'ブラウザで認証を完了してください')
     browser('eval', 'window.__dashboardCheck.login()')
     browser('wait', '--fn', `Array.from(document.querySelectorAll('[data-pshermes-dashboard] dt')).some(term => term.textContent === '認証:' && term.nextElementSibling?.textContent === 'stored')`)
-    browser('find', 'role', 'button', 'click', '--name', 'Runtimes', '--exact')
+    assert.equal(browser('eval', `!!Array.from(document.querySelectorAll('[data-pshermes-dashboard] nav button')).find(b => b.textContent === 'Runtimes')`), false)
+    browser('find', 'text', 'プロバイダを追加', 'click', '--exact')
+    browser('fill', 'input[name=id]', 'work')
+    browser('fill', 'input[name=baseUrl]', 'https://example.invalid/v1')
+    browser('fill', 'input[name=apiKey]', 'fixture-only')
+    browser('find', 'role', 'button', 'click', '--name', '登録', '--exact')
+    browser('wait', '--text', '登録済み。チャット対応モデルを確認できませんでした。')
+    assert.equal(browser('eval', "document.querySelector('input[name=apiKey]').value"), '')
     browser('wait', '--text', 'hermes: Pending')
     browser('find', 'role', 'button', 'click', '--name', 'Apply', '--exact')
     browser('wait', '--text', '適用は完了しましたが保留が残っています。次回の適用で解消されます')

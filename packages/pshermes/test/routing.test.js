@@ -36,16 +36,16 @@ function fixture() {
 
 test('two offerings with the same upstream ID keep separate billing routes on both protocols', async () => {
   const { app, state } = fixture()
-  assert.deepEqual((await list(app)).sort(), ['plan@reg1/org/m', 'work/org/m'])
+  assert.deepEqual((await list(app)).sort(), ['plan@reg1/org/m', 'work/org/m', 'work/unknown-purpose'])
   assert.equal((await post(app, 'org/m')).status, 404)
-  assert.equal((await post(app, 'work/unknown-purpose')).status, 404)
-  for (const [id, path] of [['work/org/m', 'chat/completions'], ['plan@reg1/org/m', 'responses']]) {
+  assert.equal((await post(app, 'work/unknown-purpose')).status, 400)
+  for (const [id, path] of [['work/unknown-purpose', 'chat/completions'], ['plan@reg1/org/m', 'responses']]) {
     const response = await post(app, id, path)
     assert.equal(response.status, 200)
     assert.match(await response.text(), /response.completed/)
   }
   assert.deepEqual(state.posts, [
-    { url: 'https://work.invalid/v1/chat/completions', model: 'org/m', auth: 'Bearer fixture-work-key' },
+    { url: 'https://work.invalid/v1/chat/completions', model: 'unknown-purpose', auth: 'Bearer fixture-work-key' },
     { url: 'https://api.openai.com/v1/responses', model: 'org/m', auth: 'Bearer fixture-plan-token' },
   ])
 })

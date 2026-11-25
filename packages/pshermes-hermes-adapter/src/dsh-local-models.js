@@ -7,7 +7,7 @@ const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
 // Only SIWC offering IDs carry a registration before the first slash.
-import { siwcName as planModel, catalogLevels, nativeThinking, planCompat } from './local-model-capabilities.js'
+import { siwcName as planModel, catalogLevels, nativeThinking, planCompat, localProvider, localProviderName } from './local-model-capabilities.js'
 const planInstructions = body => ({ ...body, input: body.input.map(item =>
   item.role === 'system' ? { ...item, role: 'developer' } : item) })
 
@@ -21,7 +21,9 @@ function descriptor(row, baseUrl, entry, defaults) {
   const reasoning = !!efforts && Object.values(efforts).some(value => value !== null)
   return {
     ...(planModel(row.id) ? { compat: planCompat } : {}),
-    provider, id: row.id, name: planModel(row.id) ?? entry?.name ?? row.id, api, baseUrl, cost, reasoning,
+    provider: localProvider(row.id), id: row.id, api, baseUrl, cost, reasoning,
+    // The SIWC group is headed openai, so its rows drop the repeated prefix.
+    name: planModel(row.id)?.slice('openai/'.length) ?? entry?.name ?? row.id.slice(row.id.indexOf('/') + 1),
     ...(reasoning ? { thinkingLevelMap: Object.fromEntries(thinkingLevels
       .filter(level => efforts[level] !== null).map(level => [level, efforts[level] ?? null])) } : {}),
     ...(planModel(row.id) ? nativeThinking(catalogLevels(row.supported_reasoning_levels)) : {}),
@@ -40,20 +42,39 @@ export async function registerLocalSender(ctx, { entries, inferenceKey }, readLi
   const protocols = { 'openai-responses': responses.openAIResponsesApi(), 'openai-completions': completions.openAICompletionsApi() }
   const defaults = Config({ providers: { pshermes: {} } }).providers.get().pshermes
   const known = new Map(entries.map(entry => [entry.model, entry]))
-  const fixed = { ...defaults, provider, displayName: provider, modelErrors: new Map(),
-    configuredMaxTokens: new Map(entries.map(entry => [entry.model, entry.capabilities.maxTokens])),
-    imageOffloadCountQuantum: Math.min(10, defaults.maxRequestImages),
-    retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, provider),
+  // One sender per picker group; every group shares this loopback endpoint and key.
+  const profilesFor = new Map()
+  const fixedFor = id => {
+    if (profilesFor.has(id)) return profilesFor.get(id)
+    const fixed = { ...defaults, provider: id, displayName: id === provider ? 'openai' : localProviderName(id), modelErrors: new Map(),
+      configuredMaxTokens: new Map(id === provider ? entries.map(entry => [entry.model, entry.capabilities.maxTokens]) : []),
+      imageOffloadCountQuantum: Math.min(10, defaults.maxRequestImages),
+      retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, id),
+    }
+    profilesFor.set(id, fixed)
+    return fixed
   }
   const noRedirect = (input, init) => fetch(input, { ...init, redirect: 'error' })
   const dispatch = method => (model, context, opts) => protocols[model.api][method](model, context, {
     ...opts, fetch: noRedirect, ...(planModel(model.id) ? { temperature: undefined, onPayload: planInstructions } : {}),
   })
-  const wire = { id: provider, name: provider, auth: { apiKey: { name: provider,
-    resolve: async ({ credential }) => ({ source: provider, auth: { apiKey: credential.key } }) } },
-    stream: dispatch('stream'), streamSimple: dispatch('streamSimple') }
+  const senders = new Map()
+  const senderFor = id => {
+    if (!senders.has(id)) senders.set(id, { id, name: localProviderName(id), auth: { apiKey: { name: id,
+      resolve: async ({ credential }) => ({ source: id, auth: { apiKey: credential.key } }) } },
+      stream: dispatch('stream'), streamSimple: dispatch('streamSimple') })
+    return senders.get(id)
+  }
   let models = []
-  const collection = rows => new Map([[provider, { ...fixed, piProvider: { ...wire, getModels: () => rows } }]])
+  const collection = rows => {
+    const groups = new Map([[provider, []]])
+    for (const row of rows) {
+      if (!groups.has(row.provider)) groups.set(row.provider, [])
+      groups.get(row.provider).push(row)
+    }
+    return new Map([...groups].map(([id, list]) =>
+      [id, { ...fixedFor(id), piProvider: { ...senderFor(id), getModels: () => list } }]))
+  }
   let profiles = collection(models)
   const lifetime = new AbortController()
   const adapter = new PiAiAdapter({
@@ -62,13 +83,15 @@ export async function registerLocalSender(ctx, { entries, inferenceKey }, readLi
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(attachments, path => ctx.get('fs')?.processPathFromHostPath(path), ref),
   })
-  ctx.effect(() => ctx.llm.registerAdapter([provider], adapter), 'pshermes-provider.sender')
+  let registration
+  ctx.effect(() => { registration = ctx.llm.registerAdapter([provider], adapter); return registration }, 'pshermes-provider.sender')
   ctx.effect(() => () => lifetime.abort(), 'pshermes-provider.catalog')
   function publish(next) {
     if (lifetime.signal.aborted || isDeepStrictEqual(models, next)) return
     profiles = collection(next)
     models = next
-    ctx.emit('llm/models-updated', provider)
+    registration?.replace([...profiles.keys()])
+    for (const id of profiles.keys()) ctx.emit('llm/models-updated', id)
   }
   async function update() {
     try {

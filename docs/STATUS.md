@@ -4,7 +4,7 @@
 
 The opt-in [local provider](../packages/pshermes/README.md) reads each connection's upstream catalog. The dsh picker can select a newly listed chat model in the same conversation without editing the registry, running Apply or restarting the Host. See [what was verified](research/local-provider-model-discovery.md).
 
-The dsh dashboard no longer edits providers, secrets, models or defaults, imports model candidates, or returns raw YAML. Edit `models.yml` and the adjacent `.env` locally for harnesses still using the registry. Overview, sign-in/out, Setup publication and Runtimes Apply remain. Pi and Hermes still depend on the published native configuration; their stock pickers have not been migrated. The dated sections below describe earlier delivery checkpoints.
+The dsh dashboard no longer edits providers, secrets, models or defaults, imports model candidates, or returns raw YAML. Edit `models.yml` and the adjacent `.env` locally for harnesses still using the registry. Overview, sign-in/out, Setup publication and conditional Apply on Overview remain. Pi and Hermes still depend on the published native configuration; their stock pickers have not been migrated. The dated sections below describe earlier delivery checkpoints.
 
 ## dsh live apply through the Host settings seam (2026-11-19)
 

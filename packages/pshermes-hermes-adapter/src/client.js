@@ -255,6 +255,46 @@ window.__ModuleLoader__.load({
         & [role="alert"] { color: var(--dsw-alias-state-error-primary, FireBrick); border-inline-start: 3px solid; padding-inline-start: 10px; }
       }`
 
+    function AddProvider() {
+      const [saving, setSaving] = React.useState(false)
+      const [message, setMessage] = React.useState('')
+      const submitting = React.useRef(false)
+      const submit = async event => {
+        event.preventDefault()
+        if (submitting.current) return
+        const form = event.currentTarget
+        const body = JSON.stringify(Object.fromEntries(new FormData(form)))
+        form.elements.apiKey.value = ''
+        submitting.current = true
+        setSaving(true); setMessage('')
+        try {
+          const res = await fetch('/api/pshermes/provider/connections', { method: 'POST', cache: 'no-store',
+            redirect: 'error', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(30000) })
+          if (res.status === 409) setMessage('この接続名は既に登録されています。')
+          else if (res.status === 400) setMessage('接続名・Base URL・API キーを確認してください。')
+          else if (res.status === 201) {
+            const { chatModels, listingFailed } = await res.json()
+            form.reset()
+            if (listingFailed) setMessage('登録済み。モデル一覧を取得できませんでした。')
+            else if (chatModels) setMessage(`登録済み。モデル候補: ${chatModels} 件。会話のモデル一覧を開き直してください。`)
+            else setMessage('登録済み。チャット対応モデルを確認できませんでした。')
+          } else setMessage('登録結果を確認できませんでした。')
+        } catch { setMessage('登録結果を確認できませんでした。自動再送はしません。') }
+        finally { submitting.current = false; setSaving(false) }
+      }
+      return jsxs('details', { children: [
+        jsx('summary', { children: 'プロバイダを追加' }),
+        jsxs('form', { onSubmit: submit, children: [
+          jsx('p', { children: 'OpenAI 互換 API の接続先を追加します。API キーはこの接続先にだけ送信されます。' }),
+          ...[['id','接続名','text'], ['baseUrl','Base URL','url'], ['apiKey','API キー','password']].map(([name,label,type]) =>
+            jsx('p', { children: jsxs('label', { children: [label, ' ', jsx('input', { name, type, required:true, disabled:saving,
+              autoComplete:'off', ...(name === 'id' ? { pattern:'[a-z0-9][a-z0-9_\\\\-]{0,63}', title:'小文字の英数字・ハイフン・アンダースコア' } : {}) })] }) }, name)),
+          jsx('button', { type:'submit', disabled:saving, children:saving ? '登録中…' : '登録' }),
+          jsx('p', { role:'status', children:message }),
+        ] }),
+      ] })
+    }
+
     function DashboardPanel() {
       // Null until the owner picks a tab: a Host that cannot run yet leads with Setup instead.
       const [tab, setTab] = React.useState(null)
@@ -374,7 +414,9 @@ window.__ModuleLoader__.load({
       // Apply on such a mount is a guaranteed 500 until the restart that recomputes readiness.
       const noApplyEngine = state?.ready?.state === 'uninitialized' || state?.ready?.state === 'validation'
       const publishedBeforeRestart = noApplyEngine && resultOperation === 'setup/publish' && Object.keys(results).length > 0
-      const tabs = setupState ? ['Setup', 'Overview', 'Runtimes'] : ['Overview', 'Runtimes']
+      const tabs = setupState ? ['Setup', 'Overview'] : ['Overview']
+      const needsApply = !noApplyEngine && !loadError && (state?.ready?.state === 'stale'
+        || Object.values(state?.pending ?? {}).some(hold => hold && hold !== 'none'))
       const activeTab = tabs.includes(tab) ? tab : tabs[0]
       let registryStatus = '確認中…'
       if (loadError) registryStatus = '未確認'
@@ -421,13 +463,12 @@ window.__ModuleLoader__.load({
             chooseAccount && button('このアカウントでログイン', () => mutate('auth/login', { consent: true, registrationId: item.id }))] }, item.id)) }),
           jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
           !chooseAccount && button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
+          state?.canAddProvider && jsx(AddProvider, {}),
           jsx('h3', { children: 'Runtimes' }), jsx('ul', { children: runtimeLines }),
+          Object.values(results).includes('failed') && jsx('p', { children: 'Failed はこの画面で観測した結果です。再読み込み後は保留状態のみ確認できます。' }),
+          needsApply && button('Apply', () => mutate('apply', {})),
         ] })
       }
-      if (activeTab === 'Runtimes') content = jsxs('div', { children: [jsx('ul', { children: runtimeLines }),
-        jsx('p', { children: 'Failed はこの画面で観測した結果のみです。再読み込み後は保留状態のみ確認できます。保留なしでも未観測の適用は未確認です' }),
-        button('Apply', () => mutate('apply', {}), noApplyEngine),
-      ] })
       // A Host with no published configuration shows why before it shows any panel: the panel
       // itself needs a registry, so this banner is the first thing an owner reads.
       const readiness = !loadError && state?.ready && state.ready.state !== 'active' && state.ready.state !== 'stale'
@@ -443,7 +484,7 @@ window.__ModuleLoader__.load({
           error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
           notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children:
             `${notice.confirmed && !loadError ? '保存しました。' : '保存は完了しました。'}${state && !loadError
-              ? 'Runtimes で適用状態を確認してください。' : '最新の状態は未確認です。再読み込みして確認してください。'}` }),
+              ? 'Overview で適用状態を確認してください。' : '最新の状態は未確認です。再読み込みして確認してください。'}` }),
           busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), loadError !== 'この画面にアクセスできません' && content,
         ] })
     }
@@ -510,7 +551,7 @@ window.__ModuleLoader__.load({
             const groups = []
             for (const entry of catalog) {
               let group = groups.find(candidate => candidate.id === entry.provider)
-              if (!group) { group = { id: entry.provider, name: entry.provider, models: [] }; groups.push(group) }
+              if (!group) { group = { id: entry.provider, name: entry.providerName ?? entry.provider, models: [] }; groups.push(group) }
               if (!group.models.some(model => model.id === entry.model)) group.models.push({ id: entry.model, name: entry.name ?? entry.model, reasoning: entry.reasoning })
             }
             return { ...state, value: { ...state.value, groups } }

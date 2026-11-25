@@ -1,3 +1,4 @@
+import { ownedGroup } from './local-model-capabilities.js'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
@@ -74,7 +75,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       const entries = ids.length ? await sessionCatalog(ids[0], true) : getCatalog()
       if (!entries) return unavailableCatalog()
       return Response.json({ models: entries.map(entry => ({ model: entry.model, harness, provider: entry.provider,
-        name: entry.displayName, reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers })
+        providerName: entry.providerName, name: entry.displayName, reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers })
     },
   }), `pshermes-${harness}.models-route`)
   ctx.effect(() => ctx.connection.fetch.register({
@@ -106,7 +107,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
           return Response.json({ error: `Choose an eligible ${harness} model and reasoning effort` }, { status: 400 })
         }
-        modelRoute = { model: selected.model, provider: selected.provider,
+        modelRoute = { model: selected.model, provider: selected.nativeProvider ?? selected.provider,
           ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
       } else if (input.reasoningEffort !== undefined) {
         return Response.json({ error: 'Choose a model before its reasoning effort' }, { status: 400 })
@@ -134,9 +135,12 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
       try {
         const settings = await readSettings?.(ids[0])
-        return settings === undefined
+        // The stored provider is the harness's own; the picker marks the connection group instead.
+        const shown = settings && typeof settings.provider === 'string' && typeof settings.model === 'string'
+          ? { ...settings, provider: ownedGroup(settings.provider, settings.model) } : settings
+        return shown === undefined
           ? Response.json({ error: `${harness} view is not available` }, { status: 404, headers })
-          : Response.json(settings, { headers })
+          : Response.json(shown, { headers })
       } catch {
         return Response.json({ status: 'unavailable' }, { status: 503, headers })
       }
@@ -207,7 +211,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: `Choose an available ${harness} reasoning effort` }, { status: 400, headers })
       }
       try {
-        const selected = await setModel(input.sessionId, { model: entry.model, provider: entry.provider, efforts,
+        const selected = await setModel(input.sessionId, { model: entry.model, provider: entry.nativeProvider ?? entry.provider, efforts,
           ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
           confirmExpensive: input.confirmExpensive === true })
         if (!selected) throw new Error(`${harness} view is unavailable`)

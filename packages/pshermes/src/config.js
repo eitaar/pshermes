@@ -3,6 +3,7 @@
 // and which models are chat-capable. Kept deliberately close to models.yml vocabulary.
 
 import { readFile } from 'node:fs/promises'
+import { loadAddedConnections } from './saved-connections.js'
 import { randomBytes } from 'node:crypto'
 import { parse } from 'yaml'
 import { siwcBase } from './siwc-bridge.js'
@@ -57,6 +58,7 @@ export async function loadConfig(file) {
   }
 
   if (doc.chatModels !== undefined) throw configError('chatModels overrides are not supported; use the upstream catalog')
+  await loadAddedConnections(file, connections, inferenceKey)
   return { file, inferenceKey, connections }
 }
 

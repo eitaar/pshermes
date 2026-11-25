@@ -672,7 +672,7 @@ test('dashboard apply distinguishes hold-remains, failed, pending Host restart a
   const h = await dashboardHarness(t, async url => Response.json(url.endsWith('/apply')
     ? { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
     : { ...overview(), pending: { hermes: hermes === 'applied' ? 'none' : 'model', pi: 'model', dsh: 'none' } }))
-  await h.click('Runtimes'); await h.click('Apply')
+  await h.click('Apply')
   assert.match(textOf(h.render()), /適用は完了しましたが保留が残っています。次回の適用で解消されます/)
   assert.match(textOf(h.render()), /次回Host再起動時に適用されます/)
   assert.doesNotMatch(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active|Failed/)
@@ -693,7 +693,7 @@ test('dashboard renders live-applied and failed dsh outcomes without restart wor
     ? { ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh } }
     : { ...overview(), pending: { hermes: 'none', pi: 'model', dsh: holds[dsh] } }))
   const dshLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh'))
-  await h.click('Runtimes'); await h.click('Apply')
+  await h.click('Apply')
   assert.match(dshLine(), /Active/)
   assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
   dsh = 'failed'; await h.click('Apply')
@@ -709,7 +709,7 @@ test('dashboard shows the refusal wording of an apply refused before writing for
   const h = await dashboardHarness(t, async url => url.endsWith('/apply')
     ? Response.json({ error: refusal, refused: true }, { status: 409 })
     : Response.json(overview()))
-  await h.click('Runtimes'); await h.click('Apply')
+  await h.click('Apply')
   assert.match(textOf(h.render()), new RegExp(refusal.replace(/[.]/g, '\.')))
   assert.doesNotMatch(textOf(h.render()), /適用できません/)
   assert.doesNotMatch(textOf(h.render()), /変更の一部が保存された/)
@@ -717,7 +717,7 @@ test('dashboard shows the refusal wording of an apply refused before writing for
   const busy = await dashboardHarness(t, async url => url.endsWith('/apply')
     ? Response.json({ error: 'Managed runtimes must be idle before applying configuration' }, { status: 409 })
     : Response.json(overview()))
-  await busy.click('Runtimes'); await busy.click('Apply')
+  await busy.click('Apply')
   assert.match(textOf(busy.render()), /適用できません。実行中の処理が完了してから再試行してください/)
 })
 
@@ -726,7 +726,7 @@ test('dashboard discloses a live apply that landed one namespace as a partial sa
   const h = await dashboardHarness(t, async url => url.endsWith('/apply')
     ? Response.json({ error: 'settings namespace "agent-default-model" changed since it was read', committed: true }, { status: 500 })
     : Response.json(overview()))
-  await h.click('Runtimes'); await h.click('Apply')
+  await h.click('Apply')
   assert.match(textOf(h.render()), /変更の一部が保存された可能性があります/)
   assert.match(textOf(h.render()), /保存結果: 変更あり/)
   assert.doesNotMatch(textOf(h.render()), /適用できません/)
@@ -737,7 +737,6 @@ test('dashboard unreadable mutation responses are unconfirmed, never successful 
     ['ログアウト', 'auth/logout', '{'], ['Apply', 'apply', '<html>proxy</html>']]) {
     const h = await dashboardHarness(t, async url => url.endsWith(`/${path}`)
       ? new Response(body, { status: 200 }) : Response.json(overview()))
-    if (path === 'apply') await h.click('Runtimes')
     await h.click(button)
     assert.doesNotMatch(textOf(h.render()), /保存しました/)
     assert.match(textOf(h.render()), /サーバーの応答を確認できませんでした。変更が保存されたか不明です。この画面を再読み込みして状態を確認してください/)
@@ -754,7 +753,7 @@ test('dashboard failed overview refresh suppresses stale success and distinguish
       if (options?.method === 'POST') return Response.json({ ok: true })
       return failing ? new Response('<html>unavailable</html>', { status: status === 'unreadable' ? 200 : status }) : Response.json(overview())
     })
-    await h.click('Runtimes'); await h.click('Apply'); await h.click('Overview')
+    await h.click('Apply')
     assert.match(textOf(h.render()), /Registry: Valid/)
     assert.match(textOf(h.render()), /保存しました/)
     failing = true
@@ -763,7 +762,7 @@ test('dashboard failed overview refresh suppresses stale success and distinguish
     assert.match(textOf(h.render()), /最新の状態は未確認です/)
     assert.match(textOf(h.render()), /最終取得成功: \d{4}-\d{2}-\d{2}T[^ ]+Z/)
     if (status === 401 || status === 403) assert.match(textOf(h.render()), /この画面にアクセスできません/)
-    await h.click('Runtimes')
+
     assert.equal(nodes(h.render()).some(n => n.props?.['data-runtime']), false)
     failing = false
     await h.timers.at(-1).fn(); await h.flush(); await h.click('Overview')
@@ -928,7 +927,7 @@ const tabButtons = tree => nodes(tree).filter(n => n.type === 'button' && n.prop
 test('dashboard Setup tab exists only where a configuration can be published', async t => {
   for (const state of ['uninitialized', 'stale']) {
     const h = await dashboardHarness(t, async () => Response.json(setupOverview(state)))
-    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Setup', 'Overview', 'Runtimes'], state)
+    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Setup', 'Overview'], state)
     assert.equal(tabButtons(h.render())[0].props['aria-pressed'], true, `${state} leads with Setup`)
     assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Setup')
     const publish = nodes(h.render()).find(n => n.type === 'button' && textOf(n) === '設定を生成して適用')
@@ -938,7 +937,7 @@ test('dashboard Setup tab exists only where a configuration can be published', a
   // A running configuration and a defective registry have nothing to publish from this tab.
   for (const ready of [{ state: 'active' }, { state: 'validation', defect: 'Model configuration: providers: invalid object or unknown field' }]) {
     const h = await dashboardHarness(t, async () => Response.json({ ...overview(), ready }))
-    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Overview', 'Runtimes'], ready.state)
+    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Overview'], ready.state)
     assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Overview')
     assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === '設定を生成して適用'), false)
     if (ready.state === 'validation') {
@@ -1030,7 +1029,7 @@ test('dashboard Setup never renders a published-but-unrestarted Hermes as Active
     const h = await dashboardHarness(t, async (url, options) => {
       if (options?.method === 'POST' && url.endsWith('/apply')) { applied = true; return Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }) }
       if (options?.method === 'POST') return Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
-      return Response.json({ ...setupOverview(applied ? 'stale' : 'uninitialized'), pending: { hermes: applied ? 'none' : hold, pi: 'model', dsh: 'none' } })
+      return Response.json({ ...setupOverview('stale'), pending: { hermes: applied ? 'none' : hold, pi: 'model', dsh: 'none' } })
     })
     const hermesLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes'))
     const pendingWith = hold => new RegExp(`^hermes: Pending · hold: ${hold}\\b`)
@@ -1039,7 +1038,7 @@ test('dashboard Setup never renders a published-but-unrestarted Hermes as Active
     // A later clean refresh cannot promote it either; only a real apply clears the hold.
     await h.timers.at(-1).fn(); await h.flush()
     assert.match(hermesLine(), pendingWith(hold), `hold ${hold} after refresh`)
-    await h.click('Runtimes'); await h.click('Apply')
+    await h.click('Overview'); await h.click('Apply')
     assert.match(hermesLine(), /^hermes: Active/, 'a real apply still reaches Active')
     h.dispose()
   }
@@ -1081,17 +1080,17 @@ test('dashboard Setup sends an uninitialized mount to a Host restart instead of 
   assert.doesNotMatch(text, /反映には適用 \(Apply\) が必要です/, 'Apply cannot run on this mount')
 })
 
-test('dashboard Runtimes disables Apply only while the mount has no engine', async t => {
+test('dashboard Overview offers Apply for pending settings but not for healthy or uninitialized mounts', async t => {
   const applyButton = tree => nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Apply')
   const uninitialized = await dashboardHarness(t, publishThen('uninitialized'))
-  await uninitialized.click('Runtimes')
-  assert.equal(applyButton(uninitialized.render()).props.disabled, true, 'no engine exists before the restart')
+  await uninitialized.click('Overview')
+  assert.equal(applyButton(uninitialized.render()), undefined, 'no engine exists before the restart')
   // A stale mount keeps its engine, and a real apply is exactly its recovery.
   const stale = await dashboardHarness(t, publishThen('stale'))
-  await stale.click('Runtimes')
+  await stale.click('Overview')
   assert.equal(applyButton(stale.render()).props.disabled, false, 'stale mounts still apply')
   // Active mounts were never gated.
-  const active = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state: 'active' } }))
-  await active.click('Runtimes')
-  assert.equal(applyButton(active.render()).props.disabled, false, 'an applied mount keeps Apply')
+  const active = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state: 'active' }, pending: { hermes: 'none', pi: 'none', dsh: 'none' } }))
+  await active.click('Overview')
+  assert.equal(applyButton(active.render()), undefined, 'nothing to apply')
 })

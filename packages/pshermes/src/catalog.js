@@ -21,7 +21,7 @@ export function createCatalog({ connections, siwc, transport }) {
     const prefix = registrationId ? `${connection.id}@${registrationId}` : connection.id
     const models = new Map()
     for (const { model, endpoints, levels } of result.candidates) {
-      if (model) models.set(model, { id: `${prefix}/${model}`, model, ...(registrationId && levels ? { levels } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? [] })
+      if (model) models.set(model, { id: `${prefix}/${model}`, model, ...(registrationId && levels ? { levels } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? ['/v1/chat/completions'] })
     }
     return { models: [...models.values()], registrationId, confirmedAt: Date.now(), failure: null }
   }
@@ -33,6 +33,7 @@ export function createCatalog({ connections, siwc, transport }) {
   const status = () => [...snapshots].map(([connectionId, { confirmedAt, failure, models }]) => ({ connectionId, confirmedAt, failure, models }))
   return {
     status,
+    refreshConnection: refresh,
     async refresh() { await Promise.all(Object.values(connections).map(refresh)); return status() },
     async resolve(id) {
       const slash = id.indexOf('/')
@@ -41,7 +42,7 @@ export function createCatalog({ connections, siwc, transport }) {
       if (!Object.hasOwn(connections, name)) return undefined
       const connection = connections[name]
       const snapshot = await (loading.get(name) ?? snapshots.get(name) ?? refresh(connection))
-      const offer = snapshot.models.find(m => m.id === id && m.endpoints.length)
+      const offer = snapshot.models.find(m => m.id === id)
       if (offer) return { ...offer, connection, registrationId: snapshot.registrationId, snapshot }
     },
     refuse(target) {

@@ -48,17 +48,30 @@ export async function readLocalModels(directory, inferenceKey, signal, attributi
 /** dsh's exact connection.fetch routes are dispatched only for an authenticated owner peer. */
 export function installProviderHostRoutes(ctx, directory, localDsh, dshEntry) {
   if (typeof directory !== 'string' || !isAbsolute(directory)) throw Error('localProviderDirectory must be absolute')
-  for (const [method, operation] of [['GET', 'status'], ['POST', 'refresh']]) {
+  for (const [method, operation] of [['GET', 'status'], ['POST', 'refresh'], ['POST', 'connections']]) {
     ctx.effect(() => ctx.connection.fetch.register({
       path: `/api/pshermes/provider/${operation}`, methods: [method], requestBody: 'buffered',
       fetch: async request => {
         if (method === 'POST' && request.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({ error: 'Expected JSON' }, 415)
         try {
+          let payload
+          if (operation === 'connections') {
+            payload = await request.text()
+            if (Buffer.byteLength(payload) > 16384) return json({ error: 'Request too large' }, 413)
+          }
           const { origin, key } = await readHandle(directory)
           const response = await fetch(`${origin}/admin/${operation}`, {
-            method, headers: { authorization: `Bearer ${key}` }, redirect: 'error',
+            method, headers: { authorization: `Bearer ${key}`, ...(payload === undefined ? {} : { 'content-type': 'application/json' }) }, body: payload, redirect: 'error',
             signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)]),
           })
+          if (operation === 'connections') {
+            if (response.status === 409 || response.status === 400) return json({ ok: false }, response.status)
+            if (response.status === 201) {
+              const { chatModels, listingFailed } = await response.json()
+              if (Number.isSafeInteger(chatModels) && chatModels >= 0 && typeof listingFailed === 'boolean') return json({ chatModels, listingFailed }, 201)
+            }
+            return json({ ok: false }, 503)
+          }
           if (response.ok) {
             const body = await response.json()
             if (!JSON.stringify(body).includes(key)) return json(body, 200)

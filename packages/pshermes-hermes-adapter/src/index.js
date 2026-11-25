@@ -18,7 +18,14 @@ import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { localPickerEntry } from './local-model-capabilities.js'
+import { localPickerEntry, ownedGroup, ownedGroupName } from './local-model-capabilities.js'
+// The picker heads one group per connection; the harness still receives its native provider.
+const grouped = (entry, native) => {
+  const provider = ownedGroup(native, entry.model)
+  const slash = entry.model.indexOf('/')
+  return { ...entry, provider, nativeProvider: native, providerName: ownedGroupName(native, provider),
+    ...(provider === native || slash < 1 ? {} : { displayName: entry.model.slice(slash + 1) }) }
+}
 import { createConfigurationSnapshot, allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 import { openHostAdmissions } from './native-auth.js'
@@ -134,7 +141,7 @@ export async function apply(ctx, initialConfig = {}) {
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in and initialization start here, so the dashboard is the one service
     // that exists before a configuration is applied; model routes and admissions wait for it.
-    installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations })
+    installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations, localProviderDirectory })
     return
   }
   // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
@@ -247,7 +254,7 @@ export async function apply(ctx, initialConfig = {}) {
       } catch { return false }
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
-  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, dshEntry, liveLocations })
+  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, dshEntry, liveLocations, localProviderDirectory: config.localProviderDirectory })
   // The managed route uses a native provider row in the user's own home and ambient environment.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
@@ -297,7 +304,7 @@ export async function apply(ctx, initialConfig = {}) {
       return [...catalog.filter(entry => entry.provider !== namespace),
         ...ids.map(row => {
           const model = row.id ?? row
-          return localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } })
+          return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }), namespace)
         })]
     },
     getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
@@ -320,11 +327,11 @@ export async function apply(ctx, initialConfig = {}) {
     async getSessionCatalog(id, refresh) {
       const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined
       const catalog = snapshot.activeFor('pi').catalogFor('pi')
-      if (!ids) return catalog.map(entry => entry.provider === 'pshermes' ? localPickerEntry(entry.model, entry) : entry)
+      if (!ids) return catalog.map(entry => entry.provider === 'pshermes' ? grouped(localPickerEntry(entry.model, entry), 'pshermes') : entry)
       const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(row => {
         const model = row.id ?? row
-        return localPickerEntry(row, local.get(model) ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } })
+        return grouped(localPickerEntry(row, local.get(model) ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }), 'pshermes')
       })]
     },
     getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),

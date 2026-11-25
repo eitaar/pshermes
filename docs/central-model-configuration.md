@@ -119,7 +119,7 @@ automatic history/session migration is not part of Phase 1.
 
 ## Editing after migration / failure recovery
 
-Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, then publish from the dashboard's Setup tab (uninitialized/stale mounts) or use the Runtimes tab's Apply (active mounts) to re-validate, repair all errors, and restart the Host so dsh adopts the generation. Pi and Hermes holds then clear through that same Runtimes Apply after the restart. Removed/excluded owned fields and scoped secret copies are withdrawn on that publish. Histories are not rewritten or deleted.
+Stop managed work and runtimes before editing or applying configuration in Phase 1. Edit the same canonical YAML and adjacent `.env`, then publish from the dashboard's Setup tab (uninitialized/stale mounts) or use the Overview's Apply (pending changes) to re-validate, repair all errors, and restart the Host so dsh adopts the generation. Pi and Hermes holds then clear through that same Overview Apply after the restart. Removed/excluded owned fields and scoped secret copies are withdrawn on that publish. Histories are not rewritten or deleted.
 
 If a removed or excluded model retains manually added native fields, preflight
 refuses with `withdrawn model retains unmanaged fields; explicitly migrate`.
@@ -133,8 +133,8 @@ If preflight fails, no native targets are changed. Do not start with a cached re
 
 ## Intentionally not implemented
 
-- **Phase 2:** Active/Pending/Drift records surfaced in the dashboard's Runtimes tab now exist; Setup and Apply report publication and activation separately ([ADR-0145](adr/0145-dsh-web-only-startup.md)); exact generation/startup association, safe explicit restart orchestration, retiring/historical model policy, last-known-good recovery and directory migration management remain deferred. No automatic restart, hot reload, automatic fallback or cross-runtime recovery transaction.
-- The pshermes dashboard keeps Overview, Runtimes and conditional Setup. Registry editing is file-only. See [ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md) and [ADR-0145](adr/0145-dsh-web-only-startup.md); no standalone/recovery WebUI or second application exists.
+- **Phase 2:** Active/Pending/Drift records surfaced in the dashboard's Overview now exist; Setup and Apply report publication and activation separately ([ADR-0145](adr/0145-dsh-web-only-startup.md)); exact generation/startup association, safe explicit restart orchestration, retiring/historical model policy, last-known-good recovery and directory migration management remain deferred. No automatic restart, hot reload, automatic fallback or cross-runtime recovery transaction.
+- The pshermes dashboard keeps Overview and conditional Setup. Registry editing is file-only. See [ADR-0144](adr/0144-online-account-operations-through-the-management-surface.md) and [ADR-0145](adr/0145-dsh-web-only-startup.md); no standalone/recovery WebUI or second application exists.
 - No paid inference, provider credential-validity/reachability/entitlement test, automated owner-profile rollout, automatic native import or native session/history migration.
 
 This bounded implementation does not claim all Q1–Q66 behavior. In particular, running-instance invalidation/rotation beyond the pending-hold admission gates is not enforced; operators use the publish/apply workflow above.

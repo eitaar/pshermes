@@ -41,7 +41,7 @@ function display(status) {
       ({ id, label, pending, connected, remoteRevocation })) }
 }
 
-export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' }, dshEntry, liveLocations }, {
+export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' }, dshEntry, liveLocations, localProviderDirectory }, {
   createAuth = createCentralAuth, openBrowser = openOsBrowser, discover = discoverBackend, validateNative,
 } = {}) {
   const respond = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -193,7 +193,7 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
       const pending = await readPending(directory)
       const status = await inspectRegistry(directory)
       const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
-      return respond({ ...status, auth: display(await auth.status()), pending: pending.holds, ready })
+      return respond({ ...status, ...(localProviderDirectory ? { canAddProvider: true } : {}), auth: display(await auth.status()), pending: pending.holds, ready })
     }],
     ['apply', 'POST', input => shape(input, []), apply],
     ...(setupStates.includes(ready.state) ? [['setup/publish', 'POST', input => shape(input, []), publishSetup]] : []),
