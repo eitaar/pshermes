@@ -74,7 +74,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       const entries = ids.length ? await sessionCatalog(ids[0], true) : getCatalog()
       if (!entries) return unavailableCatalog()
       return Response.json({ models: entries.map(entry => ({ model: entry.model, harness, provider: entry.provider,
-        reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers })
+        name: entry.displayName, reasoning: { efforts: entry.reasoning?.efforts ?? [] } })) }, { headers })
     },
   }), `pshermes-${harness}.models-route`)
   ctx.effect(() => ctx.connection.fetch.register({
@@ -166,7 +166,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         return Response.json({ error: `Choose an available ${harness} view and configured effort` }, { status: 400, headers })
       }
       try {
-        const result = await setReasoning?.(input.sessionId, input.reasoningEffort)
+        const result = await setReasoning?.(input.sessionId, input.reasoningEffort, route.reasoning.efforts.map(({ id }) => id))
         if (!result) throw new Error('Hermes view is unavailable')
         return Response.json(result, { headers })
       } catch {

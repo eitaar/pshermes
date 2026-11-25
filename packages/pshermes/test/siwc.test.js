@@ -26,6 +26,16 @@ function post(app, path, body) {
   return app.request(`/v1/${path}`, { method: 'POST', headers: { authorization: `Bearer ${inferenceKey}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
 }
 
+test('SIWC offers only recognized reasoning levels on the qualified model', async t => {
+  const config = await setup(t)
+  const app = createServer({ config, siwc: { authorize: async () => ({ accessToken: 'fixture-access', registrationId: 'r' }) },
+    fetch: async () => Response.json({models:[{slug:'m', display_name:'M', visibility:'list',
+      supported_reasoning_levels:[{effort:'high'}, {effort:'fixture-access'}, {effort:'max'}]}]}) })
+  const { data } = await (await app.request('/v1/models', { headers:{authorization:'Bearer '+inferenceKey} })).json()
+  assert.equal(data[0].id,'plan@r/m')
+  assert.deepEqual(data[0].supported_reasoning_levels,['high','max'])
+})
+
 test('SIWC configuration refuses any other credential destination', async t => {
   for (const url of ['https://example.invalid/v1', 'http://api.openai.com/v1', `${openai}?override=x`, `${openai}/other`]) {
     await assert.rejects(setup(t, url), { code: 'pshermes/config-invalid' })
@@ -64,6 +74,24 @@ test('SIWC refuses incompatible requests before admission and never redirects th
   assert.equal(String(calls[0][0]), `${openai}/responses`)
   assert.equal(calls[0][1].redirect, 'error')
   assert.equal(new Headers(calls[0][1].headers).get('authorization'), 'Bearer fixture-access')
+})
+
+test('SIWC carries native Hermes functions in developer additional_tools without changing history', async t => {
+  const config = await setup(t)
+  let wire
+  const app = createServer({ config, siwc: { authorize: async () => ({ accessToken: 'fixture-access', registrationId: 'r' }) },
+    fetch: async (url, options) => {
+      if (String(url).endsWith('/models')) return listing()
+      wire = JSON.parse(options.body)
+      return sse(event('response.completed'))
+    } })
+  const tools = [{ type: 'function', name: 'tool_call', parameters: { type: 'object' } }]
+  const input = [{ role: 'user', content: 'test' }, { type: 'function_call_output', call_id: 'tick', output: 'done' }]
+  const expected = { ...validInput, model: 'm', input: [{ type: 'additional_tools', role: 'developer', tools }, ...input] }
+  for (const body of [{ ...validInput, tools, input }, { ...expected, model: validInput.model }]) {
+    assert.equal((await post(app, 'responses', body)).status, 200)
+    assert.deepEqual(wire, expected)
+  }
 })
 
 test('SIWC validates headerless events and still rejects an explicit non-SSE type', async t => {

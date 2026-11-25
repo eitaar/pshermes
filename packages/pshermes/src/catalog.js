@@ -20,8 +20,8 @@ export function createCatalog({ connections, siwc, transport }) {
     }
     const prefix = registrationId ? `${connection.id}@${registrationId}` : connection.id
     const models = new Map()
-    for (const { model, endpoints } of result.candidates) {
-      if (model) models.set(model, { id: `${prefix}/${model}`, model, endpoints: registrationId ? ['/v1/responses'] : endpoints ?? [] })
+    for (const { model, endpoints, levels } of result.candidates) {
+      if (model) models.set(model, { id: `${prefix}/${model}`, model, ...(registrationId && levels ? { levels } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? [] })
     }
     return { models: [...models.values()], registrationId, confirmedAt: Date.now(), failure: null }
   }

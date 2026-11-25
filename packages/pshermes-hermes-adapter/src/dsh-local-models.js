@@ -7,7 +7,7 @@ const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
 // Only SIWC offering IDs carry a registration before the first slash.
-const planModel = id => /^[^/@]+@[^/]+\//u.test(id)
+import { siwcName as planModel, catalogLevels, nativeThinking } from './local-model-capabilities.js'
 const planCompat = { supportsMaxOutputTokens: false, supportsLongCacheRetention: false,
   supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
 const planInstructions = body => ({ ...body, input: body.input.map(item =>
@@ -23,9 +23,10 @@ function descriptor(row, baseUrl, entry, defaults) {
   const reasoning = !!efforts && Object.values(efforts).some(value => value !== null)
   return {
     ...(planModel(row.id) ? { compat: planCompat } : {}),
-    provider, id: row.id, name: entry?.name ?? row.id, api, baseUrl, cost, reasoning,
+    provider, id: row.id, name: planModel(row.id) ?? entry?.name ?? row.id, api, baseUrl, cost, reasoning,
     ...(reasoning ? { thinkingLevelMap: Object.fromEntries(thinkingLevels
       .filter(level => efforts[level] !== null).map(level => [level, efforts[level] ?? null])) } : {}),
+    ...(planModel(row.id) ? nativeThinking(catalogLevels(row.supported_reasoning_levels)) : {}),
     input: caps?.input ?? defaults.defaultInput, contextWindow: caps?.contextWindow ?? defaults.defaultContextWindow,
     maxTokens: caps?.maxTokens ?? defaults.defaultMaxTokens,
   }

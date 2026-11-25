@@ -23,6 +23,7 @@ export function createServer({ config, siwc, hostKey, fetch: transport = globalT
     const status = await catalog.refresh()
     const data = status.flatMap(({ connectionId, models }) => models.filter(m => m.endpoints.length).map(m => ({
       object: 'model', id: m.id, owned_by: connectionId, supported_endpoints: m.endpoints,
+      ...(m.levels ? { supported_reasoning_levels: m.levels } : {}),
     })))
     return c.json({ object: 'list', data }, 200, { 'cache-control': 'no-store' })
   })

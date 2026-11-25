@@ -511,7 +511,7 @@ window.__ModuleLoader__.load({
             for (const entry of catalog) {
               let group = groups.find(candidate => candidate.id === entry.provider)
               if (!group) { group = { id: entry.provider, name: entry.provider, models: [] }; groups.push(group) }
-              if (!group.models.some(model => model.id === entry.model)) group.models.push({ id: entry.model, name: entry.model, reasoning: entry.reasoning })
+              if (!group.models.some(model => model.id === entry.model)) group.models.push({ id: entry.model, name: entry.name ?? entry.model, reasoning: entry.reasoning })
             }
             return { ...state, value: { ...state.value, groups } }
           } },

@@ -18,6 +18,7 @@ import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
+import { localPickerEntry } from './local-model-capabilities.js'
 import { createConfigurationSnapshot, allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
 import { openHostAdmissions } from './native-auth.js'
@@ -294,11 +295,14 @@ export async function apply(ctx, initialConfig = {}) {
       if (!namespace) return catalog
       const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== namespace),
-        ...ids.map(model => applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } })]
+        ...ids.map(row => {
+          const model = row.id ?? row
+          return localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } })
+        })]
     },
     getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
-    setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
+    setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
@@ -318,8 +322,10 @@ export async function apply(ctx, initialConfig = {}) {
       const catalog = snapshot.activeFor('pi').catalogFor('pi')
       if (!ids) return catalog
       const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
-      return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(model => local.get(model)
-        ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } })]
+      return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(row => {
+        const model = row.id ?? row
+        return localPickerEntry(row, local.get(model) ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } })
+      })]
     },
     getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),
     mount: async options => {
@@ -335,7 +341,7 @@ export async function apply(ctx, initialConfig = {}) {
       return handle
     },
     readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
-    setReasoning: (id, effort) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort) : undefined,
+    setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? piHandles.get(id)?.compact?.() : undefined,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { resolve } from 'node:path'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -51,4 +52,28 @@ test('opted-in Pi refresh keeps exact protocols and only retains verified models
   status = 200
   assert.deepEqual(await read(true, 'https://not-local.invalid/v1'), [])
   assert.equal(requests, 4)
+  data = [{...listed('plan@r/a', '/v1/responses'), supported_reasoning_levels: ['low','high','max']}]
+  const [plan] = await read()
+  assert.equal(plan.id, 'plan@r/a')
+  assert.equal(plan.name, 'openai/a')
+  assert.equal(plan.reasoning, true)
+  assert.deepEqual(plan.thinkingLevelMap, { off:null, minimal:null, low:'low', medium:null, high:'high', xhigh:null, max:'max' })
+  await t.test('native Pi Responses serializes the qualified ID and selected effort, not the display name', { skip: !process.env.PSHERMES_PI_CLI }, async () => {
+    const dist = resolve(process.env.PSHERMES_PI_CLI, '../../../../pi-ai/dist')
+    const { streamSimple } = await import(pathToFileURL(resolve(dist, 'api/openai-responses.js')))
+    const { normalizeContext } = await import(pathToFileURL(resolve(dist, 'index.js')))
+    const requests = []
+    const context = normalizeContext({ messages: [{ role: 'user', content: 'offline', timestamp: 1 }] })
+    for (const reasoning of ['low', 'high', 'max']) {
+      const result = await streamSimple({ ...plan, provider: 'pshermes' }, context, { reasoning, apiKey: 'fixture-key', maxRetries: 0,
+        fetch: async (url, init) => {
+          assert.equal(String(url), baseUrl + '/responses')
+          const { model, reasoning } = JSON.parse(init.body)
+          requests.push([model, reasoning?.effort])
+          return new Response('data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+        } }).result()
+      assert.equal(result.stopReason, 'stop', result.errorMessage)
+    }
+    assert.deepEqual(requests, [['plan@r/a','low'], ['plan@r/a','high'], ['plan@r/a','max']])
+  })
 })

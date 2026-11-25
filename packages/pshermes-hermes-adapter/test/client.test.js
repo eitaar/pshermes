@@ -489,6 +489,7 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
     calls.push({ url, body: options?.body && JSON.parse(options.body) })
     if (url.split('?')[0] === '/api/pshermes/hermes/models') return Response.json({ models: [
       { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+      { model: 'plan@registration/gpt-6.1-sol', name: 'openai/gpt-6.1-sol', provider: 'custom:pshermes' },
     ] })
     if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
     if (url === '/api/pshermes/hermes/reasoning') return Response.json({ reasoningEffort: 'high' })
@@ -497,11 +498,16 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
   h.modelDirectories.directoryFor(id)
   await directory.catalog.load()
   // The picker shows the harness catalogue, not dsh's global one.
-  assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['nous'])
+  assert.deepEqual(Array.from(directory.catalog.store.getSnapshot().value.groups, group => group.id), ['nous', 'custom:pshermes'])
+  const choice = directory.catalog.store.getSnapshot().value.groups[1].models[0]
+  assert.equal(choice.name, 'openai/gpt-6.1-sol')
+  assert.equal(choice.id, 'plan@registration/gpt-6.1-sol')
   assert.equal(directory.projected.getSnapshot().next.model, 'solar')
   // An effort change on the current model stays in the conversation.
   assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
   assert(calls.some(call => call.url === '/api/pshermes/hermes/reasoning'))
+  assert.ok((await directory.sessions.selectModel({ model: choice.id, provider: 'custom:pshermes' })).ok)
+  assert.equal(calls.find(call => call.url === '/api/pshermes/hermes/model').body.model, choice.id)
   assert.ok(calls.every(call => call.url !== '/api/pshermes/provider/models'))
   assert.deepEqual(h.opened, [])
   h.dispose()

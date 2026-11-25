@@ -1,5 +1,7 @@
 import { discoverProviderModels } from './model-discovery.js'
 
+import { siwcName, nativeThinking } from './local-model-capabilities.js'
+
 const provider = 'pshermes'
 const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
 const defaults = { input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 16384,
@@ -17,7 +19,10 @@ export default function (pi) {
       if (baseUrl !== source.baseUrl) return []
       // Pi recomposes this provider cache-only before it asks for a network refresh.
       if (!allowNetwork) return last
-      if (credential?.type !== 'api_key' || !credential.key) return (last = [])
+      if (credential?.type !== 'api_key' || !credential.key) {
+        last = []
+        return last
+      }
       const result = await discoverProviderModels({ provider: { baseUrl }, apiKey: credential.key,
         fetch: (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(13_000)]) }) })
       signal.throwIfAborted()
@@ -26,12 +31,15 @@ export default function (pi) {
       const rows = result.ok ? result.candidates : []
       const unique = new Set()
       const models = []
-      for (const { model: id, endpoints: paths } of rows) {
-        if (!/^[^/\s]+\/.+$/u.test(id) || unique.has(id)) return (last = [])
+      for (const { model: id, endpoints: paths, levels } of rows) {
+        if (!/^[^/\s]+\/.+$/u.test(id) || unique.has(id)) {
+          last = []
+          return last
+        }
         unique.add(id)
         const known = configured.get(id)
         const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
-        if (api) models.push({ ...(known ?? defaults), id, name: known?.name ?? id, api, baseUrl })
+        if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl, ...(siwcName(id) ? nativeThinking(levels) : {}) })
       }
       last = models
       return last
@@ -48,7 +56,8 @@ export default function (pi) {
         }
         const result = await refreshing
         if (result?.aborted || result?.errors.size) throw new Error('Pi catalog refresh failed')
-        models = registry.getAvailable().filter(model => model.provider === provider).map(model => model.id)
+        models = registry.getAvailable().filter(model => model.provider === provider).map(model => siwcName(model.id) && model.reasoning && model.thinkingLevelMap
+          ? { id:model.id, levels:Object.keys(model.thinkingLevelMap).filter(level => model.thinkingLevelMap[level] != null) } : model.id)
       } catch { /* Never expose a credential or a native error over this channel. */ }
       if (process.connected) process.send({ type: message.type, id: message.id, models }, () => {})
     }

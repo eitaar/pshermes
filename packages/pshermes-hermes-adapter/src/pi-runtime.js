@@ -477,11 +477,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
         return { ...modelRoute }
       } finally { running = false }
     },
-    async setReasoning(effort) {
+    async setReasoning(effort, levels = allowed()) {
       await assertPendingAdmission(deps, 'pi')
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
-      effort ??= allowed()[0]
-      if (!allowed().includes(effort)) throw new Error('Unsupported Pi thinking level')
+      effort ??= levels[0]
+      if (!levels.includes(effort)) throw new Error('Unsupported Pi thinking level')
       running = true
       try {
         await start()

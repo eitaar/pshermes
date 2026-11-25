@@ -1,3 +1,4 @@
+import { catalogLevels, siwcName } from './local-model-capabilities.js'
 import { readLocalModels } from './local-provider-host.js'
 
 /**
@@ -15,7 +16,8 @@ export function createHermesLocalModels({ directory, inferenceKey, log }) {
     reading ??= (async () => {
       try {
         const { data } = await readLocalModels(directory, inferenceKey, AbortSignal.timeout(13000))
-        verified = data.map(row => row.id)
+        verified = data.map(row => siwcName(row.id) && Array.isArray(row.supported_reasoning_levels)
+          ? { id:row.id, levels:catalogLevels(row.supported_reasoning_levels) } : row.id)
       } catch (error) {
         log?.(`local provider listing failed: ${error?.message ?? error}`)
       }

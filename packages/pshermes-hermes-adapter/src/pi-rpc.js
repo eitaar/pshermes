@@ -173,7 +173,8 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
     if (request?.type !== message.type) return
     pending.delete(message.id)
     clearTimeout(request.timer)
-    if (Array.isArray(message.models) && message.models.every(id => typeof id === 'string')) request.resolve(message.models)
+    if (Array.isArray(message.models) && message.models.every(row => typeof row === 'string' || (typeof row?.id === 'string' && Array.isArray(row.levels)
+      && row.levels.every(level => ['minimal','low','medium','high','xhigh','max'].includes(level))))) request.resolve(message.models)
     else request.reject(new Error('Pi local catalog unavailable'))
   })
   child.on('exit', () => fail(new Error('Pi process exited; outcome may be unknown, no resend')))

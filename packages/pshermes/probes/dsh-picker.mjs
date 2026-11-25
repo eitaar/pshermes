@@ -81,7 +81,8 @@ async function ab(...args) {
 const ev = async js => (await ab('eval', '-b', Buffer.from(js).toString('base64'))).result
 const slot = '[data-slot="conversation.input.model"] button'
 const editor = '[role="textbox"][data-lexical-editor][contenteditable="true"]'
-const radio = model => `[role="menuitemradio"][title="${model}"]`
+const label = model => model.replace(/^[^/@]+@[^/]+\//u, 'openai/')
+const radio = model => `[role="menuitemradio"][title="${label(model)}"]`
 const element = selector => `document.querySelector(${JSON.stringify(selector)})`
 const sid = 'document.querySelector("[data-conversation-session]")?.dataset.conversationSession'
 async function openPicker() {
@@ -89,6 +90,12 @@ async function openPicker() {
   await ab('wait', '[role="menuitem"]')
   await ab('click', '[role="menuitem"]:first-of-type')
   await ab('wait', radio(A))
+}
+async function chooseEffort(name) {
+  await ab('click', slot)
+  await ab('click', '[role="menuitem"]:nth-of-type(2)')
+  await ab('find', 'role', 'menuitemradio', 'click', '--name', name, '--exact')
+  await ab('wait', '--fn', `${element(slot)}?.getAttribute('aria-label')?.includes(${JSON.stringify(name)})`)
 }
 async function prompt(input, output) {
   await ab('focus', editor)
@@ -115,10 +122,11 @@ try {
     await ab('find', 'last', 'button[aria-label="New session"]', 'click')
   }
   const current = `${element(slot)}?.getAttribute('aria-label')`
-  await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(A)})`)
+  await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(label(A))})`)
   const id = await ev(sid)
   assert.ok(id)
   stage = 'warm A'
+  if (label(A) !== A) await chooseEffort('High')
   await prompt('first fixture input', 'first fixture reply')
   await openPicker()
   assert.equal(await ev(`${element(radio(A))}.getAttribute('aria-checked')`), 'true')
@@ -132,10 +140,11 @@ try {
   await writeFile(join(home, 'upstream-add-b'), 'upstream lists B', { flag: 'wx' })
   await openPicker(); await ab('wait', radio(B))
   const seen = await ev("Array.from(document.querySelectorAll('[role=menuitemradio]'), n => [n.title,n.getAttribute('aria-checked'),n.disabled])")
-  for (const row of [[A,'true',false],[B,'false',false],['neighbor-model','false',false]]) assert.ok(seen.some(actual => JSON.stringify(actual) === JSON.stringify(row)))
+  for (const row of [[label(A),'true',false],[label(B),'false',false],['neighbor-model','false',false]]) assert.ok(seen.some(actual => JSON.stringify(actual) === JSON.stringify(row)))
   assert.deepEqual(await hashes(), expectedHashes)
   stage = 'select and send B'
-  await ab('click', radio(B)); await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(B)})`)
+  await ab('click', radio(B)); await ab('wait', '--fn', `${current}?.includes(${JSON.stringify(label(B))})`)
+  if (label(B) !== B) await chooseEffort('Max')
   await prompt('second fixture input', 'offline complete')
   assert.equal(await ev(sid), id)
   assert.equal(await ev('window.__pickerProbe'), documentId)

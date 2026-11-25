@@ -16,10 +16,15 @@ export async function relay({ connection, model, registrationId }, route, input,
     }
   }
   const url = plan ? `${siwcBase}/responses` : `${connection.baseUrl}/${route}`
+  const body = { ...input, model }
+  if (plan && Array.isArray(body.input) && Array.isArray(body.tools) && body.tools.length && body.tools.every(tool => tool?.type === 'function')) {
+    body.input = [{ type: 'additional_tools', role: 'developer', tools: body.tools }, ...body.input]
+    delete body.tools
+  }
   let upstream
   try {
     upstream = await transport(url, { method: 'POST', signal, redirect: 'error',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...input, model }) })
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
   } catch { return refusal('upstream-unreachable', 502) }
   if (!upstream.ok) {
     await upstream.body?.cancel()

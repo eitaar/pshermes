@@ -30,7 +30,8 @@ const upstream = createServer(async (req, res) => {
       const ids = added ? ['a', 'b'] : ['a']
       if (browser && added && !listings.includes('a,b')) assert.deepEqual(posts, ['a'], 'first B listing must precede the B turn')
       listings.push(ids.join(','))
-      res.end(JSON.stringify(plan ? { models: ids.map(slug => ({ slug, display_name: slug, visibility: 'list' })) }
+      res.end(JSON.stringify(plan ? { models: ids.map(slug => ({ slug, display_name: slug, visibility: 'list',
+        ...(lane === 'dsh-picker-siwc' ? { supported_reasoning_levels: [{ effort: slug === 'a' ? 'high' : 'max' }] } : {}) })) }
         : { data: ids.map(id => ({ id, supported_endpoints: ['/v1/responses'] })) })); return
     }
     assert.equal(req.url, '/v1/responses'); assert.equal(req.method, 'POST')
@@ -39,6 +40,7 @@ const upstream = createServer(async (req, res) => {
     assert.equal(body.model, ['a', 'b', 'b'][n - 1]); assert.equal(body.stream, true)
     if (plan) {
       assert.equal(body.store, false)
+      if (lane === 'dsh-picker-siwc') assert.equal(body.reasoning?.effort, n === 1 ? 'high' : 'max', 'wire effort for the selected model')
       const forbidden = ['background', 'conversation', 'max_output_tokens', 'max_tool_calls', 'metadata', 'moderation', 'multi_agent',
         'prompt', 'prompt_cache_retention', 'prompt_cache_options', 'safety_identifier', 'temperature', 'top_logprobs', 'top_p', 'truncation', 'user', 'previous_response_id']
       const violations = forbidden.filter(key => Object.hasOwn(body, key))
