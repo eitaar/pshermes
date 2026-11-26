@@ -9,7 +9,7 @@ import { createApplyEngine } from '../src/apply-engine.js'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
-  harness = 'hermes', defaultEntry, beforePublish, deleting = [], holdGate, getCatalog, getDefaultEntry } = {}) {
+  harness = 'hermes', defaultEntry, beforePublish, deleting = [], holdGate, getCatalog, getSessionCatalog, getDefaultEntry } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -33,11 +33,11 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
   const service = await installConversations(ctx, { sessionId: 'legacy', cwd: '/default' }, {
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
-    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, holdGate, getCatalog, getDefaultEntry,
+    readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, holdGate, getCatalog, getSessionCatalog, getDefaultEntry,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
-    brand: () => routes.get(BRAND_PATH).fetch(new Request('http://localhost' + BRAND_PATH)),
+    brand: () => routes.get(BRAND_PATH).fetch(new Request(`http://localhost${BRAND_PATH}`)),
     post: (value = {}, headers = { 'content-type': 'application/json' }) => routes.get(`/api/pshermes/${harness}/sessions`).fetch(
       new Request(`http://localhost/api/pshermes/${harness}/sessions`, { method: 'POST', headers, body: JSON.stringify(value) })),
   }
@@ -152,7 +152,7 @@ test('the trimmed Hermes wordmark is served without an opaque white counter', as
   const route = h.routes.get(path)
   assert.ok(route, 'wordmark route must exist')
   assert.deepEqual(route.methods, ['GET', 'HEAD'])
-  const response = await route.fetch(new Request('http://localhost' + path))
+  const response = await route.fetch(new Request(`http://localhost${path}`))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('content-type'), 'image/svg+xml')
   const svg = await response.text()
@@ -171,11 +171,11 @@ test('settings are read-only, uncached and reject native/unknown selectors', asy
   assert.ok(route)
   assert.deepEqual(route.methods, ['GET'])
   for (const query of ['', '?sessionId=', '?sessionId=a&sessionId=b', '?sessionId=owned&key=full']) {
-    assert.equal((await route.fetch(new Request('http://localhost' + path + query))).status, 400)
+    assert.equal((await route.fetch(new Request(`http://localhost${path}${query}`))).status, 400)
   }
   assert.deepEqual(ids, [])
-  assert.equal((await route.fetch(new Request('http://localhost' + path + '?sessionId=native'))).status, 404)
-  const response = await route.fetch(new Request('http://localhost' + path + '?sessionId=owned'))
+  assert.equal((await route.fetch(new Request(`http://localhost${path}?sessionId=native`))).status, 404)
+  const response = await route.fetch(new Request(`http://localhost${path}?sessionId=owned`))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.deepEqual(await response.json(), { status: 'not-started' })
@@ -328,7 +328,7 @@ test('model-driven Hermes views persist the selected model route across restore'
 test('the pshermes wordmark is self-contained vector geometry, not a font-dependent text element', async () => {
   const h = await host()
   const path = '/api/pshermes/wordmark.svg'
-  const response = await h.routes.get(path).fetch(new Request('http://localhost' + path))
+  const response = await h.routes.get(path).fetch(new Request(`http://localhost${path}`))
   assert.equal(response.status, 200)
   const svg = await response.text()
   assert.match(svg, /<title>pshermes<\/title>/)
@@ -405,6 +405,71 @@ test('a model change on an owned view is routed to the harness and never creates
   assert.deepEqual(calls, [['owned', { model: 'luna', provider: 'nous', efforts: ['high'], reasoningEffort: 'high', confirmExpensive: false }]])
   assert.deepEqual(h.mounted, mountedBefore, 'a model change never mounts a view')
   assert.equal(h.published.length, publishedBefore, 'a model change never publishes a session')
+})
+
+test('the Pi picker refreshes its own child and validates a switch against that child without refreshing again', async t => {
+  const a = { provider: 'pshermes', model: 'fixture/a', reasoning: { efforts: [{ id: 'off' }] } }
+  const b = { ...a, model: 'fixture/b' }
+  const refreshed = [], switched = []
+  const h = await host({ harness: 'pi', catalog: [a], saved: ['left', 'right'].map(id => [id, { cwd: '/work', modelRoute: a }]),
+    getSessionCatalog: async (id, refresh) => { if (refresh) refreshed.push(id); return id === 'left' ? [a, b] : [a] },
+    setModel: async (id, selection) => { switched.push(id); return selection },
+  })
+  t.after(h.disposeAll)
+  const get = id => h.routes.get('/api/pshermes/pi/models').fetch(new Request(`http://localhost/models?sessionId=${id}`))
+  const select = id => h.routes.get('/api/pshermes/pi/model').fetch(new Request('http://localhost/model', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: id, model: b.model, provider: b.provider }),
+  }))
+  assert.deepEqual((await (await get('left')).json()).models.map(row => row.model), ['fixture/a', 'fixture/b'])
+  assert.equal((await get('unknown')).status, 404)
+  assert.equal((await select('right')).status, 400)
+  assert.equal((await select('left')).status, 200)
+  assert.deepEqual(refreshed, ['left'])
+  assert.deepEqual(switched, ['left'])
+})
+
+test('the Hermes picker serves a provider-scoped live catalog to every owned view', async t => {
+  const a = { provider: 'pshermes', model: 'fixture/a', reasoning: { efforts: [{ id: 'none' }] } }
+  const b = { ...a, model: 'plan@registration/gpt-6.1-sol', displayName: 'openai/gpt-6.1-sol' }
+  const served = []
+  const h = await host({ harness: 'hermes', catalog: [a], saved: [['left', { cwd: '/work', modelRoute: a }]],
+    getSessionCatalog: async (id, refresh) => { served.push([id, refresh]); return refresh ? [a, b] : [a, b] },
+    setModel: async (_id, selection) => selection,
+  })
+  t.after(h.disposeAll)
+  const bare = await h.routes.get('/api/pshermes/hermes/models').fetch(new Request('http://localhost/models'))
+  assert.deepEqual((await bare.json()).models.map(row => row.model), ['fixture/a'], 'a sessionless caller still reads the applied listing')
+  const list = await h.routes.get('/api/pshermes/hermes/models').fetch(new Request('http://localhost/models?sessionId=left'))
+  assert.deepEqual((await list.json()).models.map(row => [row.model, row.name]), [[a.model, undefined], [b.model, b.displayName]])
+  const select = await h.routes.get('/api/pshermes/hermes/model').fetch(new Request('http://localhost/model', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: 'left', model: b.model, provider: b.provider }),
+  }))
+  assert.equal(select.status, 200, 'a live model is selectable against the session catalog')
+})
+
+test('a grouped Hermes model stays selected in the picker and accepts a configured effort', async t => {
+  const model = 'fixture/deepseek-v4.1-flash'
+  const nativeProvider = 'custom:pshermes-chat'
+  const provider = 'custom:pshermes-chat-fixture'
+  const catalog = [{ model, provider, nativeProvider, reasoning: { efforts: [{ id: 'high' }] } }]
+  const calls = []
+  const h = await host({ catalog, saved: [['left', { cwd: '/work', modelRoute: { model, provider: nativeProvider } }]],
+    setModel: async (_id, selection) => { calls.push(selection.provider); return { model, provider: selection.provider } },
+    setReasoning: async (id, effort, levels) => { calls.push([id, effort, levels]); return { reasoningEffort: effort } },
+  })
+  t.after(h.disposeAll)
+  const post = (path, body) => h.routes.get(`/api/pshermes/hermes/${path}`).fetch(new Request(`http://localhost/${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: 'left', ...body }),
+  }))
+  const selected = await post('model', { model, provider })
+  const effort = await post('reasoning', { reasoningEffort: 'high' })
+  assert.equal(selected.status, 200)
+  assert.deepEqual(await selected.json(), { selected: { model, provider } })
+  assert.equal(effort.status, 200)
+  assert.deepEqual(await effort.json(), { reasoningEffort: 'high' })
+  assert.deepEqual(calls, [nativeProvider, ['left', 'high', ['high']]])
 })
 
 test('a model change reports busy, unconfirmed and unverified harness answers distinctly', async () => {

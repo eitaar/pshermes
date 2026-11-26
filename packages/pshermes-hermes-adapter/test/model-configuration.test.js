@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { parse, parseDocument, stringify } from 'yaml'
-import { prepareModelConfiguration, publishModelConfiguration, environment, dshSettingsSections, hasNonVolatileDshDrift, ownershipManifestName } from '../src/model-configuration.js'
+import { prepareModelConfiguration, publishModelConfiguration, environment, dshSettingsSections, hasNonVolatileDshDrift } from '../src/model-configuration.js'
 import { validateRegistry } from '../src/model-registry.js'
 import { readinessOf } from '../src/readiness.js'
 import { validateNativeConfiguration } from '../src/native-model-validation.js'
@@ -288,6 +288,52 @@ test('one provider projects both models to every harness independently of their 
   assert.deepEqual(dsh.find(row => row.id === 'llm-pi-ai'), parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai'))
 })
 
+test('a loopback local provider also projects the Chat Completions row Hermes needs', async t => {
+  const f = await fixture(t)
+  f.registry.providers.pshermes = { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' }
+  f.registry.models.local = { ...structuredClone(f.registry.models['river/basic']), provider: 'pshermes', model: 'work/a' }
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nLOCAL_INFERENCE=fixture-local-key\n', { mode: 0o600 })
+  const providers = parse(output(await prepareModelConfiguration(f.directory), 'config.yaml')).providers
+  assert.ok(providers['pshermes-chat'])
+  assert.equal(providers.pshermes.api_mode, 'codex_responses')
+  // The connection's Chat Completions models cannot ride the Responses-only default row.
+  assert.deepEqual({ ...providers['pshermes-chat'], models: undefined },
+    { name: 'pshermes-chat', api: 'http://127.0.0.1:43210/v1', base_url: 'http://127.0.0.1:43210/v1',
+      transport: 'chat_completions', api_mode: 'chat_completions', key_env: 'LOCAL_INFERENCE',
+      api_key: '', key_cmd: '', enabled: true, discover_models: false, models: undefined })
+  assert.equal(providers['river-chat'], undefined)
+})
+
+test('the stopped-Host cutover withdraws only the owned pshermes row, never its default or other harnesses', async t => {
+  const f = await fixture(t)
+  f.registry.providers.pshermes = { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' }
+  f.registry.models.local = { ...structuredClone(f.registry.models['river/basic']), provider: 'pshermes', model: 'work/a' }
+  f.registry.defaults.dsh = 'local'
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nLOCAL_INFERENCE=fixture-local-key\n', { mode: 0o600 })
+  const original = await prepareModelConfiguration(f.directory)
+  await publishModelConfiguration(original)
+  const doc = parseDocument(await readFile(f.dsh, 'utf8'))
+  const adapter = doc.contents.items.find(row => row.get('id') === 'pshermes-hermes-adapter')
+  adapter.setIn(['config', 'localProviderDirectory'], f.directory)
+  await writeFile(f.dsh, doc.toString())
+  const cutover = await prepareModelConfiguration(f.directory)
+  const projected = parse(output(cutover, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers
+  assert.deepEqual(Object.keys(projected).sort(), ['local', 'river'])
+  assert.deepEqual(Object.keys(dshSettingsSections(cutover).providers), ['river'])
+  assert.deepEqual(dshSettingsSections(cutover).default, { provider: 'pshermes', model: 'work/a' })
+  for (const suffix of ['models.json', 'settings.json', 'config.yaml']) assert.equal(output(cutover, suffix), output(original, suffix))
+  const stock = doc.contents.items.find(row => row.get('id') === 'llm-pi-ai')
+  stock.setIn(['config', 'providers', 'pshermes', 'timeoutMs'], 9000)
+  await writeFile(f.dsh, doc.toString())
+  await assert.rejects(prepareModelConfiguration(f.directory), /unmanaged/)
+  stock.deleteIn(['config', 'providers', 'pshermes', 'timeoutMs'])
+  await writeFile(f.dsh, doc.toString())
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  assert.ok((await prepareModelConfiguration(f.directory)).writes.every(w => w.before === w.content))
+})
+
 test('dshSettingsSections yields the volatile provider and default namespaces from the plan', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
@@ -413,54 +459,11 @@ test('hasNonVolatileDshDrift is false after a pure settings-seam write and true 
   assert.equal(hasNonVolatileDshDrift(taggedName), true)
 })
 
-/**
- * A real first-publication plan: the adapter row is already on disk with exact non-volatile rows
- * (as `dsh plugin add` leaves it) while no ownership manifest exists yet, so a registry edit can
- * show up as a volatile-only dsh difference.
- */
-async function firstPublicationPlan(f) {
-  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  await rm(join(f.directory, ownershipManifestName))
-  f.registry.providers.second = { baseUrl: 'https://second.invalid/v1', api: 'openai-completions', apiKeyEnv: 'SECOND_KEY' }
-  f.registry.models['second/other'] = { ...structuredClone(f.registry.models['river/basic']), provider: 'second', model: 'other' }
-  f.registry.defaults.dsh = 'second/other'
-  await f.save()
-  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nSECOND_KEY=second-secret\n', { mode: 0o600 })
-  return prepareModelConfiguration(f.directory)
-}
-
-test('hasNonVolatileDshDrift is false for a first publication that changes only the volatile namespaces', async t => {
-  const f = await fixture(t)
-  const plan = await firstPublicationPlan(f)
-  assert.equal(plan.writes.find(write => write.file.endsWith(ownershipManifestName)).before, undefined)
-  assert.notEqual(dshWrite(plan).before, undefined)
-  assert.notEqual(dshWrite(plan).content, dshWrite(plan).before)
-  // The whole difference is what the settings seam carries, so a first Setup can apply live.
-  assert.deepEqual(dshSettingsSections(plan).default, { provider: 'second', model: 'other' })
-  assert.deepEqual(Object.keys(dshSettingsSections(plan).providers), ['river', 'second'])
-  assert.equal(hasNonVolatileDshDrift(plan), false)
-})
-
 test('hasNonVolatileDshDrift reports drift when the dsh write has no before', async t => {
   const f = await fixture(t)
-  const plan = await firstPublicationPlan(f)
-  // prepareModelConfiguration requires the profile file, so the absent-profile write is the plan
-  // shape the seam consumer must still judge as drift rather than as an unchanged volatile row.
+  const plan = await prepareModelConfiguration(f.directory)
   const withoutProfile = { ...plan, writes: plan.writes.map(write => write.file === plan.targets.dsh ? { ...write, before: undefined } : write) }
   assert.equal(hasNonVolatileDshDrift(withoutProfile), true)
-})
-
-test('hasNonVolatileDshDrift keeps a first publication with a changed non-volatile row on the raw path', async t => {
-  const f = await fixture(t)
-  const plan = await firstPublicationPlan(f)
-  const movedRegistry = editedDshBefore(plan, document => dshRow(document, 'pshermes-hermes-adapter')
-    .setIn(['config', 'modelRegistryDir'], document.createNode('/elsewhere/central')))
-  assert.equal(hasNonVolatileDshDrift(movedRegistry), true)
-  const withoutManagedDefault = editedDshBefore(plan, document => {
-    document.contents.items = document.contents.items.filter(item =>
-      !item?.get?.('insert', true)?.items?.some(entry => entry?.get?.('id') === 'pshermes-managed-default'))
-  })
-  assert.equal(hasNonVolatileDshDrift(withoutManagedDefault), true)
 })
 
 test('exact provider reasoning maps omit unmapped efforts instead of inventing a common scale', async t => {

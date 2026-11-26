@@ -480,6 +480,21 @@ test('a live dsh apply refuses a plan aimed at another profile before writing an
     { plan: { registry: { runtimes: { dsh: { configFile: join('somewhere', 'else', '.', 'cordis.patch.yml') } } } } }), 'applied')
 })
 
+test('a changed local sender requires restart without bypassing the foreign-profile refusal', async () => {
+  const { liveDshSettingsApply } = await import('../src/index.js')
+  const running = join('running', 'cordis.patch.yml')
+  const localDsh = { directory: '/old' }
+  const plan = { registry: { runtimes: { dsh: { configFile: running } } }, localDsh: { directory: '/new' } }
+  const ctx = { get: name => {
+    if (name === 'profileContext') return { patchPath: running }
+    assert.fail('a changed sender must not reach the live settings service')
+  } }
+  const sections = { providers: {}, default: { provider: 'pshermes', model: 'work/a' } }
+  assert.equal(await liveDshSettingsApply(ctx, sections, { plan, localDsh }), 'fallback')
+  plan.registry.runtimes.dsh.configFile = join('another', 'cordis.patch.yml')
+  await assert.rejects(liveDshSettingsApply(ctx, sections, { plan, localDsh }), { code: 'pshermes/live-refused' })
+})
+
 test('a live dsh apply falls back rather than adopt a ChatGPT model this Host never gated', async () => {
   const { liveDshSettingsApply } = await import('../src/index.js')
   let replaced = 0

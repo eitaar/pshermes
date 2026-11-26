@@ -54,7 +54,7 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
 written by the plugin's publish step (the Setup tab on an uninitialized/stale mount, or the
-Runtimes tab's Apply when active), never by hand.
+Overview's Apply when settings are pending), never by hand.
 
 There is no model-to-harness routing table. A harness carries every model whose
 `native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation

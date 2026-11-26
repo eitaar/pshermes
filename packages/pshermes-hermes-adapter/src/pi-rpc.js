@@ -15,7 +15,7 @@ const AUTH_EXTENSION = fileURLToPath(new URL('./pi-auth-extension.js', import.me
 const CONTEXT_EXTENSION = fileURLToPath(new URL('./pi-context-extension.js', import.meta.url))
 
 /** Strict LF-framed native Pi RPC. Never launch the blocking pi.cmd wrapper. */
-export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, onContext, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false }) {
+export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, onExit, onContext, cliPath, managedRoot, environment = {}, agentDir, centralAuthentication = false, localModels = false }) {
   if (centralAuthentication && (!agentDir || modelRoute.provider !== 'openai')) throw new Error('Managed ChatGPT requires its dedicated Pi configuration and OpenAI route')
   const root = managedRoot ?? process.env.PI_MANAGED_INSTALL_ROOT ?? join(homedir(), '.pi', 'agent', 'install')
   // A configured cliPath or managedRoot can point at a release the user's Pi has
@@ -23,7 +23,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   // contract: pick the first configured or default install whose current-version is
   // 1.4.0 or newer and whose CLI exists, then let the RPC handshake verify it.
   const cli = await resolvePiCli({ cliPath, roots: [root, process.env.PI_MANAGED_INSTALL_ROOT, join(homedir(), '.pi', 'agent', 'install')] })
-  const args = piChildArgs({ cli, sessionId, sessionFile, modelRoute, centralAuthentication })
+  const args = piChildArgs({ cli, sessionId, sessionFile, modelRoute, centralAuthentication, localModels })
   const childEnv = { ...process.env, ...environment, ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_MANAGED_INSTALL_ROOT: root }
   for (const key of Object.keys(childEnv)) {
     // Never let the launching Pi session's identity leak into a managed child: its own
@@ -68,8 +68,9 @@ const piCliIn = (root, version) => join(root, 'releases', version, 'node_modules
  *
  * @returns argv including the resolved CLI path.
  */
-export function piChildArgs({ cli, sessionId, sessionFile, modelRoute, centralAuthentication = false }) {
+export function piChildArgs({ cli, sessionId, sessionFile, modelRoute, centralAuthentication = false, localModels = false }) {
   const observers = ['--extension', CHANGE_EXTENSION, '--extension', CONTEXT_EXTENSION]
+  if (localModels) observers.push('--extension', fileURLToPath(new URL('./pi-local-models.js', import.meta.url)))
   return [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     ...(centralAuthentication ? ['--no-extensions', '--no-mcp', ...observers, '--extension', AUTH_EXTENSION] : observers),
     '--provider', modelRoute.provider, '--model', modelRoute.model]
@@ -167,6 +168,14 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
   // The context observer reports over IPC; a report is optional evidence, never a gate.
   child.on('message', message => {
     if (message?.type === 'pshermes/pi-context') onContext(message)
+    if (message?.type !== 'pshermes/pi-models') return
+    const request = pending.get(message.id)
+    if (request?.type !== message.type) return
+    pending.delete(message.id)
+    clearTimeout(request.timer)
+    if (Array.isArray(message.models) && message.models.every(row => typeof row === 'string' || (typeof row?.id === 'string' && Array.isArray(row.levels)
+      && row.levels.every(level => ['minimal','low','medium','high','xhigh','max'].includes(level))))) request.resolve(message.models)
+    else request.reject(new Error('Pi local catalog unavailable'))
   })
   child.on('exit', () => fail(new Error('Pi process exited; outcome may be unknown, no resend')))
   // Drain without logging: extension/provider diagnostics can contain secrets.
@@ -187,7 +196,7 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
         const record = JSON.parse(line)
         if (record.type === 'response') {
           const request = pending.get(record.id)
-          if (!request) continue
+          if (!request || request.type === 'pshermes/pi-models') continue
           pending.delete(record.id)
           clearTimeout(request.timer)
           if (record.success) request.resolve(record.data)
@@ -211,11 +220,14 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
         const timer = type === 'prompt' ? undefined : setTimeout(() => {
           pending.delete(id)
           reject(new Error(`Pi ${type} timed out; no automatic retry`))
-        }, timeoutMs)
-        pending.set(id, { resolve, reject, timer })
-        void send({ ...args, id, type }).catch(error => {
-          clearTimeout(timer); pending.delete(id); reject(error)
-        })
+        }, type === 'pshermes/pi-models' ? Math.min(timeoutMs, 16_000) : timeoutMs)
+        pending.set(id, { type, resolve, reject, timer })
+        const failed = error => {
+          if (error) { clearTimeout(timer); pending.delete(id); reject(error) }
+        }
+        const record = { ...args, id, type }
+        if (type === 'pshermes/pi-models') child.send(record, failed)
+        else void send(record).catch(failed)
       })
     },
     close() {

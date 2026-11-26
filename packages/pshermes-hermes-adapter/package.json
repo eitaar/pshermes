@@ -7,6 +7,10 @@
   "exports": {
     ".": "./src/index.js",
     "./bridge": "./src/changes-bridge.js",
+    "./private-file": "./src/private-file.js",
+    "./provider-host": "./src/local-provider-host.js",
+    "./model-discovery": "./src/model-discovery.js",
+    "./central-auth": "./src/central-auth.js",
     "./client": "./src/client.js",
     "./managed-default": "./src/managed-default.js",
     "./managed-default-bridge": "./src/managed-default-bridge.js",

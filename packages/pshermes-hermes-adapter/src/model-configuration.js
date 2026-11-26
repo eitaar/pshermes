@@ -1,17 +1,15 @@
-import { readFile, lstat, mkdir, open, rename, rm, realpath } from 'node:fs/promises'
+import { readFile, lstat, mkdir, rename, rm, realpath } from 'node:fs/promises'
 import { isAbsolute, join, dirname, resolve } from 'node:path'
-import { parseEnv } from 'node:util'
-import { randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
+import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
+import { stagePrivateFile } from './private-file.js'
+import { CHAT_ROW, LOCAL, defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
 import { dshAccessReference } from './dsh-auth.js'
 import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
+const stockDsh = (entries, local) => local ? entries.filter(entry => entry.provider !== 'pshermes') : entries
 const ownershipName = '.pshermes-model-ownership.json'
 /** The manifest that tells Apply a first publication from a recovery of an activated one. */
 export const ownershipManifestName = ownershipName
@@ -28,8 +26,7 @@ function yamlDocument(source, location, native = false) {
     return document
   } catch { defect(location, 'invalid YAML syntax, duplicate key or alias') }
 }
-/** Registry draft parsing for the dashboard's comment-preserving edits. */
-export function parseRegistryDocument(source) { return yamlDocument(source, 'registry') }
+const parseRegistry = source => yamlDocument(source, 'registry').toJS({ maxAliasCount: 0 })
 function json(source, location) {
   try {
     // Match Pi's native JSONC support: line comments and trailing commas only.
@@ -202,6 +199,12 @@ function assignments(entries, harness, options = {}) {
       // a named key_cmd is the documented way to do that, so no provider plugin is needed.
       const keyCommand = definition.auth === 'chatgpt' ? options.keyCommand?.(entry) ?? '' : ''
       for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: hermesUrl, base_url: hermesUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: keyCommand, enabled: true, discover_models: false })) add([...prefix, key], value)
+      // One Hermes provider row speaks one protocol. The local provider serves Chat Completions
+      // for API-key connections beside the Responses default, so it needs a second row.
+      if (LOCAL.test(hermesUrl) && protocols[definition.api] === protocols['openai-responses']) {
+        const companion = [provider.slice('custom:'.length) + CHAT_ROW]
+        for (const [key, value] of Object.entries({ name: companion[0], api: hermesUrl, base_url: hermesUrl, transport: protocols['openai-completions'], api_mode: protocols['openai-completions'], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...['providers', ...companion, key]], value)
+      }
     } else {
       for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api,
         apiKeyEnv: definition.auth === 'chatgpt' ? dshAccessReference : definition.apiKeyEnv })) add([...prefix, key], value)
@@ -226,8 +229,17 @@ function ownedPaths(value) {
   return value
 }
 
-/** Registry drafts validate exactly as startup does; the name states the pre-write intent. */
-export function validateRegistryDraft(registry, secrets) { return validateRegistry(registry, secrets) }
+/** Read-only diagnostics; a missing key is reported by name, never supplied to a runtime. */
+export async function inspectRegistry(directory) {
+  try {
+    const registry = parseRegistry(await read(join(directory, 'models.yml'), 'registry'))
+    const secrets = environment(await read(join(directory, '.env'), 'adjacent .env', true, true) ?? '', 'adjacent .env')
+    const incomplete = []
+    const entries = validateRegistry(registry, secrets, incomplete)
+    const usesChatgpt = Object.values(entries).some(models => models.some(entry => entry.definition.auth === 'chatgpt'))
+    return { registryValid: true, incomplete, usesChatgpt }
+  } catch { return { registryValid: false } }
+}
 
 /** Every native file the projection owns, keyed by output name. */
 function nativeTargets(registry, directory) {
@@ -294,7 +306,7 @@ export function dshSettingsSections(fresh) {
   const defaultRow = rowWithConfig(document, 'agent-default-model')
   const { provider, model } = defaultRow === undefined ? {} : configOf(defaultRow)
   return {
-    providers: rowHasConfigKey(document, 'llm-pi-ai', 'providers') ? managedDshProviders(fresh.entries.dsh) : undefined,
+    providers: rowHasConfigKey(document, 'llm-pi-ai', 'providers') ? managedDshProviders(stockDsh(fresh.entries.dsh, fresh.localDsh)) : undefined,
     default: typeof provider === 'string' && typeof model === 'string' ? { provider, model } : undefined,
   }
 }
@@ -344,7 +356,7 @@ export async function prepareModelConfiguration(directory) {
   directory = resolve(directory)
   const registryFile = join(directory, 'models.yml')
   const registrySource = await read(registryFile, 'registry')
-  const registry = yamlDocument(registrySource, 'registry').toJS({ maxAliasCount: 0 })
+  const registry = parseRegistry(registrySource)
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
@@ -390,6 +402,20 @@ export async function prepareModelConfiguration(directory) {
       }
     }
   }
+  const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
+  const adapterConfig = configOf(adapter)
+  const localEntries = entries.dsh.filter(entry => entry.provider === 'pshermes')
+  let localDsh
+  if (adapterConfig.localProviderDirectory !== undefined && localEntries.length) {
+    const { providerId, definition } = localEntries[0]
+    if (providerId !== 'pshermes' || !/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(definition.baseUrl)
+      || typeof adapterConfig.localProviderDirectory !== 'string' || !isAbsolute(adapterConfig.localProviderDirectory)
+      || adapter.getIn(['config', 'localProviderDirectory'], true)?.tag) {
+      defect('native.dsh', 'the local pshermes route requires its own loopback provider and a literal absolute localProviderDirectory')
+    }
+    localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[definition.apiKeyEnv] }
+  }
+  const stockEntries = stockDsh(entries.dsh, localDsh)
   const providerRow = row(dshDocument, 'llm-pi-ai')
   const dsh = configOf(providerRow)
   if (![pi, piSettings, hermes].every(object)) defect('native', 'native configuration roots must be objects')
@@ -413,11 +439,15 @@ export async function prepareModelConfiguration(directory) {
   if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
   // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
   const nativeHermesEntries = entries.hermes
-  const managedHermesProviders = new Set(nativeHermesEntries.map(entry => entry.provider.slice('custom:'.length)))
+  const managedHermesProviders = new Set(nativeHermesEntries.flatMap(entry => {
+    const name = entry.provider.slice('custom:'.length)
+    return LOCAL.test(entry.definition?.baseUrl ?? '') && protocols[entry.definition?.api] === protocols['openai-responses']
+      ? [name, name + CHAT_ROW] : [name]
+  }))
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
   for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {
-    const nativeEntries = harness === 'hermes' ? nativeHermesEntries : entries[harness]
+    const nativeEntries = harness === 'dsh' ? stockEntries : entries[harness]
     const generated = assignments(nativeEntries, harness, harness === 'hermes'
       ? { keyCommand: entry => hermesAuthentication?.keyCommandFor(entry) } : {})
     for (const entry of nativeEntries) {
@@ -435,6 +465,10 @@ export async function prepareModelConfiguration(directory) {
       if (get(tree, override) !== undefined) { remove(tree, override); conflicts.add(`native.${harness}`) }
     }
     paths[harness] = projection(tree, generated, ownedPaths(previous.paths[harness] ?? []), `native.${harness}`, conflicts)
+  }
+  if (localDsh) {
+    if (dsh.providers?.pshermes !== undefined) defect('native.dsh', 'pshermes retains unmanaged stock provider fields; migrate them before the cutover')
+    dsh.providers ??= {}
   }
   const defaults = Object.fromEntries(harnesses.map(harness => [harness, entries[harness].find(entry => entry.id === registry.defaults[harness])]))
   paths.piSettings = projection(piSettings, [[['defaultProvider'], defaults.pi.provider], [['defaultModel'], defaults.pi.model],
@@ -462,15 +496,13 @@ export async function prepareModelConfiguration(directory) {
   const bridge = insertedRow(dshDocument, 'pshermes-managed-default')
   bridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default'))
   configOf(bridge); configOf(nativeDefaultBridge)
-  const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
-  const adapterConfig = configOf(adapter)
   adapter.set('config', syncNode(adapter.get('config', true), { ...adapterConfig, modelRegistryDir: directory }, dshDocument))
   adapter.setIn(['config', 'modelRegistryDir'], dshDocument.createNode(directory))
   arrays(pi)
   arrays(dsh)
   providerRow.set('config', syncNode(providerRow.get('config', true), dsh, dshDocument))
   // Managed values must be literals, even when an old !!js node has equal text.
-  for (const [path, value] of assignments(entries.dsh, 'dsh')) {
+  for (const [path, value] of assignments(stockEntries, 'dsh')) {
     const nativePath = path[2] === 'models'
       ? [...path.slice(0, 3), dsh.providers[path[1]].models.findIndex(model => model.id === path[3]), path[4]] : path
     providerRow.setIn(['config', ...nativePath], dshDocument.createNode(value))
@@ -499,7 +531,7 @@ export async function prepareModelConfiguration(directory) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2) + '\n', before: saved })
-  return { registry, entries, environments, writes, targets, hermesAuthentication, conflicts: [...conflicts], directory,
+  return { registry, entries, environments, writes, targets, localDsh, hermesAuthentication, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
   }
@@ -516,19 +548,7 @@ export async function publishModelConfiguration(plan) {
       const parent = dirname(output.file)
       await mkdir(parent, { recursive: true, mode: 0o700 })
       if (await realpath(parent) !== resolve(parent)) defect('publication', 'symlinked target directory is not supported')
-      const file = join(parent, `.pshermes-${randomUUID()}.tmp`)
-      const handle = await open(file, 'wx', 0o600)
-      staged.push({ file, target: output.file })
-      try {
-        if (process.platform === 'win32') {
-          const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
-          const { stdout } = await promisify(execFile)(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
-          const sid = stdout.match(/S-1-[0-9-]+/)?.[0]
-          if (!sid) defect('publication', 'cannot resolve current Windows user')
-          await promisify(execFile)(join(system32, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', `*${sid}:(F)`], { windowsHide: true })
-        }
-        await handle.writeFile(output.content, 'utf8'); await handle.sync()
-      } finally { await handle.close() }
+      staged.push({ file: await stagePrivateFile(output.file, output.content), target: output.file })
     }
     for (const { file, target } of staged) await rename(file, target)
   } catch {

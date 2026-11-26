@@ -715,15 +715,15 @@ export function createRuntime(ctx, config, deps, emit) {
         return { ...config.modelRoute }
       } finally { running = false }
     },
-    async setReasoning(effort) {
+    async setReasoning(effort, levels) {
       await assertPendingAdmission(deps, 'hermes')
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       running = true
       try {
         if (effort === undefined) effort = (await (await start()).request('config.get', { key: 'reasoning' })).value
-        // The mounted entry carries the levels this model accepts on this harness.
-        const allowed = config.efforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+        // A live catalog can supersede the entry used when this view was mounted.
+        const allowed = levels ?? config.efforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
         if (!allowed.includes(effort)) throw new Error('Unsupported reasoning effort')
         if (nativeSessionId || mappings?.get(sessionId)) {
           const gateway = await start()

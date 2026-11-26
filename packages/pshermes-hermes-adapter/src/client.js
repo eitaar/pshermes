@@ -6,37 +6,20 @@ window.__ModuleLoader__.load({
     const { Menu, BrandWordmark } = require('@deepseek-ai/dsh-client-ui-primitives')
     const exports = {}
     const OWNER_PRESET = 'pshermes-hermes-owned'
-    // The discover route's own refusals, spelled out where the client can see them: an `error` the
-    // route did not mint is a diagnostic, and rendering it would publish whatever it carried.
-    const discoveryRefusals = [
-      '候補の取得に失敗しました。エンドポイントと資格を確認してください',
-      '候補の取得に失敗しました。資格が拒否されました',
-      '候補の取得に失敗しました。応答形式を確認してください',
-      'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。',
-      'Provider API key is missing',
-      'Provider API key has surrounding whitespace',
-      'Unknown provider ID',
-      'Repair the registry before editing models.',
-      // A batch that wrote before failing; the fixed words every mutation route uses.
-      'Configuration operation failed. Check the configuration and try again.',
-    ]
-    // Format booleans that are actually present, each only when it is a boolean: registry repair
-    // legitimately reports {yaml: true} alone when the YAML landed and the hold did not. Any value
-    // that is not a boolean is metadata this client cannot vouch for and is never rendered.
-    const commitLine = committed => {
-      if (committed === true) return '保存結果: 変更あり'
-      const fields = [['yaml', 'YAML'], ['env', 'env']].filter(([key]) => typeof committed?.[key] === 'boolean')
-        .map(([key, label]) => `${label}=${committed[key]}`)
-      return fields.length ? `保存結果: ${fields.join(', ')}` : ''
+    const runtimeFor = summary => {
+      const preset = summary?.projectionValues?.agentPreset
+      if (preset === 'pshermes-pi-owned') return 'pi'
+      if (preset === OWNER_PRESET) return 'hermes'
     }
-    const runtimeFor = summary => summary?.projectionValues?.agentPreset === 'pshermes-pi-owned' ? 'pi'
-      : summary?.projectionValues?.agentPreset === OWNER_PRESET ? 'hermes' : undefined
     const BRAND_SRC = '/api/pshermes/hermes/brand.svg'
     // Ownership must not depend on projection values the client summary may not carry yet: without
     // them dsh's native selection path would run on a view that has no native Agent.
-    const ownedHarness = (sessionId, summary) => runtimeFor(summary)
-      ?? (sessionId.startsWith('session-pshermes-pi-') ? 'pi'
-        : sessionId.startsWith('session-pshermes-hermes-') ? 'hermes' : undefined)
+    const ownedHarness = (sessionId, summary) => {
+      const owner = runtimeFor(summary)
+      if (owner) return owner
+      if (sessionId.startsWith('session-pshermes-pi-')) return 'pi'
+      if (sessionId.startsWith('session-pshermes-hermes-')) return 'hermes'
+    }
 
     // The supplied mark is black; invert it only where the shell uses a dark theme.
     if (typeof document !== 'undefined' && document.querySelector('style[data-pshermes-brand]') === null) {
@@ -90,7 +73,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const letter = owner === 'hermes' ? 'H' : owner === 'pi' ? 'Pi' : 'D'
+      const letter = { hermes: 'H', pi: 'Pi', dsh: 'D' }[owner]
       let trigger
       if (rail) {
         trigger = jsxs('button', {
@@ -102,6 +85,11 @@ window.__ModuleLoader__.load({
           children: [jsx('span', { children: letter }), jsx('span', { 'aria-hidden': 'true', style: { fontSize: '9px' }, children: '▾' })],
         })
       } else {
+        let mark
+        if (owner === 'hermes') mark = jsx('img', { src: '/api/pshermes/hermes/wordmark.svg', alt: '', 'data-pshermes-brand': '',
+          width: 86, height: 20, style: { display: 'block', flexShrink: 0 } })
+        else if (owner === 'pi') mark = jsx('span', { children: 'Pi' })
+        else mark = jsx(BrandWordmark, { size: 24, includeMark: false })
         trigger = jsxs('button', {
           type: 'button', onClick: toggle, 'aria-haspopup': 'menu',
           'aria-expanded': open, 'aria-label': `現在のモード: ${owner}。新しい会話を開始`,
@@ -109,10 +97,7 @@ window.__ModuleLoader__.load({
           style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 4px', cursor: 'pointer',
             color: 'inherit', background: 'transparent', border: 'none', font: 'inherit', letterSpacing: 'inherit' },
           children: [
-            owner === 'hermes'
-              ? jsx('img', { src: '/api/pshermes/hermes/wordmark.svg', alt: '', 'data-pshermes-brand': '',
-                width: 86, height: 20, style: { display: 'block', flexShrink: 0 } })
-              : owner === 'pi' ? jsx('span', { children: 'Pi' }) : jsx(BrandWordmark, { size: 24, includeMark: false }),
+            mark,
             jsx('span', { 'aria-hidden': 'true', style: { fontSize: '10px' }, children: '▾' }),
           ],
         })
@@ -190,11 +175,19 @@ window.__ModuleLoader__.load({
       if (!owned) return null
       const value = snapshot.sessionId === sessionId ? snapshot.value : null
       const ready = value?.status === 'ready'
-      const model = ready ? value.model || '未確認' : value?.status === 'not-started'
-        ? value.selectedModel ? `${value.selectedModel}（初回送信時に適用）` : '初回送信後に取得'
-        : value ? '取得不可' : '確認中…'
-      const approval = ready && value.yolo === true ? 'YOLO（承認省略）'
-        : ready && value.yolo === false && value.approvalMode ? value.approvalMode : '未確認'
+      let model = value ? '取得不可' : '確認中…'
+      if (ready) model = value.model || '未確認'
+      else if (value?.status === 'not-started') model = value.selectedModel ? `${value.selectedModel}（初回送信時に適用）` : '初回送信後に取得'
+      let approval = '未確認'
+      if (ready && value.yolo === true) approval = 'YOLO（承認省略）'
+      else if (ready && value.yolo === false && value.approvalMode) approval = value.approvalMode
+      let status = `承認: ${approval} · Hermes / 読み取り専用`
+      if (harness === 'pi') {
+        if (value?.authenticationError === 'auth/request-uncertain') status = '中央認証 · 以前のリクエスト結果が未確定です。再送せず管理者に確認してください'
+        else if (!value || value.status === 'starting') status = 'Pi 起動中… 初回は20〜40秒ほどかかります'
+        else if (ready) status = 'Pi RPC · 権限はPi側の設定に従います'
+        else status = value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
+      }
       const scope = `[data-conversation-session="${CSS.escape(sessionId)}"]`
       return jsxs('span', { 'data-pshermes-settings': owned ? sessionId : undefined,
         'data-pshermes-model-routing': routed ? sessionId : undefined,
@@ -202,15 +195,10 @@ window.__ModuleLoader__.load({
         style: { display: 'inline-flex', flexDirection: 'column', maxWidth: 'min(400px, 55vw)', color: 'var(--dsw-alias-label-secondary)', fontSize: '11px', lineHeight: '16px' },
         children: [
           // shortcut: scoped to pinned dsh slot wrappers, replace with native per-runtime seats when available.
-          jsx('style', { children: ['conversation.input.permission', 'conversation.input.plan', 'conversation.hero.agentPreset']
-            .map(slot => `${scope} [data-slot="${slot}"]`).join(',') + '{display:none!important}' }),
+          jsx('style', { children: `${['conversation.input.permission', 'conversation.input.plan', 'conversation.hero.agentPreset']
+            .map(slot => `${scope} [data-slot="${slot}"]`).join(',')}{display:none!important}` }),
           !routed && jsx('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `モデル: ${model}` }),
-          jsx('span', { role: 'status', children: harness === 'pi'
-            ? value?.authenticationError === 'auth/request-uncertain' ? '中央認証 · 以前のリクエスト結果が未確定です。再送せず管理者に確認してください'
-              : value?.status === 'starting' || !value ? 'Pi 起動中… 初回は20〜40秒ほどかかります'
-                : value.status === 'ready' ? 'Pi RPC · 権限はPi側の設定に従います'
-                  : value.recoveryRequired ? 'Pi · 結果未確定' : 'Pi 接続不可 — 設定・バージョンを確認してください'
-            : `承認: ${approval} · Hermes / 読み取り専用` }),
+          jsx('span', { role: 'status', children: status }),
           !!value?.recoveryRequired && jsxs('span', { role: 'status', 'data-pshermes-recovery': sessionId, children: [
             jsx('span', { children: '結果未確定 — 自動再送しません。保存した途中の本文（確定回答ではありません）' }),
             value.checkpoint && jsx('span', { 'data-pshermes-checkpoint': '',
@@ -244,34 +232,151 @@ window.__ModuleLoader__.load({
     const dashboardStyles = `
       [data-pshermes-dashboard] {
         box-sizing: border-box; height: 100%; max-width: 60rem; margin: auto; overflow: auto;
-        padding: clamp(12px, 3vw, 28px); line-height: 1.5; overflow-wrap: anywhere;
+        padding: clamp(16px, 3vw, 32px); line-height: 1.6; overflow-wrap: anywhere;
         color: var(--dsw-alias-label-primary, CanvasText); font-family: var(--dsw-font-family, system-ui);
         --panel-line: var(--dsw-alias-settings-card-stroke, GrayText);
-        & h1 { margin: 0 0 12px; font-size: 1.5rem; font-weight: 650; }
-        & h2 { margin: 20px 0 4px; font-size: 1.2rem; font-weight: 600; }
-        & h3, & legend { font-size: 1rem; font-weight: 600; }
-        & nav { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--panel-line); }
-        & > div, & fieldset { min-width: 0; padding: 16px; border: 1px solid var(--panel-line);
-          border-radius: var(--dsw-radius-sm, 8px); background: var(--dsw-alias-settings-card-fill, Canvas); }
-        & p, & ul, & dl { margin: 8px 0; }
-        & ul { padding-inline-start: 1.25rem; }
-        & li { padding-block: 3px; }
-        & dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 16px; }
-        & dt { font-weight: 600; } & dd, & dd ul { margin: 0; }
-        & button, & select { font: inherit; color: inherit; background: var(--dsw-alias-bg-base, Canvas);
-          padding: 5px 10px; border: 1px solid var(--panel-line); border-radius: var(--dsw-radius-xs, 4px); }
-        & button { margin: 3px; cursor: pointer; }
-        & button:hover:not(:disabled), & button[aria-pressed="true"] { border-color: currentColor; }
-        & button[aria-pressed="true"] { font-weight: 650; box-shadow: inset 0 -2px currentColor; }
+        --panel-fill: var(--dsw-alias-settings-card-fill, Canvas);
+        --panel-muted: var(--dsw-alias-label-secondary, GrayText);
+        --panel-warn: var(--dsw-alias-state-warning-primary, currentColor);
+        --panel-bad: var(--dsw-alias-state-error-primary, FireBrick);
+        & h1 { margin: 0; font-size: 1.25rem; font-weight: 650; }
+        & h2 { margin: 0 0 8px; font-size: .85rem; font-weight: 600; color: var(--panel-muted); }
+        & h3 { margin: 0 0 4px; font-size: .95rem; font-weight: 600; }
+        & p, & ul, & dl { margin: 0; }
+        & ul { padding-inline-start: 1.1rem; }
+        & li { padding-block: 2px; }
+        & > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+        & > section { margin-top: 24px; }
+        & > section + section { margin-top: 20px; }
+        & .badge { padding: 1px 8px; border: 1px solid var(--panel-line); border-radius: 999px;
+          font-size: .8rem; font-weight: 600; white-space: nowrap; }
+        & .badge[data-tone="ok"] { border-color: currentColor; }
+        & .badge[data-tone="warn"] { border-color: var(--panel-warn); color: var(--panel-warn); }
+        & .badge[data-tone="bad"] { border-color: var(--panel-bad); color: var(--panel-bad); }
+        & .badge[data-tone="muted"] { color: var(--panel-muted); }
+        & .card { padding: 16px; border: 1px solid var(--panel-line); background: var(--panel-fill);
+          border-radius: var(--dsw-radius-sm, 8px); }
+        & .card + .card { margin-top: 8px; }
+        & .card p { margin-top: 2px; color: var(--panel-muted); font-size: .9rem; }
+        & .card .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+        & .rows { border: 1px solid var(--panel-line); background: var(--panel-fill); border-radius: var(--dsw-radius-sm, 8px); }
+        & .line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 16px; }
+        & .line + .line { border-top: 1px solid var(--panel-line); }
+        & .line strong { min-width: 4.5rem; font-weight: 600; }
+        & .line .note { color: var(--panel-muted); font-size: .85rem; }
+        & button { font: inherit; color: inherit; background: var(--dsw-alias-bg-base, Canvas); cursor: pointer;
+          min-height: 32px; padding: 5px 12px; border: 1px solid var(--panel-line); border-radius: var(--dsw-radius-xs, 4px); }
+        & button:hover:not(:disabled) { border-color: currentColor; }
+        & button[aria-pressed="true"] { font-weight: 650; border-color: currentColor; }
+        & button.primary { background: var(--dsw-alias-label-primary, CanvasText); color: var(--dsw-alias-bg-base, Canvas);
+          border-color: transparent; font-weight: 600; }
         & button:disabled { opacity: .55; cursor: not-allowed; }
-        & input, & textarea, & select { box-sizing: border-box; max-width: 100%; }
-        & [role="status"] { color: var(--dsw-alias-label-secondary, GrayText); font-size: .9em; }
-        & [role="alert"] { color: var(--dsw-alias-state-error-primary, FireBrick); border-inline-start: 3px solid; padding-inline-start: 10px; }
+        & :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+        & details { margin-top: 24px; }
+        & summary { cursor: pointer; font-size: .85rem; font-weight: 600; color: var(--panel-muted); }
+        & dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 8px 16px; margin-top: 12px; }
+        & dt { font-weight: 600; } & dd, & dd ul { margin: 0; }
+        & .field { display: grid; gap: 3px; margin-top: 12px; }
+        & .field > label { font-weight: 600; font-size: .9rem; }
+        & .field small { color: var(--panel-muted); font-size: .8rem; }
+        & .field input { font: inherit; color: inherit; background: var(--dsw-alias-bg-base, Canvas); min-height: 32px;
+          padding: 5px 8px; border: 1px solid var(--panel-line); border-radius: var(--dsw-radius-xs, 4px); }
+        & .field input[aria-invalid="true"] { border-color: var(--panel-bad); }
+        & .field .field-error { color: var(--panel-bad); font-size: .8rem; }
+        & fieldset { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--panel-line); border-radius: var(--dsw-radius-xs, 4px); }
+        & legend { padding-inline: 4px; color: var(--panel-muted); font-size: .85rem; }
+        & .levels { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+        & .levels label { display: inline-flex; align-items: center; gap: 4px; font-size: .9rem; }
+        & [role="status"] { color: var(--panel-muted); font-size: .85rem; }
+        & [role="alert"] { color: var(--panel-bad); border-inline-start: 3px solid; padding-inline-start: 10px; }
       }`
 
+    // The catalog's own spellings: the server validates the same list on save.
+    const reasoningLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    const badge = (label, tone) => jsx('span', { className: 'badge', 'data-tone': tone, children: label })
+    // Polling refreshes every few seconds, so a relative age needs no clock of its own.
+    const age = since => {
+      const seconds = Math.max(0, Math.round((Date.now() - Date.parse(since)) / 1000))
+      return seconds < 60 ? `${seconds}秒前` : `${Math.round(seconds / 60)}分前`
+    }
+    const field = (name, label, type, extra) => {
+      const id = `pshermes-provider-${name}`
+      return jsxs('div', { className: 'field', children: [
+        jsx('label', { htmlFor: id, children: label }),
+        jsx('input', { id, name, type, autoComplete: 'off', ...extra }),
+      ] }, name)
+    }
+
+    function AddProvider() {
+      const [open, setOpen] = React.useState(false)
+      const [saving, setSaving] = React.useState(false)
+      const [message, setMessage] = React.useState('')
+      const [problems, setProblems] = React.useState({})
+      const submitting = React.useRef(false)
+      const submit = async event => {
+        event.preventDefault()
+        if (submitting.current) return
+        const form = event.currentTarget
+        const data = new FormData(form)
+        const id = String(data.get('id') ?? ''), baseUrl = String(data.get('baseUrl') ?? ''), apiKey = String(data.get('apiKey') ?? '')
+        // Local fields answer before the request; the server judges the connection as a whole.
+        const invalid = (name, problem) => { setProblems({ [name]: problem }); form.elements[name]?.focus(); return true }
+        if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) return invalid('id', '小文字の英数字・ハイフン・アンダースコアで入力してください')
+        if (!URL.canParse(baseUrl) || !/^https?:$/.test(new URL(baseUrl).protocol)) return invalid('baseUrl', 'http:// または https:// で始まる URL を入力してください')
+        if (!apiKey) return invalid('apiKey', 'API キーを入力してください')
+        const levels = data.getAll('reasoningLevels').map(String)
+        setProblems({})
+        form.elements.apiKey.value = ''
+        submitting.current = true
+        setSaving(true); setMessage('')
+        try {
+          const res = await fetch('/api/pshermes/provider/connections', { method: 'POST', cache: 'no-store',
+            redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, baseUrl, apiKey,
+              ...(levels.length ? { reasoningLevels: levels } : {}) }), signal: AbortSignal.timeout(30000) })
+          if (res.status === 409) setMessage('この接続名は既に登録されています。')
+          else if (res.status === 400) setMessage('接続名・Base URL・API キーを確認してください。')
+          else if (res.status === 201) {
+            const { chatModels, listingFailed } = await res.json()
+            form.reset()
+            if (listingFailed) setMessage('登録済み。モデル一覧を取得できませんでした。')
+            else if (chatModels) setMessage(`登録済み。モデル候補: ${chatModels} 件。会話のモデル一覧を開き直してください。`)
+            else setMessage('登録済み。チャット対応モデルを確認できませんでした。')
+          } else setMessage('登録結果を確認できませんでした。')
+        } catch { setMessage('登録結果を確認できませんでした。自動再送はしません。') }
+        finally { submitting.current = false; setSaving(false) }
+      }
+      if (!open) return jsxs('div', { children: [
+        jsx('p', { children: 'OpenAI 互換 API の接続先を追加できます。' }),
+        jsx('button', { type: 'button', onClick: () => setOpen(true), children: 'プロバイダを追加' }),
+      ] })
+      const option = (name, label, type) => field(name, label, type, { required: true, disabled: saving, 'aria-invalid': problems[name] ? 'true' : undefined,
+        ...(problems[name] ? { 'aria-describedby': `pshermes-provider-${name}-error` } : {}),
+        ...(name === 'id' ? { pattern: '[a-z0-9][a-z0-9_\\-]{0,63}' } : {}) })
+      return jsxs('form', { onSubmit: submit, noValidate: true, children: [
+        jsx('p', { children: 'API キーはこの接続先にだけ送信され、画面には再表示しません。' }),
+        option('id', '接続名', 'text'),
+        problems.id && jsx('p', { className: 'field-error', id: 'pshermes-provider-id-error', children: problems.id }),
+        option('baseUrl', 'Base URL', 'url'),
+        problems.baseUrl && jsx('p', { className: 'field-error', id: 'pshermes-provider-baseUrl-error', children: problems.baseUrl }),
+        option('apiKey', 'API キー', 'password'),
+        problems.apiKey && jsx('p', { className: 'field-error', id: 'pshermes-provider-apiKey-error', children: problems.apiKey }),
+        jsxs('fieldset', { children: [
+          jsx('legend', { children: '推論レベル（任意）' }),
+          jsx('div', { className: 'levels', children: reasoningLevels.map(level =>
+            jsxs('label', { children: [
+              jsx('input', { type: 'checkbox', name: 'reasoningLevels', value: level, disabled: saving }), level,
+            ] }, level)) }),
+          jsx('small', { children: '接続先が一覧で推論レベルを返さない場合だけ指定します。' }),
+        ] }),
+        jsxs('div', { className: 'row', children: [
+          jsx('button', { type: 'submit', className: 'primary', disabled: saving, children: saving ? '登録中…' : '登録' }),
+          jsx('button', { type: 'button', disabled: saving, onClick: () => { setOpen(false); setProblems({}); setMessage('') }, children: '閉じる' }),
+        ] }),
+        jsx('p', { role: 'status', children: message }),
+      ] })
+    }
+
     function DashboardPanel() {
-      // Null until the owner picks a tab: a Host that cannot run yet leads with Setup instead.
-      const [tab, setTab] = React.useState(null)
       const [state, setState] = React.useState(null)
       const [observedAt, setObservedAt] = React.useState(null)
       const [loadError, setLoadError] = React.useState('')
@@ -281,12 +386,6 @@ window.__ModuleLoader__.load({
       const [results, setResults] = React.useState({})
       // Which route produced `results`: a setup publish only writes files, an apply restarts.
       const [resultOperation, setResultOperation] = React.useState('')
-      const [provider, setProvider] = React.useState({ id: '', baseUrl: '', api: 'openai-completions', apiKeyEnv: '' })
-      const [secret, setSecret] = React.useState({ providerId: '', value: '' })
-      const [modelId, setModelId] = React.useState('')
-      const [definition, setDefinition] = React.useState('{\n  "provider": "", "model": "",\n  "capabilities": { "input": ["text"], "contextWindow": 64000, "maxTokens": 4096, "reasoning": [] }\n}')
-      const [defaults, setDefaults] = React.useState({})
-      const [source, setSource] = React.useState(null)
       const lifetime = React.useRef(null)
       const submitting = React.useRef(false)
       const revision = React.useRef(0)
@@ -328,7 +427,7 @@ window.__ModuleLoader__.load({
         void poll()
         return () => { controller.abort(); clearTimeout(timer) }
       }, [])
-      const mutate = async (path, body, providerId) => {
+      const mutate = async (path, body) => {
         if (submitting.current) return
         submitting.current = true; setBusy(path); setError('')
         try {
@@ -344,204 +443,155 @@ window.__ModuleLoader__.load({
             // The setup route's refusals are already fixed, owner-facing copies (sign-in, defect,
             // busy), and so is a seam refusal of the apply route (another profile's plan, a
             // namespace edited since it was read); the retry stays available either way.
-            // Discovery answers its refusals (credential, catalog shape, sign-in, unknown provider)
-            // the same way, so those sentences are shown as written — but only the route's fixed
-            // copies qualify. Any other string is a diagnostic, never the owner's copy.
-            const verbatim = typeof result.error === 'string'
-              && (path === 'models/discover' ? discoveryRefusals.includes(result.error)
-                : response.status === 409 && (path === 'setup/publish' || result.refused))
-            message = accessError(response.status) || (result.committed
-              ? '変更の一部が保存された可能性があります。状態を確認してから再試行してください'
-              : verbatim ? result.error
-                : response.status === 409 ? path.startsWith('auth/')
-                  ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
-                  : '適用できません。実行中の処理が完了してから再試行してください'
-                : '操作を完了できませんでした。入力と状態を確認してください')
+            const verbatim = typeof result.error === 'string' && response.status === 409 && (path === 'setup/publish' || result.refused)
+            message = accessError(response.status)
+            if (!message) {
+              if (result.committed) message = '変更の一部が保存された可能性があります。状態を確認してから再試行してください\n保存結果: 変更あり'
+              else if (verbatim) message = result.error
+              else if (response.status === 409) message = path.startsWith('auth/')
+                ? '認証状態が変更されたか、認証処理が進行中です。完了後に状態を再読み込みしてから再試行してください（自動再試行しません）'
+                : '適用できません。実行中の処理が完了してから再試行してください'
+              else message = '操作を完了できませんでした。入力と状態を確認してください'
+            }
             if (path === 'auth/login' && response.status === 409) {
               if (result.error === 'Choose an account in the dashboard to sign in.') message = '認証の一覧からログインするアカウントを選んでください'
               if (result.error === 'Sign in with the same account as the selected registration.') message = '選択した登録と同じアカウントでログインしてください'
             }
-            if (response.status === 400 && ['providers', 'registry'].includes(path) && Array.isArray(result.errors)) message += '\n' + result.errors.join('\n')
           }
-          const committedLine = result.committed ? commitLine(result.committed) : ''
-          if (committedLine) message += `${message ? '\n' : ''}${committedLine}`
           const latest = await refresh()
-          if (providerId && (result.incomplete || result.committed?.env === false)) {
-            message += `${message ? '\n' : ''}${!latest?.registryValid
-              ? 'プロバイダは登録されましたが、キーの状態を確認できませんでした。ダッシュボードを再読み込みしてください'
-              : latest.incomplete.some(item => item.providerId === providerId)
-                ? 'プロバイダは登録されましたが、キーは登録されていません'
-                : 'プロバイダは登録されましたが、キーは更新されていません（保存済みの値が使われています）'}`
-          }
-          // Counts only: the registered IDs are the registry's to show, not a copy to echo here.
-          // Success needs a 2xx AND the route's own success shape: a non-2xx answer is a failure
-          // whatever its body says, and an empty or contradictory 2xx may still follow a write.
-          const discovery = response.ok && path === 'models/discover' && result.ok === true
-            && Array.isArray(result.added) && Array.isArray(result.skipped)
-          if (discovery) message = `${result.added.length} 件を登録しました（スキップ ${result.skipped.length} 件）`
-          if (response.ok && path === 'models/discover' && !discovery) {
-            setNotice(null); setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みして確認してください')
-          } else if (response.ok) setNotice({ message, confirmed: !!latest })
+          if (response.ok) setNotice({ confirmed: !!latest })
           else { setNotice(null); setError(message) }
         } catch {
-          setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてください（自動再試行しません）')
+          setError('操作結果を確認できませんでした。変更が保存された可能性があります。状態を再読み込みしてから確認してください（自動再試行しません）')
         } finally { submitting.current = false; setBusy('') }
       }
-      const openRepair = async () => {
-        if (submitting.current) return
-        submitting.current = true; setBusy('registry-read'); setError('')
-        try {
-          const response = await request('registry')
-          if (!response.ok) { setError(accessError(response.status) || 'レジストリを読み込めませんでした。再試行してください'); return }
-          let result
-          try { result = await response.json() } catch {
-            setError('サーバーの応答を確認できませんでした。レジストリを再読み込みしてください')
-            return
-          }
-          // Only the explicit raw-file repair editor may display source; never copy it into a secret field.
-          setSource(result.source)
-        } catch { setError('レジストリを読み込めませんでした。再試行してください') }
-        finally { submitting.current = false; setBusy('') }
-      }
-      const field = (name, label, value, onChange, type = 'text') => jsxs('label', { style: { display: 'grid', gap: '4px' }, children: [label,
-        jsx(type === 'textarea' ? 'textarea' : 'input', { name, 'aria-label': label, type: type === 'textarea' ? undefined : type,
-          value, required: true, autoComplete: 'off', spellCheck: false, rows: type === 'textarea' ? 8 : undefined,
-          onChange: event => onChange(event.target.value), style: { color: 'inherit', background: 'var(--dsw-alias-bg-base)', padding: '6px', border: '1px solid currentColor', borderRadius: '4px' } }),
-      ] }, name)
-      const button = (label, onClick, disabled) => jsx('button', { type: 'button', disabled: !!busy || !!loadError || !!disabled, onClick, children: label })
-      const form = (label, fields, submit) => jsxs('form', { 'aria-label': label,
-        onSubmit: event => { event.preventDefault(); return submit() }, style: { display: 'grid', gap: '10px', margin: '16px 0' },
-        children: [jsx('fieldset', { disabled: !!busy, style: { display: 'grid', gap: '10px' }, children: [jsx('legend', { children: label }), ...fields,
-          jsx('button', { type: 'submit', disabled: !!loadError, children: label })] })] })
-      const runtimeLines = loadError ? [] : ['hermes', 'pi', 'dsh'].map(harness => {
+      const action = (label, onClick, disabled) => jsx('button', { type: 'button', className: 'primary', disabled: !!busy || !!loadError || !!disabled, onClick, children: label })
+      const holdName = hold => hold === 'credential' ? 'キー変更' : hold === 'model' ? 'モデル構成' : hold
+      const rows = loadError ? [] : ['hermes', 'pi', 'dsh'].map(harness => {
         const hold = state?.pending?.[harness]
         const applied = results[harness]
-        const status = applied === 'applied-hold-remains' ? 'Applied — Hold remains'
-          : applied === 'failed' ? 'Failed'
-            : applied === 'pending-host-restart' || hold && hold !== 'none'
-              // A publish only writes Hermes' files, so its 'applied' never proves a restart ran.
-              || harness === 'hermes' && applied === 'applied' && resultOperation === 'setup/publish' ? 'Pending'
-              : hold === 'none' && ['applied', 'applied-at-next-spawn'].includes(applied) ? 'Active' : '未確認'
-        return jsxs('li', { 'data-runtime': harness, children: [
-          `${harness}: ${status} · hold: ${hold ?? '未確認'}`,
-          hold === 'credential' && ' — キー変更の適用待ちです。ダッシュボードで適用してください',
-          hold === 'model' && ' — モデル構成の適用待ちです',
-          applied === 'applied-hold-remains' && ' — 適用は完了しましたが保留が残っています。次回の適用で解消されます',
-          applied === 'applied-at-next-spawn' && ' — 次回の子プロセス起動時に適用されます',
-          // Only the raw fallback outcome awaits a restart: a live 'applied' cleared the hold, and a
-          // 'failed' live write is no evidence that a restart would adopt anything.
-          harness === 'dsh' && applied === 'pending-host-restart' && ' — 次回Host再起動時に適用されます',
-        ] }, harness)
+        let status = ['未確認', 'muted']
+        if (applied === 'applied-hold-remains') status = ['適用済み（保留が残っています）', 'warn']
+        else if (applied === 'failed') status = ['失敗', 'bad']
+        // A setup publish only writes Hermes' files; it does not restart the runtime.
+        else if (applied === 'pending-host-restart' || (hold && hold !== 'none')
+          || (harness === 'hermes' && applied === 'applied' && resultOperation === 'setup/publish')) status = ['適用待ち', 'warn']
+        else if (hold === 'none' && ['applied', 'applied-at-next-spawn'].includes(applied)) status = ['適用済み', 'ok']
+        const note = applied === 'applied-hold-remains' ? '適用は完了しましたが保留が残っています。次回の適用で解消されます'
+          : applied === 'applied-at-next-spawn' ? '次回の子プロセス起動時に適用されます'
+          // Only the raw fallback outcome awaits a restart: a live 'applied' cleared the hold.
+          : harness === 'dsh' && applied === 'pending-host-restart' ? '次回Host再起動時に適用されます'
+          : ['credential', 'model'].includes(hold) ? `${holdName(hold)}の適用待ちです` : ''
+        return { harness, status: status[0], tone: status[1], note, hold,
+          holdLabel: !hold ? '保留: 未確認' : hold === 'none' ? '保留なし' : `保留: ${holdName(hold)}` }
       })
-      const submitModel = operation => {
-        let value
-        try { value = JSON.parse(definition) } catch { setError('モデル定義は JSON オブジェクトで入力してください'); return }
-        if (!value || Array.isArray(value) || typeof value !== 'object') { setError('モデル定義は JSON オブジェクトで入力してください'); return }
-        return mutate(operation, { ...value, id: modelId })
-      }
+      const waiting = rows.filter(row => row.hold && row.hold !== 'none').map(row => row.harness)
       const chooseAccount = state?.auth?.state === 'signed-out' && state.auth.registrations.length > 1
-      // The overview already carries every provider's auth mode and every model's provider, so the
-      // publish route's ChatGPT precondition is decidable here without another server field.
-      const needsSignIn = Object.values(state?.registry?.models ?? {}).some(model => {
-        const provider = state.registry.providers[model.provider]
-        return provider?.auth === 'chatgpt' && provider.enabled !== false
-          && !['hermes', 'pi', 'dsh'].every(harness => model.exclude?.includes(harness))
-      })
-      const setupState = ['uninitialized', 'stale'].includes(state?.ready?.state)
       // index.js mounts the dashboard without an applyEngine unless readiness is active/stale, so
       // Apply on such a mount is a guaranteed 500 until the restart that recomputes readiness.
       const noApplyEngine = state?.ready?.state === 'uninitialized' || state?.ready?.state === 'validation'
       const publishedBeforeRestart = noApplyEngine && resultOperation === 'setup/publish' && Object.keys(results).length > 0
-      const tabs = setupState ? ['Setup', 'Overview', 'Providers', 'Models', 'Runtimes'] : ['Overview', 'Providers', 'Models', 'Runtimes']
-      const activeTab = tabs.includes(tab) ? tab : tabs[0]
-      let content
-      // The same tab serves the first publish and the drift re-publish; only the reason differs.
-      if (activeTab === 'Setup') content = jsxs('div', { children: [
-        jsx('p', { children: publishedBeforeRestart ? '設定を公開しました。まず Host を再起動してください'
-          : state?.ready?.state === 'stale'
-          ? '公開済みの設定がレジストリと一致していません（ドリフト）。生成して適用すると、現在のレジストリの内容で再公開されます。'
-          : '設定がまだ公開されていません。生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。' }),
-        state?.auth?.state === 'signed-out' && needsSignIn && jsxs('div', { children: [
-          jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),
-          // Several registrations need a registrationId, which only Overview's account list can pick.
-          chooseAccount ? jsx('p', { children: 'Overview の認証欄からアカウントを選んでログインしてください' })
-            : button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })),
-        ] }),
-        button('設定を生成して適用', () => mutate('setup/publish', {})),
-        Object.keys(results).length > 0 && jsxs('div', { 'data-pshermes-setup-outcome': '', children: [
-          jsx('ul', { children: runtimeLines }),
-          // Nothing here restarts Hermes, so its files land while the hold stands; a real apply
-          // that cleared the hold is the one case where this qualifier would not be true.
-          resultOperation === 'setup/publish' && results.hermes === 'applied' && state?.pending?.hermes !== 'none'
-            && !noApplyEngine
-            && jsx('p', { children: 'Hermes の設定ファイルを公開しました。反映には適用 (Apply) が必要です' }),
-        ] }),
-      ] })
-      if (activeTab === 'Overview') content = jsxs('div', { children: [
-        jsxs('dl', { children: [
-          jsx('dt', { children: 'Registry:' }), jsx('dd', { children: loadError ? '未確認' : state ? state.registryValid ? 'Valid' : 'Invalid — レジストリを修復してください' : '確認中…' }),
-          jsx('dt', { children: '未登録のキー' }), jsx('dd', { children: !Array.isArray(state?.incomplete) ? '未確認'
-            : state.incomplete.length ? jsx('ul', { children: state.incomplete.map(item => jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) }) : state?.registryValid ? 'なし' : '未確認' }),
-          jsx('dt', { children: '認証:' }), jsx('dd', { children: loadError ? '未確認' : state?.auth?.state ?? '確認中…' }),
-        ] }),
-        state?.auth?.state === 'signed-out' && jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),
-        jsx('ul', { children: state?.auth?.registrations?.map(item => jsx('li', { children: [`${item.label} · ${item.connected ? 'Connected' : 'Disconnected'}`,
-          chooseAccount && button('このアカウントでログイン', () => mutate('auth/login', { consent: true, registrationId: item.id }))] }, item.id)) }),
-        jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）' }),
-        !chooseAccount && button('ChatGPT にログイン', () => mutate('auth/login', { consent: true })), button('ログアウト', () => mutate('auth/logout', {})),
-        jsx('h3', { children: 'Runtimes' }), jsx('ul', { children: runtimeLines }), button('レジストリを修復', openRepair),
-        source !== null && form('Save registry', [jsx('p', { children: 'models.yml の内容（生のファイル）をそのまま編集します。キーは Providers の専用欄で登録してください' }),
-          field('source', 'Registry YAML', source, setSource, 'textarea')], () => mutate('registry', { source })),
-      ] })
-      if (activeTab === 'Providers') content = jsxs('div', { children: [
-        jsx('p', { children: 'API キーの値ではなく環境変数名を指定してください。値は登録後に Save secret で保存できます。' }),
-        form('Add provider', Object.keys(provider).map(key => field(key, key === 'apiKeyEnv' ? 'API キーの環境変数名（必須）' : key, provider[key], value => setProvider(current => ({ ...current, [key]: value })))),
-          () => mutate('providers', provider, provider.id)),
-        form('Save secret', [field('providerId', 'Provider ID', secret.providerId, value => setSecret(current => ({ ...current, providerId: value }))),
-          field('value', 'API key（書き込み専用）', secret.value, value => setSecret(current => ({ ...current, value })), 'password')], () => {
-          const body = secret; setSecret(current => ({ ...current, value: '' })); return mutate('providers/secret', body, body.providerId)
-        }),
-      ] })
-      if (activeTab === 'Models') content = jsxs('div', { children: [
-        // One row per configured provider: discovery reads that provider's own catalog.
-        jsx('ul', { children: Object.entries(state?.registry?.providers ?? {}).map(([id]) => jsx('li', { children:
-          [id, button('候補を取得して全登録', () => mutate('models/discover', { providerId: id }))] }, id)) }),
-        jsx('ul', { children: Object.entries(state?.registry?.models ?? {}).map(([id, model]) => jsx('li', { children:
-          button(id, () => { setModelId(id); setDefinition(JSON.stringify(model, null, 2)) }) }, id)) }),
-        field('modelId', 'Canonical model ID', modelId, setModelId), field('definition', 'Model definition (JSON)', definition, setDefinition, 'textarea'),
-        form('Add model', [], () => submitModel('models')), form('Update model', [], () => submitModel('models/update')),
-        form('Remove model', [], () => mutate('models/remove', { id: modelId })),
-        ...['hermes', 'pi', 'dsh'].map(harness => form(`Default ${harness}`, [jsxs('label', { children: [`${harness} default`,
-          jsx('select', { name: `default-${harness}`, value: defaults[harness] ?? state?.registry?.defaults?.[harness] ?? '',
-            onChange: event => setDefaults(current => ({ ...current, [harness]: event.target.value })), children:
-              Object.entries(state?.registry?.models ?? {}).filter(([, model]) => !model.exclude?.includes(harness)
-                && state.registry.providers[model.provider]?.enabled !== false).map(([id]) => jsx('option', { value: id, children: id }, id)) }),
-        ] })], () => mutate('defaults', { harness, id: defaults[harness] ?? state?.registry?.defaults?.[harness] ?? '' }))),
-      ] })
-      if (activeTab === 'Runtimes') content = jsxs('div', { children: [jsx('ul', { children: runtimeLines }),
-        jsx('p', { children: 'Failed はこの画面で観測した結果のみです。再読み込み後は保留状態のみ確認できます。保留なしでも未観測の適用は未確認です' }),
-        button('Apply', () => mutate('apply', {}), noApplyEngine),
-      ] })
-      // A Host with no published configuration shows why before it shows any panel: the panel
-      // itself needs a registry, so this banner is the first thing an owner reads.
+      const needsApply = !noApplyEngine && !loadError && (state?.ready?.state === 'stale'
+        || Object.values(state?.pending ?? {}).some(hold => hold && hold !== 'none'))
+      let registryStatus = '確認中…'
+      if (loadError) registryStatus = '未確認'
+      else if (state) registryStatus = state.registryValid ? '有効' : '要修正 — models.yml と .env を確認してください'
+      let missing = '未確認'
+      if (Array.isArray(state?.incomplete)) {
+        if (state.incomplete.length) missing = jsx('ul', { children: state.incomplete.map(item =>
+          jsx('li', { children: `${item.providerId}: ${item.secretEnv}` }, item.providerId)) })
+        else if (state.registryValid) missing = 'なし'
+      }
+      const signedOut = !loadError && state?.auth?.state === 'signed-out'
+      const actionCards = []
+      if (loadError) {
+        actionCards.push({ title: '状態を取得できません', body: '再読み込みしてから操作してください。' })
+      } else if (state?.ready?.state === 'uninitialized') {
+        actionCards.push({ title: publishedBeforeRestart ? '設定を公開しました' : '設定がまだ公開されていません',
+          body: publishedBeforeRestart ? 'まず Host を再起動してください'
+            : '生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。',
+          action: ['設定を生成して適用', () => mutate('setup/publish', {})] })
+      } else if (state?.ready?.state === 'stale') {
+        actionCards.push({ title: '設定を再公開してください',
+          body: '公開済みの設定がレジストリと一致していません（ドリフト）。生成して適用すると、現在のレジストリの内容で再公開されます。',
+          action: ['適用', () => mutate('apply', {})] })
+      } else if (needsApply) {
+        actionCards.push({ title: '保留中の変更があります',
+          body: `${waiting.length ? `${waiting.join('・')} の` : ''}設定を適用します。`, action: ['適用', () => mutate('apply', {})] })
+      }
+      if (signedOut && state?.usesChatgpt) {
+        actionCards.push({ title: 'ChatGPT にログインしてください',
+          body: chooseAccount ? '詳細の認証欄から、ログインするアカウントを選べます。'
+            : 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。Host と同じマシンのブラウザで実行します（リモート WebUI 非対応）。',
+          action: chooseAccount ? null : ['ChatGPT にログイン', () => mutate('auth/login', { consent: true })] })
+      }
       const readiness = !loadError && state?.ready && state.ready.state !== 'active' && state.ready.state !== 'stale'
         ? jsx('p', { role: 'alert', 'data-pshermes-readiness': state.ready.state, children:
           state.ready.state === 'validation' ? state.ready.defect : '設定が未初期化です。ダッシュボードで初期化してください' }) : null
+      const health = loadError ? ['未確認', 'muted']
+        : !state ? ['確認中…', 'muted']
+        : state.ready?.state === 'validation' ? ['設定エラー', 'bad']
+        : state.ready?.state === 'uninitialized' ? ['未初期化', 'warn']
+        : needsApply || state.ready?.state === 'stale' ? ['要適用', 'warn'] : ['稼働中', 'ok']
       return jsxs('section', { 'aria-label': 'pshermes dashboard', 'data-pshermes-dashboard': '',
         children: [jsx('style', { children: dashboardStyles }),
-          jsx('h1', { children: 'pshermes' }), readiness,
-          jsx('nav', { 'aria-label': 'Dashboard tabs', children: tabs.map(name =>
-            jsx('button', { type: 'button', 'aria-pressed': activeTab === name, onClick: () => setTab(name), children: name }, name)) }),
-          jsx('h2', { children: activeTab }), loadError && jsx('p', { role: 'alert', children: loadError }),
-          jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt ? `最終取得成功: ${observedAt}` : 'まだ状態を取得できていません'}` }),
+          jsxs('header', { children: [
+            jsx('h1', { children: 'pshermes' }), badge(health[0], health[1]),
+            jsx('p', { role: 'status', children: `${loadError ? '最新の状態は未確認です。' : ''}${observedAt
+              ? `最終更新: ${age(observedAt)}` : 'まだ状態を取得できていません'}` }),
+          ] }),
+          readiness,
+          loadError && jsx('p', { role: 'alert', children: loadError }),
+          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }),
           error && jsx('p', { role: 'alert', style: { whiteSpace: 'pre-wrap' }, children: error }),
           notice && jsx('p', { role: 'status', style: { whiteSpace: 'pre-wrap' }, children:
-            `${notice.confirmed && !loadError ? '保存しました。' : '保存は完了しました。'}${notice.message ? `\n${notice.message}\n` : ''}${state && !loadError
-              ? 'Runtimes で適用状態を確認してください。' : '最新の状態は未確認です。再読み込みして確認してください。'}` }),
-          busy && jsx('p', { role: 'status', children: busy === 'auth/login' ? 'ブラウザで認証を完了してください' : '処理中…' }), loadError !== 'この画面にアクセスできません' && content,
+            `${notice.confirmed && !loadError ? '保存しました。' : '保存は完了しました。'}${state && !loadError
+              ? '適用状態を確認してください。' : '最新の状態は未確認です。再読み込みして確認してください。'}` }),
+          loadError === 'この画面にアクセスできません' ? null : jsxs('div', { children: [
+            jsxs('section', { 'aria-label': 'やること', 'data-pshermes-todo': '', children: [
+              jsx('h2', { children: 'やること' }),
+              actionCards.length === 0
+                ? jsx('p', { role: 'status', children: '対応は不要です。' })
+                : actionCards.map(card => jsxs('div', { className: 'card', 'data-pshermes-action': '', children: [
+                  jsx('h3', { children: card.title }), card.body && jsx('p', { children: card.body }),
+                  card.action && jsx('div', { className: 'row', children: action(card.action[0], card.action[1]) }),
+                ] }, card.title)),
+            ] }),
+            jsx('section', { 'aria-label': 'ランタイム', 'data-pshermes-runtimes': '', children: [
+              jsx('h2', { children: 'ランタイム' }),
+              rows.length === 0 ? jsx('p', { role: 'status', children: '未確認です。' })
+                : jsx('div', { className: 'rows', ...(Object.keys(results).length ? { 'data-pshermes-setup-outcome': '' } : {}),
+                  children: rows.map(row => jsxs('div', { className: 'line', 'data-runtime': row.harness, children: [
+                    jsx('strong', { children: row.harness }), badge(row.status, row.tone),
+                    jsx('span', { className: 'note', children: row.holdLabel }),
+                    row.note && jsx('span', { className: 'note', children: row.note }),
+                  ] }, row.harness)) }),
+            ] }),
+            state?.canAddProvider && jsxs('section', { 'aria-label': 'プロバイダ', 'data-pshermes-providers': '', children: [
+              jsx('h2', { children: 'プロバイダ' }), jsx('div', { className: 'card', children: jsx(AddProvider, {}) }),
+            ] }),
+            jsxs('details', { children: [
+              jsx('summary', { children: '詳細' }),
+              jsxs('dl', { children: [
+                jsx('dt', { children: 'レジストリ' }), jsx('dd', { children: registryStatus }),
+                jsx('dt', { children: '未登録のキー' }), jsx('dd', { children: missing }),
+                jsx('dt', { children: '認証' }), jsx('dd', { children:
+                  loadError ? '未確認' : state?.auth?.state === 'stored' ? '接続済み' : state?.auth?.state === 'signed-out' ? '未接続' : '確認中…' }),
+              ] }),
+              state?.auth?.registrations?.length > 0 && jsx('ul', { children: state.auth.registrations.map(item =>
+                jsxs('li', { children: [`${item.label ?? item.id} · ${item.connected ? '接続済み' : '未接続'}`,
+                  chooseAccount && action('このアカウントでログイン', () => mutate('auth/login', { consent: true, registrationId: item.id }))] }, item.id)) }),
+              jsxs('div', { className: 'row', children: [
+                signedOut && !chooseAccount && action('ChatGPT にログイン', () => mutate('auth/login', { consent: true })),
+                jsx('button', { type: 'button', disabled: !!busy || !!loadError, onClick: () => mutate('auth/logout', {}), children: 'ログアウト' }),
+              ] }),
+              Object.values(results).includes('failed') && jsx('p', { children: '失敗はこの画面で観測した結果です。再読み込み後は保留状態のみ確認できます。' }),
+              signedOut && jsx('p', { children: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。' }),
+              jsx('p', { children: 'ChatGPT ログインは Host と同じマシンのブラウザで実行してください（リモート WebUI 非対応）。' }),
+            ] }),
+          ] }),
         ] })
     }
-
     exports.inject = ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'modelDirectories']
     exports.apply = ctx => {
       // An owned conversation has no native dsh Agent, so dsh's own model selection cannot run on
@@ -563,10 +613,30 @@ window.__ModuleLoader__.load({
       const models = ctx.modelDirectories
       const originalDirectoryFor = models.directoryFor
       const adapted = new WeakSet()
+      let refreshingLocalModels
       const directoryFor = function (sessionId) {
         const directory = originalDirectoryFor.call(this, sessionId)
         const harness = ownedHarness(sessionId, ctx.sessions.list.getSnapshot().byId[sessionId])
-        if (!harness || !directory || typeof directory.store?.update !== 'function' || adapted.has(directory)) return directory
+        if (!directory || adapted.has(directory)) return directory
+        if (!harness) {
+          if (typeof directory.load !== 'function' || ctx.sessions.subagentAddress?.(sessionId) !== undefined) return directory
+          const nativeLoad = directory.load
+          // Hook the picker, not the shared catalog: the Host's change notification reloads that catalog.
+          directory.load = async function (...args) {
+            refreshingLocalModels ??= fetch('/api/pshermes/provider/models', {
+              cache: 'no-store', signal: AbortSignal.timeout(16_000),
+            }).catch(() => {}).finally(() => { refreshingLocalModels = undefined })
+            await refreshingLocalModels
+            return nativeLoad.apply(this, args)
+          }
+          adapted.add(directory)
+          ctx.sessions.scope(sessionId).effect(() => () => {
+            directory.load = nativeLoad
+            adapted.delete(directory)
+          }, 'pshermes.local-model-directory')
+          return directory
+        }
+        if (typeof directory.store?.update !== 'function') return directory
         adapted.add(directory)
         const nativeCatalog = directory.catalog
         const nativeProjected = directory.projected
@@ -584,14 +654,17 @@ window.__ModuleLoader__.load({
             const groups = []
             for (const entry of catalog) {
               let group = groups.find(candidate => candidate.id === entry.provider)
-              if (!group) { group = { id: entry.provider, name: entry.provider, models: [] }; groups.push(group) }
-              if (!group.models.some(model => model.id === entry.model)) group.models.push({ id: entry.model, name: entry.model, reasoning: entry.reasoning })
+              if (!group) { group = { id: entry.provider, name: entry.providerName ?? entry.provider, models: [] }; groups.push(group) }
+              if (!group.models.some(model => model.id === entry.model)) group.models.push({ id: entry.model, name: entry.name ?? entry.model, reasoning: entry.reasoning })
             }
             return { ...state, value: { ...state.value, groups } }
           } },
           async load() {
             try {
-              const response = await fetch(`/api/pshermes/${harness}/models`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+              // Both owned pickers ask through their session: Pi refreshes its own child, Hermes
+              // verifies the provider-scoped listing. A 404 names a stale view, so it must surface.
+              const query = `?sessionId=${encodeURIComponent(sessionId)}`
+              const response = await fetch(`/api/pshermes/${harness}/models${query}`, { cache: 'no-store', signal: AbortSignal.timeout(harness === 'pi' ? 17_000 : 13_000) })
               if (!response.ok) throw new Error('モデル対応表を取得できませんでした')
               const result = await response.json()
               if (!Array.isArray(result.models)) throw new Error('モデル対応表を確認できませんでした')
@@ -600,7 +673,7 @@ window.__ModuleLoader__.load({
                 { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
               if (settingsResponse.ok) {
                 const settings = await settingsResponse.json()
-                const entry = catalog.find(candidate => candidate.model === (settings.model ?? settings.selectedModel))
+                const entry = entryFor({ model: settings.model ?? settings.selectedModel, provider: settings.provider })
                 const effort = settings.reasoningEffort ?? settings.selectedReasoningEffort
                 if (entry) current = { model: entry.model, provider: entry.provider, ...(effort ? { reasoningEffort: effort } : {}) }
               }

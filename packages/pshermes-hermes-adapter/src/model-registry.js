@@ -1,4 +1,7 @@
 export const harnesses = ['pi', 'hermes', 'dsh']
+// The local provider serves both protocols on one endpoint; Hermes needs one row per protocol.
+export const CHAT_ROW = '-chat'
+export const LOCAL = /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/
 export const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 export const protocols = {
   'openai-completions': 'chat_completions',
@@ -7,7 +10,7 @@ export const protocols = {
 }
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const word = value => typeof value === 'string' && value.length > 0 && value.length <= 256
-  && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value)
+  && value.trim() === value && [...value].every(char => char >= ' ' && char !== '\x7f')
 const safeKey = value => word(value) && !['__proto__', 'prototype', 'constructor'].includes(value)
 export const envKey = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 const reservedEnvironment = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT', 'COMSPEC',
@@ -29,7 +32,7 @@ function strings(value, allowed, location) {
 }
 
 /** Pure validation: no provider discovery, environment fallback or inference. */
-export function validateRegistry(registry, secrets) {
+export function validateRegistry(registry, secrets, incomplete) {
   shape(registry, ['version', 'providers', 'models', 'defaults', 'runtimes'], 'registry')
   if (registry.version !== 1) defect('version', 'expected 1')
   dictionary(registry.providers, 'providers')
@@ -58,7 +61,10 @@ export function validateRegistry(registry, secrets) {
       for (const value of Object.values(provider.native)) if (!safeKey(value) || !/^[a-z0-9][a-z0-9_-]*$/.test(value)) defect(location, 'native provider IDs must be lowercase names')
     }
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) defect(location, 'provider IDs must be lowercase names')
-    if (provider.enabled !== false && provider.auth !== 'chatgpt' && (typeof secrets[provider.apiKeyEnv] !== 'string' || !secrets[provider.apiKeyEnv].trim())) defect(`${location}.apiKeyEnv`, 'missing or empty required credential in adjacent .env')
+    if (provider.enabled !== false && provider.auth !== 'chatgpt' && (typeof secrets[provider.apiKeyEnv] !== 'string' || !secrets[provider.apiKeyEnv].trim())) {
+      if (!incomplete) defect(`${location}.apiKeyEnv`, 'missing or empty required credential in adjacent .env')
+      incomplete.push({ providerId: id, secretEnv: provider.apiKeyEnv })
+    }
     providers.set(id, provider)
   })
   const entries = Object.fromEntries(harnesses.map(harness => [harness, []]))

@@ -142,6 +142,15 @@ export function createPiRuntime(ctx, config, deps, emit) {
       throw new Error('Pi identity, selected model or idle state was not preserved; no prompt sent')
     }
   }
+  const localModel = () => config.pi?.localModels && route()?.provider === 'pshermes'
+  const bindEffortModel = async effort => {
+    // Catalog refresh replaces the descriptor, not the model held by the active Pi session.
+    if (localModel() && effort !== 'off' && state.model.thinkingLevelMap?.[effort] == null) {
+      await client.request('set_model', { provider: route().provider, modelId: route().model })
+      state = await client.request('get_state')
+      verifyState(state)
+    }
+  }
   const start = (recovering = false) => {
     if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
     if (opening && (status === 'starting' || (!staleChild() && !unresolvedCleanup))) return opening
@@ -234,7 +243,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
       verifyState(state)
       if (saved.fingerprint && !recovering && await history(saved.fingerprint) !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
       const effort = route().reasoningEffort ?? allowed()[0]
+      if (localModel() && effort && effort !== 'off') {
+        const rows = await client.request('pshermes/pi-models', { refresh: true })
+        const levels = rows.find(row => row.id === route().model)?.levels
+        if (levels) config.efforts = levels
+      }
       if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
+      await bindEffortModel(effort)
       await client.request('set_thinking_level', { level: effort })
       state = await client.request('get_state')
       if (state.thinkingLevel !== effort) throw new Error('Pi did not preserve the thinking level')
@@ -285,6 +300,17 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   return {
     start: () => start(), respondUI,
+    async readLocalModels(refresh) {
+      // Inspect only the current child. Opening a picker must not start or recover a conversation.
+      if (!config.pi?.localModels || status !== 'ready' || disposed || staleChild() || mappings.deletion?.(id)) return
+      const child = client
+      const request = 'pshermes/pi-models'
+      if (!refresh || deps.applyEngine?.applying) return child.request(request)
+      return withRuntimeWork(deps.applyEngine, async () => {
+        const held = await deps.holdGate?.('pi')
+        return child.request(request, { refresh: !held && !running && !recoveryRequired && !mappings.get(id)?.pending })
+      })
+    },
     async prepareDeletion() {
       if (running) throw new Error('Pi work must be inactive before deletion')
       disposed = true
@@ -466,11 +492,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
         return { ...modelRoute }
       } finally { running = false }
     },
-    async setReasoning(effort) {
+    async setReasoning(effort, levels = allowed()) {
       await assertPendingAdmission(deps, 'pi')
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
-      effort ??= allowed()[0]
-      if (!allowed().includes(effort)) throw new Error('Unsupported Pi thinking level')
+      effort ??= levels[0]
+      if (!levels.includes(effort)) throw new Error('Unsupported Pi thinking level')
       running = true
       try {
         await start()
@@ -480,6 +506,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           recoveryRequired = true
           throw new Error('Pi history changed; reconciliation required before changing effort')
         }
+        await bindEffortModel(effort)
         await client.request('set_thinking_level', { level: effort })
         state = await client.request('get_state')
         if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { discoverProviderModels, discoveryCopies } from '../src/model-discovery.js'
+import { discoverProviderModels } from '../src/model-discovery.js'
 
 const provider = { baseUrl: 'https://x/v1', api: 'openai-completions', apiKeyEnv: 'KEY' }
 const catalog = body => async () => ({ ok: true, status: 200, json: async () => body })
@@ -61,14 +61,13 @@ test('discovery requires a usable display name only for listed chatgpt models', 
   }
 })
 
-test('discovery maps upstream auth failures to a fixed refusal copy', async () => {
+test('discovery maps upstream auth failures to an unauthorized result', async () => {
   for (const status of [401, 403]) {
     const fetch = async () => ({ ok: false, status, json: async () => ({ error: 'upstream-rejected-key-1' }) })
     const result = await discoverProviderModels({ provider, apiKey: 'key-1', fetch })
     assert.deepEqual(result, { ok: false, reason: 'unauthorized' })
     assert.equal(JSON.stringify(result).includes('upstream-rejected-key-1'), false)
   }
-  assert.equal(discoveryCopies.unauthorized, '候補の取得に失敗しました。資格が拒否されました')
 })
 
 test('discovery refuses non-OpenAI-shaped catalog responses without echoing them', async () => {

@@ -1,9 +1,4 @@
-/** Fixed refusal copies; the provider's own response text never leaves this module. */
-export const discoveryCopies = {
-  unreachable: '候補の取得に失敗しました。エンドポイントと資格を確認してください',
-  unauthorized: '候補の取得に失敗しました。資格が拒否されました',
-  invalidCatalog: '候補の取得に失敗しました。応答形式を確認してください',
-}
+import { catalogLevels } from './local-model-capabilities.js'
 
 const chatgptCatalog = 'https://api.openai.com/v1/models'
 const refusal = reason => ({ ok: false, reason })
@@ -39,12 +34,16 @@ export async function discoverProviderModels({ provider, apiKey, accessToken, fe
     const listed = body.models.filter(model => model.visibility === 'list')
     // A hidden model is never offered, so only a listed one needs a name worth displaying.
     if (listed.some(model => !present(model.slug) || !identifier(model.display_name))) return refusal('invalid-catalog')
-    candidates = listed.map(model => ({ model: model.slug, name: model.display_name }))
+    candidates = listed.map(model => ({ model: model.slug, name: model.display_name,
+      ...(Array.isArray(model.supported_reasoning_levels) ? { levels: catalogLevels(model.supported_reasoning_levels) } : {}) }))
   } else {
     if (!record(body) || !Array.isArray(body.data) || body.data.some(model => !record(model) || !present(model.id))) {
       return refusal('invalid-catalog')
     }
-    candidates = body.data.map(model => ({ model: model.id, name: model.id }))
+    candidates = body.data.map(model => {
+      const endpoints = ['/v1/responses', '/v1/chat/completions'].filter(path => Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes(path))
+      return { model: model.id, name: model.id, ...(Array.isArray(model.supported_reasoning_levels) ? { levels: catalogLevels(model.supported_reasoning_levels) } : {}), ...(endpoints.length ? { endpoints } : {}) }
+    })
   }
   // Any supplied credential, not just the one this request used: a catalog field that echoes either escapes.
   if (candidates.some(({ model, name }) => [apiKey, accessToken].some(credential => echoes(model, credential) || echoes(name, credential)))) {

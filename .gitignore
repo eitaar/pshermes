@@ -2,6 +2,8 @@ node_modules/
 .env
 .env.*
 !.env.example
+.pshermes-provider-host.json
+.pshermes-*.tmp
 .pshermes-model-ownership.json
 .pshermes-auth/
 .pshermes-ownership/

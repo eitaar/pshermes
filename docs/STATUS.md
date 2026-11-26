@@ -1,20 +1,10 @@
 # Current implementation status
 
-## Model discovery from the provider catalog (2026-11-19)
+## Local provider and retirement of dashboard model editing (2026-11-22)
 
-The Models tab can now populate itself from the provider's own catalog. Each provider row
-offers `候補を取得して全登録`: API-key providers answer `GET {baseUrl}/models` with their
-adjacent-`.env` key, and the ChatGPT provider answers `GET https://api.openai.com/v1/models`
-with the central SIWC access token, filtering `visibility == "list"` (display name shown,
-slug used). Registered candidates flow through the existing models POST route, so the
-registry's authority, the pending holds and Apply stay exactly as they were; duplicates are
-skipped and the batch continues. Credential safety is the load-bearing part: candidates are
-refused if their own fields or the composed `provider/model` IDs echo any presented or
-registry-declared credential, keys with surrounding whitespace are rejected before dispatch
-(a transport-stripped key would defeat the echo check), auth failures map to fixed sign-in or
-refusal copy — never raw provider text — and a discovery that partially committed reports a
-partial save instead of success. Design:
-[model discovery](superpowers/specs/2026-11-19-model-discovery-design.md).
+The opt-in [local provider](../packages/pshermes/README.md) reads each connection's upstream catalog. The dsh picker can select a newly listed chat model in the same conversation without editing the registry, running Apply or restarting the Host. See [what was verified](research/local-provider-model-discovery.md).
+
+The dsh dashboard no longer edits providers, secrets, models or defaults, imports model candidates, or returns raw YAML. Edit `models.yml` and the adjacent `.env` locally for harnesses still using the registry. Overview, sign-in/out, Setup publication and conditional Apply on Overview remain. Pi and Hermes still depend on the published native configuration; their stock pickers have not been migrated. The dated sections below describe earlier delivery checkpoints.
 
 ## dsh live apply through the Host settings seam (2026-11-19)
 
@@ -116,7 +106,7 @@ a deploy decision for the owner's installed profile — nothing in this slice is
 deployed to the installed Host, which still runs the pre-CLI-abolition build from
 `feat/webui-dashboard` HEAD before this slice.
 
-## Configuration management in the pshermes dashboard (2026-11-17)
+## Configuration management in the pshermes dashboard (historical, 2026-11-17)
 
 The sidebar now has a `pshermes` entry and a matching keyed main panel with Overview,
 Providers, Models and Runtimes tabs. It edits the canonical configuration rather than
@@ -145,31 +135,12 @@ the reads; a multi-record state reached between the reads, which requires an exp
 choice). A stale auto-selection can no longer open the browser for an account the user
 never chose.
 
-**The HTTP contract changed from the plan.** The installed dsh Fetch seam matches exact
-paths only, and `ConnectionFetchMethod = 'GET' | 'HEAD' | 'POST'`. The planned
-`PATCH /models/:id`, `DELETE /models/:id` and `PUT /registry` cannot be registered there.
-Under `/api/pshermes/dashboard`, the shipped routes use fixed paths and ids in JSON
-bodies: `POST /models/update`, `POST /models/remove`, `POST /providers/secret` and
-`POST /registry`, alongside the add, defaults, auth and apply routes. `GET /registry`
-is a separate read operation, requested only when the repair editor opens. Owned route
-responses use `no-store`; an unknown path gets the transport's plain-text 404, which
-this plugin cannot give a `no-store` header. That is the documented exception, not a
-configuration response.
-
-The raw registry reader is also a deliberately scoped exception to secret readback.
-`GET /registry` returns file text verbatim, which can include a hand-pasted credential
-in a broken file. Exact Fetch routes are owner-only at the transport, so the only reader
-can already open that file; the residual risk is display, including screenshots, not
-authorization. The editor labels the text as raw file contents, does not poll it and
-does not log it. Credentials the dashboard is responsible for — secret-field
-submissions, `.env`, the auth store, mutation results and errors — are still never
-rendered. Stored secrets never prefill the credential field.
+The original dashboard used exact dsh Fetch routes for editing. Those routes, including `GET /registry`, have since been removed. Owned responses still use `no-store`; unknown routes get the transport’s 404.
 
 Pending model and credential changes raise admission holds, and every path that causes
 native inference — composer submission, compaction, slash commands, model and reasoning
 changes — is refused while a hold applies. Inspection is not: settings reads, the command
-catalog and discard recovery stay usable. Registry repair participates: it raises a
-credential or model hold when the edited registry changes what a harness would serve.
+catalog and discard recovery stay usable. External edits to the files do not themselves create dashboard holds.
 
 Explicit apply takes a work lease for its whole duration, so a turn admitted after the
 idle sample cannot have its runtime restarted underneath it; the lease is released on
@@ -694,6 +665,6 @@ or general remote-runtime compatibility is claimed by this checkpoint.
 
 Slice spec: docs/superpowers/specs/2026-11-19-first-publication-live-apply.md (4719338). Issue #95 (first-Setup restart) and issue #96 (never-prompted model-confirm 503).
 
-- Setup's `publishSequence` can apply a qualifying first publication through the live dsh settings seam (chatgpt-free plan + `hasNonVolatileDshDrift === false` + dep present): seam first, remaining writes raw, no `dshActivation` marker, `dsh: 'applied'` without restart. A standing marker from an earlier raw request forces the legacy restart-pending shape (1ecc0e1 + 1bc9af8 + b07818d). The live branch is production-unwired by design (Option B): `firstPublishLiveApply` is test-only until the wiring-policy task settles key resolution on an engine-less mount, concurrent-Setup serialization, and the overlapping raw/fallback combination.
+- Setup publishes the prepared files and stages a `dshActivation` marker; the operator restarts the Host. The experimental, test-only first-publication live hook was removed. Ordinary Runtimes Apply still uses the live settings seam where supported.
 - #96: a never-prompted Hermes session (zero messages) whose `config.set` was acknowledged now confirms the switch when the live row names the captured pre-switch model (`previousModel`, nonempty-string snapshot taken before the await); absent rows, third-model rows, and unestablished previous models still refuse. The route/503 body's `reason` now surfaces in the client (336a35b + 9012691 + 8b6d3ee).
-- Chg test pins: drift verdicts for first-publication plans (217928c + be14e89), seam/raw route shapes incl. landed-500 and repeat-Setup marker (96→89 dashboard-service tests), never-prompted confirm pins incl. mid-flight session.info and no-previous-model refusals (agent/client tests), Setup outcome rendering of both dsh paths (daf02a5).
+- The first-publication tests cover the restart marker, hold ownership and failure recovery. Never-prompted model confirmation is separate.

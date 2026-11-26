@@ -21,7 +21,7 @@ import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 const source = (await readFile(new URL('../src/index.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 const body = source.slice(source.indexOf('export async function apply('), source.indexOf('\n/**\n * The seat'))
   .replace('export async function apply', 'async function apply')
-async function start(t, directory, overrides = {}) {
+async function start(t, directory, overrides = {}, config = {}) {
   let stream, frozenModels
   const disposers = []
   t.after(async () => { for (const dispose of disposers.reverse()) await dispose?.() })
@@ -39,7 +39,7 @@ async function start(t, directory, overrides = {}) {
     openStartupLock: async () => ({ acquire() {}, release() {} }),
     openHostAdmissions: async () => ({ admit: async () => ({ accessToken: 'fixture' }),
       binding: async () => ({ clientId: 'fixture', subject: 'fixture' }) }),
-    hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings,
+    hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings, createHermesLocalModels: () => ({ read: async () => undefined }),
     installDshAuthentication: (ctx, options) => {
       frozenModels = typeof options.models === 'function' ? options.models() : options.models
       installDshAuthentication(ctx, options)
@@ -54,10 +54,12 @@ async function start(t, directory, overrides = {}) {
     openChangeStore: async () => ({ close() {} }), createPiChanges: () => ({}), createPiDeletion: () => ({}),
     ...overrides }
   await new Function(...Object.keys(dependencies), `${body}; return apply`)(...Object.values(dependencies))(ctx,
-    directory === undefined ? {} : { modelRegistryDir: directory })
+    { modelRegistryDir: directory, ...config })
   return { frozenModels, async stream(options = { provider: 'openai', model: frozenModels[0], sessionId: 'session' }) {
     let dispatched = false
-    for await (const _ of stream(options, async function* () { dispatched = true })) {}
+    for await (const chunk of stream(options, async function* () { yield 'sent' })) {
+      dispatched = chunk === 'sent'
+    }
     return dispatched
   } }
 }
@@ -144,6 +146,20 @@ test('index dsh startup refuses corrupt pending state before exposing managed se
   await assert.rejects(start(t, f.directory, { installDashboardService: () => assert.fail('must not expose services') }), /pending: invalid JSON/)
 })
 
+test('a local sender is not exposed before checking persisted holds', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.directory, '.pshermes-pending.json'), '{')
+  let registered = false
+  const overrides = {
+    prepareModelConfiguration: async directory => ({
+      ...await prepareModelConfiguration(directory), localDsh: { directory },
+    }),
+    installProviderHostRoutes(_ctx, _directory, localDsh) { registered ||= !!localDsh },
+  }
+  await assert.rejects(start(t, f.directory, overrides, { localProviderDirectory: f.directory }), /pending: invalid JSON/)
+  assert.equal(registered, false, 'invalid pending state must refuse before registering the sender')
+})
+
 test('index default-directory startup mounts the dashboard without reading or clearing pending state', async t => {
   const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-default-dir-'))
   t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
@@ -158,21 +174,6 @@ test('index default-directory startup mounts the dashboard without reading or cl
   assert.deepEqual(services[0].ready, { state: 'uninitialized' })
   // The first publication resolves the installed dsh/Pi schemas from the Host's own entry.
   assert.equal(services[0].dshEntry, process.argv[1])
-})
-
-// Setup's live seam branch is reachable only through a dep on installDashboardService's THIRD
-// argument, and the uninitialized mount installs no managed keys, so a seam apply there could not
-// verify a provider key that lives only in the central .env. Wiring it is a policy decision, not an
-// accident: fail here rather than in a half-written profile.
-test('index uninitialized startup mounts the dashboard without the first-publication live seam', async t => {
-  const defaultDirectory = await mkdtemp(join(tmpdir(), 'pshermes-seam-mount-'))
-  t.after(() => rm(defaultDirectory, { recursive: true, force: true }))
-  const injected = []
-  await start(t, undefined, { defaultModelRegistryDir: () => defaultDirectory,
-    installDashboardService: (_ctx, _deps, options) => injected.push(options) })
-  assert.equal(injected.length, 1, 'the uninitialized mount installs the dashboard once')
-  assert.equal(injected[0]?.firstPublishLiveApply, undefined,
-    'the uninitialized mount must not enable the live seam until key resolution on that mount is decided')
 })
 
 test('index dsh startup preserves old pending files without activation evidence', async t => {

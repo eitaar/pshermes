@@ -562,6 +562,32 @@ test('Pi effort changes cannot bless divergent history or bypass the recovery ga
   h.runtime.dispose()
 })
 
+for (const model of ['plan@registration/a', 'cmdc/deepseek-v4.1-flash']) test(`selecting a discovered effort rebinds ${model} in the same Pi session`, async () => {
+  const h = host(undefined, { pi: { localModels: true }, setModelAddsEntry: true })
+  try {
+    await h.runtime.start()
+    await h.runtime.setModel({ model, provider: 'pshermes', efforts: ['off'] })
+    let stale = true
+    const request = h.client.request.bind(h.client)
+    h.client.request = async (type, args) => {
+      if (type === 'pshermes/pi-models') return [{ id: model, levels: ['high'] }]
+      if (type === 'get_state') {
+        const state = await request(type, args)
+        state.model.reasoning = !stale
+        return state
+      }
+      if (type === 'set_model') {
+        assert.deepEqual(args, { provider: 'pshermes', modelId: model }); stale = false
+      }
+      if (stale && type === 'set_thinking_level') return request(type, { level: 'off' })
+      return request(type, args)
+    }
+    assert.deepEqual(await h.runtime.setReasoning('high', ['high']), { reasoningEffort: 'high' })
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, model)
+    assert.equal(h.starts(), 1)
+  } finally { h.runtime.dispose() }
+})
+
 test('Pi effort changes stay session-scoped, while dialogs require an explicit valid response', async () => {
   const h = host(); await h.runtime.start()
   await h.runtime.setReasoning('high')
