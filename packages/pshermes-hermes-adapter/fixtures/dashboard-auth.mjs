@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createCentralAuth } from '../src/central-auth.js'
 import { installDashboardService } from '../src/dashboard-service.js'
-import { openHostAdmissions } from '../src/native-auth.js'
 
 export const dashboard = '/api/pshermes/dashboard/'
 export const routeMethods = { overview: 'GET', apply: 'POST', 'auth/login': 'POST', 'auth/logout': 'POST' }
@@ -55,27 +54,5 @@ export async function fixture(t) {
   return { directory, auth, createAuth, login, provider, authorization, expire: () => { now += 3590000 } }
 }
 
-// Run the installed Host admission seams against the real store and dashboard login route.
-export async function switchingHost(t) {
-  const f = await fixture(t)
-  await f.login()
-  const host = await openHostAdmissions(f.directory, { createAuth: f.createAuth })
-  const request = routes(f.directory, { createAuth: f.createAuth, openBrowser() {} })
-  const preflights = []
-  const select = host.forBinding
-  host.forBinding = binding => {
-    const authority = select(binding)
-    return { ...authority, preflight(options) { preflights.push(binding.generation); return authority.preflight(options) } }
-  }
-  const resolve = f.auth.resolve
-  const resolved = t.mock.method(f.auth, 'resolve')
-  return { host, preflights, resolve, resolved, current: f.auth.binding, async login(account) {
-    f.provider.subject = 'subject-' + account
-    // Provision a distinct identity explicitly; dashboard login now re-admits it.
-    await f.login()
-    assert.equal((await request('login', { consent: true })).status, 200)
-    return f.auth.binding()
-  } }
-}
 export const identityOf = ({ clientId, subject }) => ({ clientId, subject })
 export const changedAccount = { code: 'auth/account-changed', message: 'The signed-in account changed. Start an explicit new session to continue.' }

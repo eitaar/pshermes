@@ -3,7 +3,7 @@ import test from 'node:test'
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { piChildArgs, resolvePiCli } from '../src/pi-rpc.js'
+import { resolvePiCli } from '../src/pi-rpc.js'
 const mk = async (version, withCli) => {
   const root = await fs.mkdtemp(join(tmpdir(), 'pi-root-'))
   await fs.writeFile(join(root, 'current-version'), version)
@@ -28,18 +28,4 @@ test('a configured cliPath that exists wins', async () => {
 test('no usable install refuses', async () => {
   const pruned = await mk('1.4.0', false)
   await assert.rejects(() => resolvePiCli({ roots: [pruned] }), /1\.4\.0 or newer/)
-})
-
-test('every pshermes observer is named where a managed child will load it', () => {
-  const route = { provider: 'openai', model: 'gpt-6-luna' }
-  const plain = piChildArgs({ cli: 'pi.js', sessionId: 's', modelRoute: route })
-  const managed = piChildArgs({ cli: 'pi.js', sessionId: 's', modelRoute: route, centralAuthentication: true })
-  const extensionsOf = args => args.flatMap((value, index) => value === '--extension' ? [args[index + 1]] : [])
-  const observers = extensionsOf(plain)
-  // A managed child loads only what follows --no-extensions, so both observers must be there.
-  const managedExtensions = extensionsOf(managed)
-  for (const observer of observers) assert.ok(managedExtensions.includes(observer), `${observer} must load in a managed child`)
-  assert.ok(managed.indexOf('--no-extensions') < managed.indexOf(observers[0]), 'observers come after the flag')
-  assert.match(managedExtensions.at(-1), /pi-auth-extension\.js$/)
-  assert.equal(plain.includes('--no-extensions'), false)
 })

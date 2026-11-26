@@ -33,37 +33,28 @@ function assertGeneration(current, prepared) {
       reasoning: { efforts: index === 1 ? [{ id: 'off', name: 'Off' }]
         : [...(harness === 'hermes' ? [{ id: 'none', name: 'Off' }] : []), { id: 'high', name: 'High' }] },
     })))
-    assert.equal(current.needsAuthentication(prepared.entries[harness][0].provider, prepared.entries[harness][0].model, harness), false)
-    assert.equal(current.needsAuthentication(prepared.entries[harness][1].provider, prepared.entries[harness][1].model, harness), true)
-    assert.equal(current.needsAuthentication('missing', prepared.entries[harness][1].model, harness), false)
-    assert.equal(current.needsAuthentication(prepared.entries[harness][1].provider, 'missing', harness), false)
   }
   assert.equal(current.piEnvironment, prepared.environments.pi)
   assert.equal(current.hermesEnvironment, prepared.environments.hermes)
   assert.equal(current.dshEnvironment, prepared.environments.dsh)
   assert.deepEqual(current.unsetEnv, { [prepared.registry.providers.key.apiKeyEnv]: undefined })
   assert.equal(current.piAgentDir, prepared.registry.runtimes.pi.directory)
-  assert.equal(current.centralAuthenticationProvider, prepared.entries.pi[1].provider)
 }
 
-test('chatgptModelsForDsh follows the swap instead of staying boot-frozen', () => {
+test('a built slice follows the swap while an Active slice keeps the generation it adopted', () => {
   const a = configuration('A')
   const b = configuration('B')
   const snapshot = createConfigurationSnapshot(a)
   const previous = snapshot.current
   assertGeneration(previous, a)
-  assert.deepEqual(previous.chatgptModelsForDsh, ['chat-model-A'])
-  assert.equal(Object.isFrozen(previous.chatgptModelsForDsh), true)
   snapshot.swap(b)
   assert.notEqual(snapshot.current, previous)
   assertGeneration(snapshot.current, b)
   assertGeneration(previous, a)
-  assert.deepEqual(snapshot.current.chatgptModelsForDsh, ['chat-model-B'])
-  assert.notEqual(snapshot.current.chatgptModelsForDsh, previous.chatgptModelsForDsh)
-  // A built slice carries its own list: publication alone leaves dsh on the generation it adopted.
-  assert.deepEqual(snapshot.activeFor('dsh').chatgptModelsForDsh, ['chat-model-A'])
+  // A built slice carries its own view: publication alone leaves dsh on the generation it adopted.
+  assert.deepEqual(snapshot.activeFor('dsh').entriesFor('dsh'), a.entries.dsh)
   snapshot.activate('dsh', snapshot.current)
-  assert.deepEqual(snapshot.activeFor('dsh').chatgptModelsForDsh, ['chat-model-B'])
+  assert.deepEqual(snapshot.activeFor('dsh').entriesFor('dsh'), b.entries.dsh)
 })
 
 for (const modelRoute of [false, '', 0]) {
@@ -97,28 +88,25 @@ for (const harness of ['hermes', 'pi', 'dsh']) {
   test(`legacy configuration defaultEntryFor(${harness}) is undefined`, () => {
     assert.equal(createConfigurationSnapshot(undefined).current.defaultEntryFor(harness), undefined)
   })
-  test(`legacy configuration needsAuthentication(${harness}) is false`, () => {
-    assert.equal(createConfigurationSnapshot(undefined).current.needsAuthentication('provider', 'model', harness), false)
-  })
 }
 for (const field of ['piEnvironment', 'hermesEnvironment', 'dshEnvironment', 'unsetEnv']) {
   test(`legacy configuration ${field} is empty`, () => {
     assert.deepEqual(createConfigurationSnapshot(undefined).current[field], {})
   })
 }
-for (const field of ['piAgentDir', 'centralAuthenticationProvider']) {
+for (const field of ['piAgentDir']) {
   test(`legacy configuration ${field} is undefined`, () => {
     assert.equal(createConfigurationSnapshot(undefined).current[field], undefined)
   })
 }
-test('legacy configuration has no Host-bound dsh models even after swap', () => {
+test('legacy configuration has no Host-bound dsh entries even after swap', () => {
   const snapshot = createConfigurationSnapshot(undefined)
-  assert.deepEqual(snapshot.current.chatgptModelsForDsh, [])
-  snapshot.swap(configuration('B'))
-  // Publication follows the swap, but the legacy mount never activates a slice, so admission keeps
-  // the empty list its own startup snapshot carried.
-  assert.deepEqual(snapshot.current.chatgptModelsForDsh, ['chat-model-B'])
-  assert.deepEqual(snapshot.activeFor('dsh').chatgptModelsForDsh, [])
+  assert.equal(snapshot.current.entriesFor('dsh'), undefined)
+  const fresh = configuration('B')
+  snapshot.swap(fresh)
+  // Publication follows the swap, but the legacy mount never activates a slice.
+  assert.deepEqual(snapshot.current.entriesFor('dsh'), fresh.entries.dsh)
+  assert.equal(snapshot.activeFor('dsh').entriesFor('dsh'), undefined)
 })
 test('configuration without a matching default returns undefined', () => {
   const prepared = configuration('A')
@@ -158,10 +146,9 @@ test('legacy Active accessors preserve all original values and activation is a n
     assert.equal(snapshot.activeFor(harness).entriesFor(harness), undefined)
     assert.deepEqual(snapshot.activeFor(harness).catalogFor(harness), [])
     assert.equal(snapshot.activeFor(harness).defaultEntryFor(harness), undefined)
-    assert.equal(snapshot.activeFor(harness).needsAuthentication('p', 'm', harness), false)
   }
   for (const field of ['piEnvironment', 'hermesEnvironment', 'dshEnvironment', 'unsetEnv']) assert.deepEqual(startup[field], {})
-  for (const field of ['piAgentDir', 'centralAuthenticationProvider']) assert.equal(startup[field], undefined)
+  for (const field of ['piAgentDir']) assert.equal(startup[field], undefined)
 })
 
 for (const harness of ['hermes', 'pi']) test(`index ${harness} catalog and default accessors read only Active configuration`, async () => {

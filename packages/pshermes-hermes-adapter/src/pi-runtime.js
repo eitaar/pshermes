@@ -2,7 +2,6 @@ import { withRuntimeWork } from './apply-engine.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { startPi } from './pi-rpc.js'
-import { openNativeAuthentication, verifyAccountIdentity } from './native-auth.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
@@ -22,14 +21,15 @@ export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   const metadata = new Map(history.entries.filter(entry => entry.type === 'custom' && (entry.customType === 'om.observations.recorded'
     || (untouchedPlan && entry.customType === 'plan-mode-state')))
     .map(entry => [entry.id, entry.parentId]))
-  const parent = id => {
+  const parent = start => {
     const seen = new Set()
-    while (metadata.has(id)) {
-      if (seen.has(id)) throw new Error('Incomplete Pi history: cyclic metadata')
-      seen.add(id)
-      id = metadata.get(id)
+    let cursor = start
+    while (metadata.has(cursor)) {
+      if (seen.has(cursor)) throw new Error('Incomplete Pi history: cyclic metadata')
+      seen.add(cursor)
+      cursor = metadata.get(cursor)
     }
-    return id
+    return cursor
   }
   const entries = history.entries.filter(entry => !metadata.has(entry.id)).map(entry => ({ ...entry, parentId: parent(entry.parentId) }))
   const leafId = parent(history.leafId)
@@ -89,7 +89,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
   let recoveryRequired = false
   // Only a failed admission leaves no working child, so only it can be repaired by route alone.
   let admissionFailed = false
-  let authenticationError
   let startFailure
   // The last system prompt Pi reported rendering, and whether that is current.
   let observedContext
@@ -99,28 +98,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const route = () => config.modelRoute
   // The mounted entry carries the levels this model accepts on this harness.
   const allowed = () => config.efforts ?? []
-  // The managed credential is selected per route, so a provider switch must re-evaluate it.
-  // `route` can be overridden while a switch is being validated, before it is persisted.
-  const centralAuthentication = (candidate = route(), pi = config.pi) => pi?.centralAuthentication === true
-    || (pi?.centralAuthenticationProvider === 'openai' && candidate?.provider === 'openai')
-  const admit = async (signal, managed = centralAuthentication()) => {
-    if (!managed) return
-    try {
-      const saved = mappings.get(id)
-      const authority = await openNativeAuthentication(registryDirectory, saved?.accountIdentity)
-      await authority.preflight({ signal })
-      // Pre-existing conversations pin on their first successful managed admission (TOFU).
-      if (saved && !saved.accountIdentity) await mappings.update(id, current => {
-        verifyAccountIdentity(authority.accountIdentity, current.accountIdentity)
-        return { ...current, accountIdentity: authority.accountIdentity }
-      })
-      return authority.accountIdentity
-    } catch (error) {
-      // Only this public refusal code is safe to expose; transport diagnostics can contain credentials.
-      if (error.code === 'auth/request-uncertain') authenticationError = error.code
-      throw error
-    }
-  }
   const history = async savedFingerprint => {
     let entries = await client.request('get_entries')
     if (!Array.isArray(entries?.entries) || !('leafId' in entries)) throw new Error('Incomplete Pi history')
@@ -183,26 +160,22 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const spawnGeneration = deps.piSpawnGeneration?.()
       const pi = config.pi
       const environment = { ...pi?.environment }
-      const managed = centralAuthentication(route(), pi)
-      const accountIdentity = await admit(undefined, managed)
-      if (accountIdentity) saved = mappings.get(id)
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
         if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
-        saved = { storedId: randomUUID(), fingerprint: '', pending: false, ...(accountIdentity ? { accountIdentity } : {}) }
+        saved = { storedId: randomUUID(), fingerprint: '', pending: false }
         await mappings.put(id, saved)
       }
-      if (spawnGeneration !== deps.piSpawnGeneration?.() || managed !== centralAuthentication()) {
+      if (spawnGeneration !== deps.piSpawnGeneration?.()) {
         configurationChanged = true
         throw refuse('Pi configuration changed during startup; retry on the current configuration')
       }
       childGeneration = spawnGeneration
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
-        modelRoute: route(), ...pi, centralAuthentication: managed,
+        modelRoute: route(), ...pi,
         environment: { ...environment,
           ...(registryDirectory ? { PSHERMES_MODEL_CONFIG_DIR: registryDirectory } : {}),
-          ...(accountIdentity ? { PSHERMES_PI_EXPECTED_IDENTITY: JSON.stringify({
-            clientId: accountIdentity.clientId, subject: accountIdentity.subject }) } : {}) },
+        },
         onUI: request => {
           if (!['select', 'confirm', 'input', 'editor'].includes(request.method)) {
             let text
@@ -263,7 +236,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       return client
     }
     // Track the cached attempt through failure cleanup, not the lifetime of its child.
-    opening = withRuntimeWork(deps.applyEngine, () => open().catch(error => {
+    opening = withRuntimeWork(deps.applyEngine, () => open().catch(caught => {
+      let error = caught
       if (error.code === 'pi/cleanup-unconfirmed') {
         unresolvedCleanup = { confirmStopped: error.confirmStopped }
         const saved = mappings.get(id)
@@ -295,8 +269,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
         : typeof input.value !== 'string' || input.value.length > 100_000
           || (request.method === 'select' && !allowCustom && !request.options?.includes(input.value))))) throw new Error('Pi dialog is no longer available or response is invalid')
     removeDialog(request.id)
-    await client.respond({ id: request.id, ...(input.cancelled ? { cancelled: true }
-      : request.method === 'confirm' ? { confirmed: input.confirmed } : { value: input.value }) })
+    let response = { value: input.value }
+    if (input.cancelled) response = { cancelled: true }
+    else if (request.method === 'confirm') response = { confirmed: input.confirmed }
+    await client.respond({ id: request.id, ...response })
   }
   return {
     start: () => start(), respondUI,
@@ -331,7 +307,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!deps.applyEngine?.applying && !disposed && !running && (!opening || (status !== 'starting' && (staleChild() || unresolvedCleanup)))) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
-        observedAt: Date.now(), ...discarded, ...(authenticationError ? { authenticationError } : {}), ...(status === 'unavailable' && startFailure && centralAuthentication() ? { startFailure } : {}),
+        observedAt: Date.now(), ...discarded, ...(status === 'unavailable' && startFailure ? { startFailure } : {}),
         // Display evidence: Pi reports what it rendered, so this is observed, not inferred.
         ...(observedContext ? { nativeContext: { systemPrompt: observedContext.systemPrompt,
           toolNames: observedContext.toolNames, capturedAt: observedContext.capturedAt,
@@ -406,9 +382,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     async setModel(selection) {
       await assertPendingAdmission(deps, 'pi')
       // A route the previous attempt could not open must not be refused by that attempt's flag.
-      const routeNow = route()
       const retrying = admissionFailed && !mappings.get(id)?.pending && selection?.provider !== undefined
-        && centralAuthentication(selection) !== centralAuthentication(routeNow)
       if (running || disposed || (recoveryRequired && !retrying) || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       const model = selection?.model
       const provider = selection?.provider
@@ -428,8 +402,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
         startFailure = undefined
         return { ...config.modelRoute }
       }
-      const authBefore = centralAuthentication()
-      const authAfter = centralAuthentication({ model, provider })
       const persist = async modelRoute => {
         config.modelRoute = modelRoute
         await mappings.updateView(id, current => ({ ...current, modelRoute }))
@@ -461,27 +433,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
           const fingerprint = await history()
           await mappings.update(id, current => ({ ...current, fingerprint }))
         }
-        // The managed credential is installed at child start, so a provider switch that changes
-        // its need must restart the child instead of reusing one built for the old route.
-        if (authAfter !== authBefore) {
-          // Invalidate the cached start, not the child whose exit the next start must verify.
-          opening = undefined
-          status = 'starting'
-          try {
-            await start()
-          } catch (error) {
-            // A route-only repair must never bypass unconfirmed child cleanup.
-            admissionFailed = !client && !unresolvedCleanup
-            if (admissionFailed) opening = undefined
-            recoveryRequired = true
-            throw error
-          }
-          state = await client.request('get_state')
-          if (state.model?.id !== model || state.model?.provider !== provider) {
-            recoveryRequired = true
-            throw new Error('Pi did not keep the switched model after re-authenticating')
-          }
-        }
         await client.request('set_thinking_level', { level: effort })
         state = await client.request('get_state')
         if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')
@@ -495,8 +446,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
     async setReasoning(effort, levels = allowed()) {
       await assertPendingAdmission(deps, 'pi')
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
-      effort ??= levels[0]
-      if (!levels.includes(effort)) throw new Error('Unsupported Pi thinking level')
+      const level = effort ?? levels[0]
+      if (!levels.includes(level)) throw new Error('Unsupported Pi thinking level')
       running = true
       try {
         await start()
@@ -506,18 +457,18 @@ export function createPiRuntime(ctx, config, deps, emit) {
           recoveryRequired = true
           throw new Error('Pi history changed; reconciliation required before changing effort')
         }
-        await bindEffortModel(effort)
-        await client.request('set_thinking_level', { level: effort })
+        await bindEffortModel(level)
+        await client.request('set_thinking_level', { level })
         state = await client.request('get_state')
-        if (state.thinkingLevel !== effort) throw new Error('Pi thinking level was not confirmed')
-        const modelRoute = { ...route(), reasoningEffort: effort }
+        if (state.thinkingLevel !== level) throw new Error('Pi thinking level was not confirmed')
+        const modelRoute = { ...route(), reasoningEffort: level }
         await mappings.updateView(id, current => ({ ...current, modelRoute }))
         config.modelRoute = modelRoute
         {
           const fingerprint = await history()
           await mappings.update(id, current => ({ ...current, fingerprint }))
         }
-        return { reasoningEffort: effort }
+        return { reasoningEffort: level }
       } finally { running = false }
     },
     submit: request => withRuntimeWork(deps.applyEngine, async () => {
@@ -580,7 +531,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
         try {
           await start()
           if (disposed || request.signal?.aborted || stopRequested) return
-          await admit(request.signal)
           state = await client.request('get_state')
           verifyState(state)
           if (await history() !== mappings.get(id).fingerprint) { recoveryRequired = true; throw new Error('Pi history changed; no prompt sent') }
@@ -713,8 +663,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
                     projection.closeStep()
                     // Evidence is durably retained before its turn closes and announces changes.
                     await deps.changes?.recordTurn?.({ session, turn, records: observed })
-                    session.append('turn/end', { turn, usageAccounting: projection.accounting(), reason: aborted ? { kind: 'aborted', reason: { kind: 'user' } }
-                      : failure ? { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } } : { kind: 'completed' } })
+                    let reason = { kind: 'completed' }
+                    if (aborted) reason = { kind: 'aborted', reason: { kind: 'user' } }
+                    else if (failure) reason = { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } }
+                    session.append('turn/end', { turn, usageAccounting: projection.accounting(), reason })
                     await ctx.sessions.flush(session)
                   }
                   state = await client.request('get_state')

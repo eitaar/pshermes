@@ -461,3 +461,25 @@ test('a declared default must name a declared model when the registry declares a
   await f.save()
   await assert.rejects(prepareModelConfiguration(f.directory), /defaults\.pi: default must reference a declared model/)
 })
+
+// ADR-0147 item 4: the harnesses never reach the managed provider themselves, so no native write may
+// name its access reference. This is the fact the direct SIWC bridge is deleted on, pinned before the
+// deletion so "unreachable" is measured rather than asserted.
+test('a declared ChatGPT route projects no native reference to the managed access key', async t => {
+  const f = await fixture(t)
+  f.registry.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' }
+  f.registry.models['openai/sol'] = { provider: 'openai', model: 'sol',
+    capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } }
+  f.registry.defaults = { pi: 'openai/sol', hermes: 'openai/sol', dsh: 'openai/sol' }
+  await f.save()
+  const plan = await prepareModelConfiguration(f.directory)
+  for (const write of plan.writes) {
+    assert.doesNotMatch(write.content, /PSHERMES_CHATGPT_ACCESS/, write.file)
+    assert.doesNotMatch(write.content, /api\.openai\.com/, write.file)
+  }
+  // Each harness is served by the loopback row alone, whatever the registry declares upstream.
+  assert.deepEqual(Object.keys(JSON.parse(output(plan, 'models.json')).providers).sort(), ['local', 'pshermes'])
+  assert.deepEqual(Object.keys(parse(output(plan, 'config.yaml')).providers).sort(), ['local', 'pshermes', 'pshermes-chat'])
+  assert.deepEqual(parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'agent-default-model').config,
+    { provider: 'pshermes', model: 'openai/sol' })
+})

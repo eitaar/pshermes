@@ -10,7 +10,6 @@ import { appendReferences, omittedNotice } from './session-reference.js'
 import { askHermesClarify, askHermesApproval } from './hermes-questions.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
-import { conversationAdmission, verifyAccountIdentity } from './native-auth.js'
 
 /**
  * Request methods Hermes lets a non-owning client decline with 4404 without settling anything:
@@ -126,7 +125,6 @@ export function createRuntime(ctx, config, deps, emit) {
   let nativeSessionId
   let nativeStoredId
   let nativePreparing
-  let admittedAccountIdentity
   let lastTurn
   let revision = 0
   let running = false
@@ -155,23 +153,6 @@ export function createRuntime(ctx, config, deps, emit) {
 
   // A refusal that happens before the native hand-off leaves the prompt undelivered and replayable.
   const refuse = message => Object.assign(new Error(message), { notDispatched: true })
-  // The managed credential belongs to a route, not to the conversation: a switch must re-evaluate it.
-  const admit = async (signal, startupIdentity) => {
-    const source = deps.authentication
-    const managed = deps.managedAuthentication?.(config.modelRoute) ?? Boolean(source)
-    if (!managed) return
-    if (!source) throw refuse('Managed Hermes admission is unavailable; restart the Host before continuing')
-    const saved = mappings.get(sessionId)
-    const { authority, accountIdentity } = await conversationAdmission(source, saved?.accountIdentity)
-    verifyAccountIdentity(accountIdentity, startupIdentity)
-    await authority.preflight({ signal })
-    // shortcut: Hermes has a global key_cmd; this pins turn admission, not later mints within the turn.
-    if (saved && !saved.accountIdentity) await mappings.update(sessionId, current => {
-      verifyAccountIdentity(accountIdentity, current.accountIdentity)
-      return { ...current, accountIdentity }
-    })
-    return accountIdentity
-  }
   const prepareInput = async request => {
     try { return await prepareContent(ctx, request) } catch (error) { error.notDispatched = true; throw error }
   }
@@ -183,7 +164,6 @@ export function createRuntime(ctx, config, deps, emit) {
     if (connecting) return connecting
     if (client && !client.closed && !backend?.exited?.()) {
       const warm = client
-      admittedAccountIdentity = await admit(signal)
       if (warm === client && !warm.closed && !backend?.exited?.()) return warm
       return start(signal)
     }
@@ -192,7 +172,6 @@ export function createRuntime(ctx, config, deps, emit) {
       return start(signal)
     }
     connecting = withRuntimeWork(deps.applyEngine, async () => {
-      admittedAccountIdentity = await admit(signal)
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -292,7 +271,7 @@ export function createRuntime(ctx, config, deps, emit) {
     // The fingerprint therefore covers the projection itself, and nothing is fetched to pad it.
     return gateway.request('session.history', params)
   }
-  const prepare = async (gateway, accountIdentity = admittedAccountIdentity) => {
+  const prepare = async gateway => {
     nativePreparing ??= (async () => {
       const { events } = await ctx.sessionQuery.readSession(sessionId)
       const saved = mappings?.get(sessionId)
@@ -330,8 +309,7 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes returned no durable session id')
           }
           await mappings.put(sessionId, { storedId: created.stored_session_id,
-            fingerprint: historyFingerprint(await history(gateway)), pending: false,
-            ...(accountIdentity ? { accountIdentity } : {}) })
+            fingerprint: historyFingerprint(await history(gateway)), pending: false })
         }
       }
       if (config.modelRoute?.reasoningEffort !== undefined) {
@@ -339,8 +317,6 @@ export function createRuntime(ctx, config, deps, emit) {
       }
     })().catch(error => { nativePreparing = undefined; throw error })
     await nativePreparing
-    // A concurrent preparation may have won the first durable pin.
-    if (accountIdentity) verifyAccountIdentity(accountIdentity, mappings?.get(sessionId)?.accountIdentity)
   }
   const checkpoint = async gateway => {
     if (!mappings) return
@@ -380,8 +356,7 @@ export function createRuntime(ctx, config, deps, emit) {
     request.signal?.addEventListener('abort', onAbort, { once: true })
     try {
       const gateway = await start(request.signal)
-      const accountIdentity = await admit(request.signal, admittedAccountIdentity)
-      await prepare(gateway, accountIdentity)
+      await prepare(gateway)
       // Built here because expansion is Hermes's own call and needs the live session.
       const dispatched = await dispatchSkillText(gateway, text, request.gestures ?? [])
       const spoken = dispatched?.text ?? kept
@@ -721,14 +696,14 @@ export function createRuntime(ctx, config, deps, emit) {
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       running = true
       try {
-        if (effort === undefined) effort = (await (await start()).request('config.get', { key: 'reasoning' })).value
+        const level = effort ?? (await (await start()).request('config.get', { key: 'reasoning' })).value
         // A live catalog can supersede the entry used when this view was mounted.
         const allowed = levels ?? config.efforts ?? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-        if (!allowed.includes(effort)) throw new Error('Unsupported reasoning effort')
+        if (!allowed.includes(level)) throw new Error('Unsupported reasoning effort')
         if (nativeSessionId || mappings?.get(sessionId)) {
           const gateway = await start()
           await prepare(gateway)
-          await applyReasoning(gateway, effort, true)
+          await applyReasoning(gateway, level, true)
         }
         const view = mappings?.views().find(([id]) => id === sessionId)?.[1]
         if (!view) throw new Error('Hermes view is unavailable')

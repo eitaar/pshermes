@@ -1,6 +1,5 @@
 import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
-import { switchingHost, identityOf, changedAccount } from '../fixtures/dashboard-auth.mjs'
 import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
@@ -1493,50 +1492,6 @@ test('each skill chip names the skill whose body it shows', async () => {
   } finally { await h.dispose() }
 })
 
-for (const legacy of [false, true]) test(`Hermes pins the account before turn dispatch (${legacy ? 'legacy TOFU' : 'new conversation'})`, async () => {
-  const shared = state()
-  if (legacy) shared.mapping.set(sessionId, { storedId: 'stored-1', fingerprint: historyFingerprint({ messages: [] }), pending: false })
-  let current = { clientId: 'private-client', subject: 'private-subject', registrationId: 'private-registration', generation: 'first' }
-  let reads = 0, preflights = 0
-  const authentication = { binding: async () => { reads++; return { ...current } }, preflight: async () => { preflights++ } }
-  const options = { authentication, lazyStart: true }
-  let h = await host(shared, options)
-  const turn = async text => {
-    const before = shared.requests.filter(r => r.method === 'prompt.submit').length
-    h.agent.followup(message(text))
-    for (let i = 0; i < 100 && shared.requests.filter(r => r.method === 'prompt.submit').length === before; i++) await tick()
-    assert.equal(shared.requests.filter(r => r.method === 'prompt.submit').length, before + 1)
-    h.complete()
-    await h.agent.whenIdle()
-  }
-  try {
-    await turn('first')
-    const identity = { clientId: current.clientId, subject: current.subject }
-    assert.deepEqual(shared.mapping.get(sessionId).accountIdentity, identity)
-    current.generation = 'replacement'
-    current.registrationId = 'private-replacement-registration'
-    await turn('same account re-login')
-    await h.dispose()
-    h = await host(shared, options)
-    await turn('remounted')
-    for (const field of ['subject', 'clientId']) {
-      current = { ...current, ...identity, [field]: 'different-private-identity' }
-      const before = { preflights, prompts: shared.requests.filter(r => r.method === 'prompt.submit').length }
-      h.agent.followup(message('refused-' + field))
-      await h.agent.whenIdle()
-      const error = h.notifications.filter(n => n.name === 'agent/error').at(-1)?.error
-      assert.equal(error?.code, 'auth/account-changed')
-      assert.equal(error?.notDispatched, true)
-      assert.equal(error?.message, 'The signed-in account changed. Start an explicit new session to continue.')
-      assert.deepEqual({ preflights, prompts: shared.requests.filter(r => r.method === 'prompt.submit').length }, before)
-      assert.deepEqual(shared.mapping.get(sessionId).accountIdentity, identity)
-      const serialized = JSON.stringify(h.notifications, (_key, value) => value instanceof Error ? { ...value, message: value.message, stack: value.stack } : value)
-      for (const secret of [identity.subject, identity.clientId, current[field], current.registrationId, '/private-registry']) assert.equal(serialized.includes(secret), false)
-    }
-    assert(reads >= 5)
-  } finally { await h.dispose() }
-})
-
 test('apply lease: Hermes admission during preparation cannot reach the native gateway', async t => {
   const f = await applyFixture(t)
   const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
@@ -1653,52 +1608,6 @@ async function waitForDispatchOrRefusal(h, previous = 0) {
     await new Promise(resolve => setTimeout(resolve, 5))
   }
 }
-
-for (const existing of [false, true]) test(`dashboard switch: ${existing ? 'existing' : 'new'} Hermes conversation uses its own pin`, async t => {
-  const f = await switchingHost(t)
-  const admitted = existing ? await f.current() : await f.login('B')
-  const h = await host(state(), { authentication: f.host, lazyStart: true })
-  t.after(h.dispose)
-  h.agent.followup(message('first'))
-  await waitForDispatchOrRefusal(h)
-  const firstError = h.notifications.find(n => n.name === 'agent/error')?.error
-  if (firstError) throw firstError
-  assert(h.shared.requests.some(r => r.method === 'prompt.submit'))
-  h.complete()
-  await h.agent.whenIdle()
-  assert.deepEqual(h.shared.mapping.get(sessionId).accountIdentity, identityOf(admitted))
-  assert(f.resolved.mock.calls.some(c => c.arguments[0].expectedGeneration === admitted.generation))
-  await f.login(existing ? 'B' : 'C')
-  const before = [f.preflights.length, f.resolved.mock.callCount(), h.shared.requests.length]
-  h.agent.followup(message('refused'))
-  await waitForDispatchOrRefusal(h, 1)
-  if (h.shared.requests.filter(r => r.method === 'prompt.submit').length > 1) h.complete()
-  await h.agent.whenIdle()
-  const error = h.notifications.find(n => n.name === 'agent/error')?.error
-  assert.deepEqual({ code: error?.code, message: error?.message }, changedAccount)
-  assert.deepEqual([f.preflights.length, f.resolved.mock.callCount(), h.shared.requests.length], before)
-  assert.deepEqual(h.shared.mapping.get(sessionId).accountIdentity, identityOf(admitted))
-})
-
-test('dashboard switch during first Hermes turn admission cannot pin one account and start under another', async t => {
-  const f = await switchingHost(t)
-  f.resolved.mock.mockImplementationOnce(async options => {
-    const credential = await f.resolve(options)
-    await f.login('B')
-    return credential
-  })
-  const h = await host(state(), { authentication: f.host, lazyStart: true })
-  t.after(h.dispose)
-  h.agent.followup(message('interleaved'))
-  await waitForDispatchOrRefusal(h)
-  if (h.shared.requests.some(r => r.method === 'prompt.submit')) h.complete()
-  await h.agent.whenIdle()
-  const error = h.notifications.find(n => n.name === 'agent/error')?.error
-  assert.deepEqual({ code: error?.code, message: error?.message }, changedAccount)
-  assert.equal(h.shared.requests.length, 0)
-  assert.equal(f.resolved.mock.callCount(), 1)
-  assert.equal(h.shared.mapping.size, 0)
-})
 
 test('apply lease: a setup publication blocks admission exactly as an apply does', async t => {
   // Same seam as the apply case above, but the holder is now the setup publication: admission must

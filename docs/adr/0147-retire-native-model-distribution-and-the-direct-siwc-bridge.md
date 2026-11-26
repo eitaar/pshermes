@@ -11,9 +11,11 @@ central-registry concepts — canonical identity, per-provider reasoning semanti
 cross-provider fallback — carry over unchanged; what retires is the projection and
 distribution machinery built on them.
 
-Implementation status: **not started.** This record fixes the decision and its trade-offs.
-The measured deletion inventory and the ordered phases live outside the repository in the
-review artifacts; nothing in this ADR has shipped.
+Implementation status: **items 1, 2 and 4 are shipped; 3 and 5 are not.** `0e5f156` moved the
+native write to the loopback provider row, `8d55ee4` deleted per-model distribution, `key_cmd`
+and the live dsh settings seam, and `fc243b9` deleted the bridge below. The apply state
+machine (item 3) and the work lease (item 5) still run: holds, generations, activation evidence
+and the four-state readiness classification survive until they are removed together.
 
 ## Context
 

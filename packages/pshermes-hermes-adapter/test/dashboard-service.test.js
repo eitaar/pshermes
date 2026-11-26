@@ -11,7 +11,6 @@ import { publishedConfigurationIdentity, createApplyEngine, firstPublishError } 
 import { prepareModelConfiguration, runtimeTargets } from '../src/model-configuration.js'
 import { readPending } from '../src/pending-holds.js'
 import { openOsBrowser } from '../src/open-browser.js'
-import { initializeHostAuthentication, openHostAdmissions } from '../src/native-auth.js'
 import { dashboard, routeMethods, routes, fixture } from '../fixtures/dashboard-auth.mjs'
 
 // The file system seam is stubbed per case; the named imports above stay the real functions.
@@ -113,145 +112,15 @@ test('dashboard rejects non-SIWC authorization URLs without opening a browser', 
   redacted(result.body, true)
 })
 
-for (const method of ['admit', 'preflight']) test(`native ${method} rebinds generation A to fresh store generation B`, async t => {
-  const f = await fixture(t)
-  const first = await f.login()
-  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  const second = await f.login(first.active)
-  assert.equal(second.active, first.active)
-  assert.notEqual(first.generation, second.generation)
-  const result = await authority[method]()
-  assert.equal(result.generation, second.generation)
-  assert.equal(result.registrationId, second.active)
-  assert.equal(await authority.isConfigured(), true)
-  assert.equal((await authority.admit()).generation, second.generation)
-})
-
-test('native admission does not mutate previously issued credentials or cancel an in-flight turn', async t => {
-  const f = await fixture(t)
-  const first = await f.login()
-  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  const inFlight = await authority.admit()
-  const second = await f.login(first.active)
-  assert.equal((await authority.admit()).generation, second.generation)
-  assert.equal(inFlight.generation, first.generation)
-})
-
-test('native admission preserves actual refresh uncertainty and never repeats the refresh', async t => {
-  const f = await fixture(t)
-  await f.login()
-  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  f.expire()
-  await assert.rejects(authority.admit(), { code: 'auth/refresh-uncertain' })
-  await assert.rejects(authority.admit(), { code: 'auth/reauth-required' })
-})
-
-for (const code of ['adoption-required', 'refresh-uncertain', 'login-required', 'plan-disabled', 'token-expired']) {
-  test(`native admission retries only adoption-required once, preserving ${code} error identity`, async () => {
-    let reads = 0, resolves = 0, opens = 0
-    const error = authError(code)
-    const authority = await initializeHostAuthentication('unused', { createAuth: async () => {
-      opens++
-      return {
-        status: async () => ({ state: 'stored', generation: String(reads), active: 'fixture' }),
-        binding: async () => ({ generation: String(++reads), registrationId: 'fixture', clientId: 'fixture-client', subject: 'fixture-subject' }),
-        resolve: async ({ expectedGeneration }) => {
-          resolves++
-          assert.equal(expectedGeneration, String(reads))
-          throw error
-        },
-      }
-    } })
-    await assert.rejects(authority.admit(), value => value === error)
-    assert.equal(opens, 1)
-    assert.equal(reads, code === 'adoption-required' ? 2 : 1)
-    assert.equal(resolves, code === 'adoption-required' ? 2 : 1)
-  })
-}
-
-test('native admission after logout fails login-required, not adoption-required', async t => {
-  const f = await fixture(t)
-  const signed = await f.login()
-  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  await f.auth.logout({ expectedGeneration: signed.generation })
-  await assert.rejects(authority.admit(), { code: 'auth/login-required' })
-})
 
 // The dashboard-first mount: a Host that has no account yet still opens its admissions seam, but
 // the object it gets back holds no credential, so nothing is admitted before a login stores one.
-test('a dashboard-first host admissions object admits nothing until a login binds it', async t => {
-  const f = await fixture(t)
-  await assert.rejects(f.auth.binding(), { code: 'auth/login-required' })
-  const host = await openHostAdmissions(f.directory, { createAuth: f.createAuth, required: false })
-  assert.equal(host.bindingInitiallyMissing, true)
-  assert.equal(await host.isConfigured(), false)
-  // Only a binding a login stored can unlock admission; anything else is still signed out.
-  for (const nonsense of [undefined, null, {}, { generation: 'fixture', registrationId: '' }, { subject: 'subject-1' }]) {
-    await assert.rejects(host.forBinding(nonsense), { code: 'auth/login-required' }, JSON.stringify(nonsense))
-  }
-  // `binding` is the store's own read: it fails exactly as it did before, with no silent fallback.
-  await assert.rejects(host.binding(), { code: 'auth/login-required' })
-  await f.login()
-  const current = await f.auth.binding()
-  const authority = await host.forBinding(current)
-  assert.equal(typeof authority.admit, 'function')
-  assert.equal(await authority.isConfigured(), true)
-  assert.equal((await authority.admit()).registrationId, current.registrationId)
-  // A second login of the same registration rebinds; the identity stays the one first verified.
-  const again = await f.login(current.registrationId)
-  assert.notEqual(again.generation, current.generation)
-  const rebound = await f.auth.binding()
-  assert.equal((await host.forBinding(rebound)).accountIdentity.subject, current.subject)
-  // A changed identity inside the generation already bound is still refused. Re-binding a new
-  // generation is the login-then-refresh path, so that one is allowed to adopt.
-  await assert.rejects(host.forBinding({ ...rebound, subject: 'subject-other' }), { code: 'auth/account-changed' })
-})
-
 // The right to mint the first authority is the store's, not the argument's: a binding captured at
 // login time and re-supplied after that same store signed out is refused.
-test('a dashboard-first host refuses a login-time binding after that store signed out', async t => {
-  const f = await fixture(t)
-  const signed = await f.login()
-  const stale = await f.auth.binding()
-  await f.auth.logout({ expectedGeneration: signed.generation })
-  await assert.rejects(f.auth.binding(), { code: 'auth/login-required' })
-  const host = await openHostAdmissions(f.directory, { createAuth: f.createAuth, required: false })
-  await assert.rejects(async () => host.forBinding(stale), { code: 'auth/login-required' })
-})
-
 // Only a binding the live store currently holds is admitted; the store's own identity is the one
 // the authority carries, so a forged clientId or subject in the argument is still account-changed.
-test('a dashboard-first host checks a supplied binding against the live store', async t => {
-  const f = await fixture(t)
-  // Mounted before any account exists, so this is the unbound object under test.
-  const host = await openHostAdmissions(f.directory, { createAuth: f.createAuth, required: false })
-  await f.login()
-  const current = await f.auth.binding()
-  const authority = await host.forBinding(current)
-  assert.deepEqual(authority.accountIdentity, { clientId: current.clientId, subject: current.subject })
-  assert.equal((await authority.admit()).registrationId, current.registrationId)
-  for (const forged of [{ ...current, clientId: 'oaiapp_forged' }, { ...current, subject: 'subject-forged' }]) {
-    await assert.rejects(async () => host.forBinding(forged), { code: 'auth/account-changed' }, JSON.stringify(forged))
-  }
-  // A binding from another store generation is not this store's binding.
-  await assert.rejects(async () => host.forBinding({ ...current, generation: 'generation-forged' }), { code: 'auth/login-required' })
-})
-
 // `required` defaults keep every existing call site fail-closed.
-test('host admissions still refuses a signed-out store when the binding is required', async t => {
-  const f = await fixture(t)
-  await assert.rejects(openHostAdmissions(f.directory, { createAuth: f.createAuth }), { code: 'auth/login-required' })
-  await assert.rejects(openHostAdmissions(f.directory, { createAuth: f.createAuth, required: true }), { code: 'auth/login-required' })
-})
-
 // Only login-required is a dashboard-first condition: other store states stay failures.
-test('host admissions reports a non-signed-out store failure even when the binding is optional', async () => {
-  for (const code of ['auth/store-invalid', 'auth/permissions', 'auth/boot-unavailable']) {
-    await assert.rejects(openHostAdmissions('unused', { required: false,
-      createAuth: async () => ({ binding: async () => { throw authError(code.slice(5)) } }) }), { code })
-  }
-})
-
 for (const [operation, code, message] of [
   ['login', 'login-busy', 'A sign-in is already in progress. Try again after it finishes.'],
   ['logout', 'registration-missing', 'No active registration. Reload the authentication status.'],
@@ -280,45 +149,6 @@ test('central binding is an exact private identity snapshot and performs no writ
     clientId: 'oaiapp_fixture_1', subject: 'subject-1' })
   assert.equal(await fs.readFile(join(f.directory, '.pshermes-auth', 'state.json'), 'utf8'), before)
   assert.deepEqual((await fs.readdir(join(f.directory, '.pshermes-auth'))).sort(), ['state.json'])
-})
-
-for (const subject of ['subject-1', 'subject-2']) test(`native refuses new client with ${subject === 'subject-1' ? 'same' : 'different'} provider subject without retry`, async t => {
-  const f = await fixture(t)
-  await f.login()
-  const admitted = await f.auth.binding()
-  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  await authority.admit()
-  f.provider.subject = subject
-  await f.login()
-  const current = await f.auth.binding()
-  assert.notEqual(current.clientId, admitted.clientId)
-  assert.equal(current.subject === admitted.subject, subject === 'subject-1')
-  const resolve = t.mock.method(f.auth, 'resolve')
-  for (const method of ['admit', 'preflight']) {
-    await assert.rejects(authority[method](), error => {
-      assert.equal(error.code, 'auth/account-changed')
-      assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
-      for (const value of [admitted.subject, admitted.clientId, admitted.registrationId,
-        current.subject, current.clientId, current.registrationId, f.directory]) assert(!error.message.includes(value))
-      return true
-    })
-  }
-  assert.equal(resolve.mock.callCount(), 2, 'one failed resolution per call, no replacement credential request')
-})
-
-test('native refuses a changed subject even when clientId is unchanged', async () => {
-  const original = { generation: 'first', registrationId: 'registration-a', clientId: 'same-client', subject: 'subject-a' }
-  let current = original
-  let resolves = 0
-  const authority = await initializeHostAuthentication('unused', { createAuth: async () => ({
-    binding: async () => ({ ...current }),
-    status: async () => ({ generation: current.generation, active: current.registrationId, state: 'stored' }),
-    resolve: async () => { resolves++; throw authError('adoption-required') },
-  }) })
-  current = { ...original, generation: 'second', subject: 'subject-b' }
-  await assert.rejects(authority.admit(), { code: 'auth/account-changed',
-    message: 'The signed-in account changed. Start an explicit new session to continue.' })
-  assert.equal(resolves, 1)
 })
 
 const plantedKey = 'sk-proj-dashboard-real-looking-7834abcd'
@@ -784,34 +614,6 @@ test('dashboard every mutation rejects non-JSON, malformed JSON, non-objects and
   await f.request('auth/logout')
   await fs.writeFile(join(f.directory, '.pshermes-pending.json'), plantedKey)
   await f.request('overview', {}, 500)
-})
-
-test('dashboard re-admits the current registration on three sign-ins and refuses a changed identity', async t => {
-  const f = await fixture(t)
-  const request = routes(f.directory, { createAuth: f.createAuth, openBrowser() {} })
-  const login = () => request('login', { consent: true })
-  const signIns = []
-  for (let index = 0; index < 3; index++) {
-    const response = await login()
-    assert.equal(response.status, 200)
-    signIns.push(response.body)
-    if (index) {
-      assert.equal(response.body.active, signIns[0].active)
-      assert.notEqual(response.body.generation, signIns[index - 1].generation)
-      assert.ok(response.body.registrations.some(row => row.id === signIns[0].active))
-    }
-  }
-  const authority = await initializeHostAuthentication(f.directory, { createAuth: f.createAuth })
-  const first = await authority.admit()
-  assert.equal(first.registrationId, signIns[0].active)
-  assert.equal((await f.auth.status()).registrations.length, 1)
-  await request('logout', {})
-  assert.equal((await login()).body.registrations.length, 1)
-  assert.ok((await authority.admit()).registrationId === first.registrationId)
-  const before = await f.auth.status()
-  f.provider.subject = 'other'
-  assert.equal((await login()).status, 409)
-  assert.ok((await f.auth.status()).generation === before.generation)
 })
 
 test('dashboard reuses a pending registration left by a failed concurrent sign-in instead of creating a duplicate', async t => {

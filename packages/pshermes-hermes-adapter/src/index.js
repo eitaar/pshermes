@@ -27,14 +27,12 @@ const grouped = (entry, native) => {
     ...(provider === native || slash < 1 ? {} : { displayName: entry.model.slice(slash + 1) }) }
 }
 import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
-export { allowedEfforts, needsManagedAuthentication } from './configuration-snapshot.js'
-import { openHostAdmissions } from './native-auth.js'
-import { guardDshAdmission, installDshAuthentication, installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
+export { allowedEfforts } from './configuration-snapshot.js'
+import { installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
-import { hostModule } from './host-modules.js'
 import { openStartupLock } from './startup-lock.js'
 import { readPending, clearPending, admissionHoldMessage, raiseStartupDrift } from './pending-holds.js'
-import { defaultModelRegistryDir, readinessOf, orUndefined, referencedChatgptProviders,
+import { defaultModelRegistryDir, readinessOf, orUndefined,
   sameLocation } from './readiness.js'
 
 export { startBackend } from './backend.js'
@@ -100,7 +98,6 @@ export async function apply(ctx, initialConfig = {}) {
     const hold = await pendingHold(harness)
     return applyEngine?.admissionHold ?? hold
   }
-  let authority
   const dshActivation = (await readPending(registryDirectory)).dshActivation
   let dshActivationVerified = false
   const central = prepared
@@ -108,46 +105,22 @@ export async function apply(ctx, initialConfig = {}) {
   // These on-disk bytes also produced the snapshot's construction-frozen dsh model list.
   dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
     central.writes.map(({ file, before }) => ({ file, content: before })))
-  let dshGated = false
   // Publication alone does not change the active slice — adoption happens at activate() — so dsh's
   // own credential answers come from the slice it actually activated, not from the latest publish.
   const dshEnvironment = () => snapshot.activeFor('dsh').dshEnvironment
-  // Only a plan whose projected entries reference the managed provider needs an authority: a
-  // registered-but-unreferenced ChatGPT provider would otherwise open admissions and, while signed
-  // out, throw here before the dashboard could mount.
-  if (referencedChatgptProviders(central).length) {
-    authority = await openHostAdmissions(registryDirectory)
-    const models = () => snapshot.activeFor('dsh').chatgptModelsForDsh
-    if (models().length) {
-      const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
-      const dshMappings = await openMappings(ctx, 'dsh')
-      ctx.effect(() => () => dshMappings.close(), 'pshermes-dsh.mapping')
-      // A hold refuses streams, not credential resolution, so a stale mount must not be able to
-      // answer an unadopted key through the override: no projection means no central answer.
-      installDshAuthentication(ctx, { authority, models, isAgentLoopRequest, holdGate, mappings: dshMappings,
-        environments: readiness.state === 'active' ? dshEnvironment : undefined,
-        // Resolved per stream: the engine mounts after this install.
-        applyEngine: () => applyEngine })
-      ctx.effect(() => guardDshAdmission(ctx, authority, dshMappings), 'pshermes-dsh.admission')
-      dshGated = true
-    }
-  }
-  // An API-key route needs no authority, but its key still has to come from the central .env when
-  // dsh was started without it, so the resolve override installs on its own here. A stale mount is
-  // mid-drift and its hold refuses every turn, so only the verified generation gets the override.
+  // A harness never talks to a managed provider itself, so the only secret dsh is answered is the
+  // loopback's inference key; an API-key mount still needs it because dsh cannot see generated/dsh.env.
+  // A stale mount is mid-drift and its hold refuses every turn, so only the active slice gets it.
   const dshKeysProjected = Object.keys(snapshot.activeFor('dsh').dshEnvironment).length > 0
-  if (!dshGated && readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
-  // An install with no managed credential has no authority hook, so its holds need their own listener.
-  if (!dshGated) installDshHoldGate(ctx, holdGate, () => applyEngine)
+  if (readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
+  installDshHoldGate(ctx, holdGate, () => applyEngine)
   if (localDsh) await installProviderHostRoutes(ctx, localDsh.directory, localDsh, dshEntry)
   const piConfig = initialConfig.pi
   const config = { ...initialConfig, get pi() {
     const current = snapshot.current
     return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
       // The loopback route is the provider declaration's fact, not any model's.
-      localModels: current.local,
-      centralAuthentication: false,
-      centralAuthenticationProvider: current.centralAuthenticationProvider }
+      localModels: current.local }
   } }
   await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
@@ -204,8 +177,7 @@ export async function apply(ctx, initialConfig = {}) {
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
-    const authenticationDeps = { ...deps, nativeSkillResolution: true, authentication: authority,
-      managedAuthentication: route => snapshot.activeFor('hermes').needsAuthentication(route?.provider, route?.model, 'hermes') }
+    const authenticationDeps = { ...deps, nativeSkillResolution: true }
     const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle

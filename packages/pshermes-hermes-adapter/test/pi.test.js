@@ -45,89 +45,6 @@ for (const uncertain of [false, true]) {
   })
 }
 
-for (const legacy of [false, true]) test(`Pi pins the admitted account across turns and remounts (${legacy ? 'legacy TOFU' : 'new conversation'})`, async () => {
-  const program = `
-    import assert from 'node:assert/strict'
-    import { mock } from 'node:test'
-    import { queuedMappings } from ${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)}
-    let opens = 0, bindings = 0, resolutions = 0, writes = 0, prompts = 0, mappingReads = 0
-    let current = { generation: 'generation-1', registrationId: 'private-registration', clientId: 'private-client', subject: 'private-subject' }
-    mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
-      createCentralAuth: async () => {
-        opens++
-        return {
-          binding: async () => { bindings++; return { ...current } },
-          resolve: async ({ expectedGeneration }) => {
-            resolutions++
-            assert.equal(expectedGeneration, current.generation)
-            return { generation: current.generation, registrationId: current.registrationId, accessToken: 'fixture-access', epoch: 0, expiresAt: Date.now() + 3600000 }
-          },
-        }
-      },
-    } })
-    const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
-    const identity = { clientId: current.clientId, subject: current.subject }
-    let saved = ${legacy ? "{ storedId: 'native-session', fingerprint: '', pending: false }" : 'undefined'}
-    const mappings = queuedMappings({ get: () => { mappingReads++; return saved }, put: async (_id, value) => { writes++; saved = structuredClone(value) } })
-    const ctx = { sessions: { get: () => ({ header: { cwd: '/work' } }) }, sessionQuery: { readSession: async () => ({ events: [] }) } }
-    const config = { sessionId: 'pi-test', modelRegistryDir: '/private-registry', efforts: ['off'],
-      modelRoute: { provider: 'openai', model: 'fixture' }, pi: { centralAuthentication: true } }
-    const deps = { mappings, startPi: async args => {
-      assert.deepEqual(JSON.parse(args.environment.PSHERMES_PI_EXPECTED_IDENTITY), identity,
-        'only the conversation identity reaches the child, never registration or credentials')
-      return {
-      close() {}, onEvent: () => () => {},
-      request: async type => {
-        if (type === 'get_state') return { sessionId: saved.storedId, model: { provider: 'openai', id: 'fixture' }, thinkingLevel: 'off' }
-        if (type === 'get_entries') return { entries: [], leafId: null }
-        if (type === 'prompt') { prompts++; return { disposition: 'handled' } }
-      },
-    } } }
-    const request = { content: [{ type: 'text', text: 'hello' }] }
-    let runtime = createPiRuntime(ctx, config, deps, () => {})
-    await runtime.start()
-    assert.deepEqual(saved.accountIdentity, identity)
-    await runtime.submit(request)
-    assert.equal(prompts, 1)
-    current.generation = 'generation-2'
-    current.registrationId = 'private-replacement-registration'
-    await runtime.submit(request)
-    assert.equal(prompts, 2, 'same-account re-login stays usable')
-    runtime.dispose()
-    runtime = createPiRuntime(ctx, config, deps, () => {})
-    await runtime.start()
-    current.subject = 'different-private-subject'
-    const before = { resolutions, writes, prompts }
-    await assert.rejects(runtime.submit(request), error => {
-      assert.equal(error.code, 'auth/account-changed')
-      assert.equal(error.notDispatched, true)
-      assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
-      const serialized = JSON.stringify({ ...error, message: error.message, stack: error.stack })
-      for (const secret of [identity.subject, current.subject, identity.clientId, current.registrationId, '/private-registry']) assert.equal(serialized.includes(secret), false)
-      return true
-    })
-    assert.deepEqual({ resolutions, writes, prompts }, before, 'mismatch never calls preflight or dispatches')
-    assert.deepEqual(saved.accountIdentity, identity)
-    runtime.dispose()
-    current = { ...current, subject: identity.subject, clientId: 'different-private-client' }
-    runtime = createPiRuntime(ctx, config, deps, () => {})
-    await assert.rejects(runtime.start(), { code: 'auth/account-changed' })
-    assert.equal(resolutions, before.resolutions)
-    runtime.dispose()
-
-    const stop = new Error('stop before native startup')
-    const beforeApiKey = { opens, bindings, resolutions, writes }
-    const readsBeforeApiKey = mappingReads
-    runtime = createPiRuntime(ctx, { ...config, pi: { centralAuthentication: false } },
-      { mappings, startPi: async () => { throw stop } }, () => {})
-    await assert.rejects(runtime.start(), error => error === stop)
-    assert.deepEqual({ opens, bindings, resolutions, writes }, beforeApiKey, 'API-key admission never opens or reads the auth store or writes a pin')
-    assert.equal(mappingReads, readsBeforeApiKey + 1, 'only startup reads the mapping; API-key admit returns without a read')
-    runtime.dispose()
-  `
-  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
-})
-
 const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
   const pendingChildren = options.pendingChildren ?? new Map()
@@ -251,21 +168,6 @@ test('the Pi child inherits the registry directory so a bare Host launch still a
     if (previous === undefined) delete process.env.PSHERMES_MODEL_CONFIG_DIR
     else process.env.PSHERMES_MODEL_CONFIG_DIR = previous
     h.runtime.dispose()
-  }
-})
-
-test('Pi settings do not misclassify non-central startup failures or expose their diagnostics', async () => {
-  for (const code of ['auth/request-uncertain', 'auth/private-fixture']) {
-    const h = host(undefined, { startFailure: Object.assign(new Error('private transport diagnostic'), { code }) })
-    try {
-      await assert.rejects(h.runtime.start(), { code })
-      const settings = await h.runtime.readSettings()
-      assert.equal(settings.status, 'unavailable')
-      assert.equal(settings.authenticationError, undefined, 'only the central admission boundary reports an authentication hold')
-      assert.equal(settings.recoveryRequired, undefined, 'central uncertainty must not offer native-turn discard')
-      assert.equal(JSON.stringify(settings).includes('private'), false)
-      assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
-    } finally { h.runtime.dispose() }
   }
 })
 
@@ -977,10 +879,10 @@ test('Pi transport preserves Unicode separators and correlates out-of-order resp
   const client = connectPi(child, { timeoutMs: 1000 })
   client.onEvent(event => events.push(event))
   const a = client.request('get_state'); const b = client.request('get_messages'); await tick()
-  child.stdout.write(JSON.stringify({ type: 'response', id: sent[1].id, success: true, data: 'b' }) + '\r\n')
-  const event = JSON.stringify({ type: 'message_update', text: 'a\u2028b\u2029c' }) + '\n'
+  child.stdout.write(`${JSON.stringify({ type: 'response', id: sent[1].id, success: true, data: 'b' })}\r\n`)
+  const event = `${JSON.stringify({ type: 'message_update', text: 'a\u2028b\u2029c' })}\n`
   child.stdout.write(event.slice(0, 12)); child.stdout.write(event.slice(12))
-  child.stdout.write(JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: 'a' }) + '\n')
+  child.stdout.write(`${JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: 'a' })}\n`)
   assert.equal(await a, 'a'); assert.equal(await b, 'b')
   assert.equal(events[0].text, 'a\u2028b\u2029c')
   const pending = client.request('get_state'); child.emit('exit', 1)
@@ -999,7 +901,7 @@ test('Pi accepts large valid RPC records without treating a display budget as na
   const text = 'x'.repeat(16_000_001)
   const line = JSON.stringify({type: 'message_update', text})
   for (let offset = 0; offset < line.length; offset += 64 * 1024) child.stdout.write(line.slice(offset, offset + 64 * 1024))
-  child.stdout.write('\n' + JSON.stringify({type: 'agent_settled'}) + '\n')
+  child.stdout.write(`\n${JSON.stringify({type: 'agent_settled'})}\n`)
   try {
     assert.equal(client.closed, false)
     assert.equal(kills, 0)
@@ -1024,13 +926,13 @@ test('Pi prompt acknowledgement can wait for a long native command while control
   const control = client.request('get_state').catch(error => error)
   try {
     await tick()
-    child.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'question', method: 'confirm' }) + '\n')
+    child.stdout.write(`${JSON.stringify({ type: 'extension_ui_request', id: 'question', method: 'confirm' })}\n`)
     t.mock.timers.tick(86_400_000)
     await tick()
     assert.match((await control).message, /get_state timed out/)
     assert.equal(client.closed, false)
     assert.equal(questions.length, 1)
-    child.stdout.write(JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: { disposition: 'handled' } }) + '\n')
+    child.stdout.write(`${JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: { disposition: 'handled' } })}\n`)
     assert.deepEqual(await prompt, { disposition: 'handled' })
     const interrupted = client.request('prompt', { message: '/other-command' })
     child.emit('exit', 1)
@@ -1053,7 +955,7 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
     mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
     mount: async config => mounted.push(config), respondUI: async (id, input) => { replies.push([id, input]); return true },
   })
-  const post = (path, body) => routes.get('/api/pshermes/pi/' + path).fetch(new Request('http://localhost/api/pshermes/pi/' + path, {
+  const post = (path, body) => routes.get(`/api/pshermes/pi/${path}`).fetch(new Request(`http://localhost/api/pshermes/pi/${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))
   const response = await post('sessions', { workspaceId: 'work' }); assert.equal(response.status, 201)
@@ -1401,67 +1303,6 @@ test('a Pi model change that fails after the native switch still leaves the view
   } finally { h.runtime.dispose() }
 })
 
-test('switching to a managed route closes the child built for the previous route', async () => {
-  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' } })
-  try {
-    await h.runtime.start()
-    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
-      .catch(error => error)
-    // Without a configured registry this test cannot authenticate, but the stale child must be gone.
-    assert.ok(failure instanceof Error, 'the managed route needs credentials this test does not provide')
-    assert.equal(h.client.closed, true, 'a child built for the API-key route is never reused for the managed one')
-    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'openai')
-  } finally { h.runtime.dispose() }
-})
-
-for (const confirmed of [true, false]) test(`Pi auth-changing switch across apply waits for ${confirmed ? 'confirmed' : 'unverifiable'} predecessor exit`, async t => {
-  const f = await applyFixture(t)
-  const verified = [], exit = Promise.withResolvers(), retiring = Promise.withResolvers(), waiting = Promise.withResolvers()
-  const pi = { centralAuthenticationProvider: 'openai' }
-  const waitForApply = f.engine.waitForApply
-  t.mock.method(f.engine, 'waitForApply', () => { waiting.resolve(); return waitForApply() })
-  const h = host(undefined, { pi, applyEngine: f.engine, piSpawnGeneration: () => f.engine.piGeneration,
-    piSpawnVerified: async gen => { verified.push(gen); await f.engine.piSpawnVerified(gen) },
-    closeAndWait: async () => { retiring.resolve(); if (!await exit.promise) throw new Error('unknown exit') } })
-  await h.runtime.start()
-  let apply
-  const updateView = h.mappings.updateView
-  h.mappings.updateView = async (...args) => {
-    await updateView(...args)
-    await setPending(f.directory, 'pi', 'model')
-    apply = f.engine.requestApply()
-    await f.entered
-  }
-  const switching = h.runtime.setModel({ model: 'target', provider: 'openai', efforts: ['off'] })
-  try {
-    await Promise.race([waiting.promise, switching.then(() => assert.fail('switch did not wait for apply'))])
-    // The published replacement route uses an API key; no real credentials needed at spawn.
-    delete pi.centralAuthenticationProvider
-    f.release()
-    assert.equal((await apply).ok, true)
-    await Promise.race([retiring.promise, switching.then(() => assert.fail('replacement ran without confirmed exit'))])
-    assert.equal(h.starts(), 1)
-    assert.deepEqual(verified, [0])
-    assert.equal((await readPending(f.directory)).holds.pi, 'model')
-    exit.resolve(confirmed)
-    if (confirmed) {
-      assert.equal((await switching).model, 'target')
-      assert.equal(h.starts(), 2)
-      assert.deepEqual(verified, [0, 1])
-      assert.equal((await readPending(f.directory)).holds.pi, 'none')
-    } else {
-      await assert.rejects(switching, /Pi child exit could not be verified/)
-      assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
-      await assert.rejects(h.submit(), /recovery required/)
-      pi.centralAuthenticationProvider = 'openai'
-      await assert.rejects(h.runtime.setModel({ model: 'glm', provider: 'river' }), /recovery is required/)
-      assert.equal(h.starts(), 1)
-      assert.deepEqual(verified, [0])
-      assert.equal((await readPending(f.directory)).holds.pi, 'model')
-    }
-  } finally { f.release(); exit.resolve(false); await switching.catch(() => {}); h.runtime.dispose() }
-})
-
 test('a managed-route restart already holds a target-valid effort, never the replaced model’s', async () => {
   const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, rejectEffortFor: ['gpt-6.1-sol'] })
   try {
@@ -1488,24 +1329,6 @@ test('a managed-route restart accepts the history its own switch already changed
     assert.equal(h.shared.native.at(-1).type, 'model_change')
   } finally { h.runtime.dispose() }
 })
-
-test('a failed managed-route admission is recoverable instead of poisoning every later call', async () => {
-  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' } })
-  try {
-    await h.runtime.start()
-    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
-      .catch(error => error)
-    // No registry is configured, so the managed child can never be admitted here.
-    assert.ok(failure instanceof Error)
-    const settings = await h.runtime.readSettings()
-    assert.equal(settings.status, 'unavailable', 'the owner sees the failed admission')
-    // Switching back to the route the child can start must work without a reload.
-    const back = await h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }).catch(error => error)
-    assert.equal(back?.model, 'glm-air', String(back?.message ?? ''))
-    assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
-  } finally { h.runtime.dispose() }
-})
-
 
 test('a history mismatch is not repairable by only changing the route', async () => {
   // The guard requires send()'s failure: a native edit after a settled turn.
@@ -1871,64 +1694,6 @@ test('Pi refuses replacement after unconfirmed startup cleanup until process ter
   } finally { h.runtime.dispose() }
 })
 
-test('Pi startup recovers through settings when apply switches API-key admission to managed authentication', async () => {
-  const program = `
-    import assert from 'node:assert/strict'
-    import { mock } from 'node:test'
-    import { queuedMappings } from ${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)}
-    const identity = { clientId: 'private-client', subject: 'private-subject' }
-    const binding = { ...identity, generation: 'auth-generation', registrationId: 'private-registration' }
-    mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
-      createCentralAuth: async () => ({ binding: async () => binding,
-        resolve: async () => ({ generation: binding.generation, registrationId: binding.registrationId,
-          accessToken: 'private-token', epoch: 0, expiresAt: Date.now() + 3600000 }) }),
-    } })
-    const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
-    const { authError } = await import(${JSON.stringify(new URL('../src/central-auth-store.js', import.meta.url).href)})
-    let generation = 0, saved
-    let pi = { centralAuthentication: false, environment: { KEY: 'old-private-token' } }
-    const entered = Promise.withResolvers(), release = Promise.withResolvers(), spawned = [], verified = []
-    const mappings = queuedMappings({ get: () => saved, put: async (_id, value) => { saved = structuredClone(value) } })
-    const runtime = createPiRuntime({ sessions: { get: () => ({ header: { cwd: '/private-work' } }) },
-      sessionQuery: { readSession: async () => { entered.resolve(); await release.promise; return { events: [] } } } },
-      { sessionId: 'fixture-session', modelRegistryDir: '/private-registry', efforts: ['off'],
-        modelRoute: { provider: 'openai', model: 'fixture' }, get pi() { return pi } },
-      { mappings, piSpawnGeneration: () => generation, piSpawnVerified: async value => verified.push(value),
-        startPi: async args => {
-          spawned.push(args)
-          if (args.centralAuthentication && !args.environment.PSHERMES_PI_EXPECTED_IDENTITY) throw authError('account-changed')
-          return { close() {}, request: async type => {
-            if (type === 'get_state') return { sessionId: saved.storedId, model: { provider: 'openai', id: 'fixture' }, thinkingLevel: 'off' }
-            if (type === 'get_entries') return { entries: [], leafId: null }
-          } }
-        } }, () => {})
-    try {
-      const opening = runtime.start()
-      await entered.promise
-      pi = { centralAuthentication: true, environment: { CURRENT: 'managed' } }
-      generation++
-      release.resolve()
-      let refusal
-      await assert.rejects(opening, error => { refusal = error; return true })
-      await runtime.readSettings()
-      await runtime.start()
-      assert.equal((await runtime.readSettings()).status, 'ready', 'settings must retry rather than retain a rejected current-generation opening')
-      assert.equal(refusal.message, 'Pi configuration changed during startup; retry on the current configuration')
-      assert.equal(spawned.length, 1, 'the incoherent attempt must be refused before spawning')
-      assert.equal(spawned[0].centralAuthentication, true)
-      assert.deepEqual(JSON.parse(spawned[0].environment.PSHERMES_PI_EXPECTED_IDENTITY), identity)
-      assert.equal(spawned[0].environment.CURRENT, 'managed')
-      assert.equal(spawned[0].environment.KEY, undefined)
-      assert.deepEqual(saved.accountIdentity, identity)
-      assert.deepEqual(verified, [generation])
-      for (const secret of [...Object.values(identity), binding.registrationId, 'private-token', '/private-registry']) {
-        assert.equal(JSON.stringify({ message: refusal.message, stack: refusal.stack }).includes(secret), false)
-      }
-    } finally { release.resolve(); runtime.dispose() }
-  `
-  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
-})
-
 test('Pi keeps an unchanged-generation warm child for ordinary turns', async () => {
   const verified = []
   const h = host(undefined, { piSpawnGeneration: () => 1,
@@ -1970,76 +1735,6 @@ test('Pi never reports activation when spawn identity verification fails', async
     piSpawnVerified: async () => assert.fail('unverified child must not clear a hold') })
   try { await assert.rejects(h.runtime.start(), /identity/) }
   finally { h.runtime.dispose() }
-})
-
-test('Pi submission owns deferred image preparation before a managed model switch', async () => {
-  const program = `
-    import assert from 'node:assert/strict'
-    import { mock } from 'node:test'
-    import { queuedMappings } from ${JSON.stringify(new URL('../fixtures/queued-mappings.mjs', import.meta.url).href)}
-    let current = { clientId: 'private-client', subject: 'private-A', registrationId: 'private-registration', generation: 'first' }
-    let resolutions = 0
-    mock.module(${JSON.stringify(new URL('../src/central-auth.js', import.meta.url).href)}, { namedExports: {
-      createCentralAuth: async () => ({ binding: async () => ({ ...current }), resolve: async () => {
-        resolutions++
-        return { generation: current.generation, registrationId: current.registrationId,
-          accessToken: 'private-access', epoch: 0, expiresAt: Date.now() + 3600000 }
-      } }),
-    } })
-    const { createPiRuntime } = await import(${JSON.stringify(new URL('../src/pi-runtime.js', import.meta.url).href)})
-    let saved, view = { cwd: '/work' }, model = { id: 'original', provider: 'api-key' }, prompts = 0
-    const pins = [], requests = []
-    let retirements = 0
-    const mappings = queuedMappings({ get: () => saved,
-      put: async (_id, value) => { saved = structuredClone(value); pins.push(saved.accountIdentity) },
-      views: () => [['session', view]], rememberView: async (_id, value) => { view = value } })
-    const entered = Promise.withResolvers(), release = Promise.withResolvers()
-    const ctx = { sessions: { get: () => ({ header: { cwd: '/work' }, append() {} }), flush: async () => {} },
-      sessionQuery: { readSession: async () => ({ events: [] }) },
-      attachments: { readImage: async () => { entered.resolve(); await release.promise; return { data: new Uint8Array([1]) } } } }
-    const config = { sessionId: 'session', modelRegistryDir: '/private-registry', efforts: ['off'],
-      modelRoute: { provider: 'api-key', model: 'original', reasoningEffort: 'off' }, pi: { centralAuthenticationProvider: 'openai' } }
-    const deps = { mappings, startPi: async () => ({ close() {}, closeAndWait: async () => { retirements++ }, onEvent: () => () => {}, request: async (type, args) => {
-      requests.push(type)
-      if (type === 'get_state') return { sessionId: saved.storedId, model, thinkingLevel: 'off' }
-      if (type === 'get_entries') return { entries: [], leafId: null }
-      if (type === 'set_model') model = { id: args.modelId, provider: args.provider }
-      if (type === 'prompt') { prompts++; return { disposition: 'handled' } }
-    } }) }
-    let runtime = createPiRuntime(ctx, config, deps, () => {})
-    await runtime.start()
-    const submission = runtime.submit({ content: [{ type: 'text', text: 'hello' },
-      { type: 'image', attachment: { bytes: 1, mediaType: 'image/png', attachmentId: 'image' } }] })
-    const target = { provider: 'openai', model: 'managed', reasoningEffort: 'off', efforts: ['off'] }
-    try {
-      await entered.promise
-      await assert.rejects(runtime.setModel(target), /busy/)
-      assert.equal(requests.includes('set_model'), false)
-      release.resolve()
-      await submission
-      await runtime.setModel(target)
-      assert.equal(retirements, 1)
-      const identity = { clientId: current.clientId, subject: current.subject }
-      assert.deepEqual(saved.accountIdentity, identity)
-      const pinned = pins.findIndex(pin => pin !== undefined)
-      assert(pinned >= 0)
-      for (const pin of pins.slice(pinned)) assert.deepEqual(pin, identity)
-      runtime.dispose()
-      current = { ...current, subject: 'private-B', generation: 'second' }
-      runtime = createPiRuntime(ctx, config, deps, () => {})
-      const before = { resolutions, prompts, writes: pins.length }
-      await assert.rejects(runtime.submit({ content: [{ type: 'text', text: 'refused' }] }), error => {
-        assert.equal(error.code, 'auth/account-changed')
-        assert.equal(error.message, 'The signed-in account changed. Start an explicit new session to continue.')
-        const output = JSON.stringify({ ...error, message: error.message, stack: error.stack })
-        for (const secret of [identity.clientId, identity.subject, current.subject, current.registrationId, '/private-registry']) assert.equal(output.includes(secret), false)
-        return true
-      })
-      assert.deepEqual({ resolutions, prompts, writes: pins.length }, before)
-      assert.deepEqual(saved.accountIdentity, identity)
-    } finally { release.resolve(); await submission.catch(() => {}); runtime.dispose() }
-  `
-  await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', program], { timeout: 30000 })
 })
 
 for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-during-image']) test(`Pi releases submission ownership after ${failure}`, async () => {

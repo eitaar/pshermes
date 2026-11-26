@@ -371,7 +371,9 @@ export async function prepareModelConfiguration(requested) {
       return [harness, declared]
     }
     return [harness, { provider: localNativeProvider(harness), model: registry.defaults[harness],
-      definition: declared?.definition ?? localProvider, capabilities: declared?.capabilities, reasoning: declared?.reasoning }]
+      // The harness talks to the loopback, never to the upstream the model was declared on: only the
+      // capabilities and effort levels come from the declaration.
+      definition: localProvider, capabilities: declared?.capabilities, reasoning: declared?.reasoning }]
   }))
   // Hermes cannot offer an effort it cannot name, so an undeclared default keeps the native level.
   const piEffort = defaults.pi.reasoning === undefined ? undefined

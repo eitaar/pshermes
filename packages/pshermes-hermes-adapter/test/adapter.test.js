@@ -24,7 +24,7 @@ for (const uncertain of [false, true]) {
       assert.equal(await readFile(/^- (.+)$/m.exec(prompt)[1], 'utf8'), 'keep')
       assert.equal(h.requests.filter(({ method }) => method === 'prompt.submit').length, 1, 'no automatic resend')
     } finally {
-      h.cleanup.forEach(dispose => dispose())
+      for (const dispose of h.cleanup) dispose()
       if (previous === undefined) delete process.env.PSHERMES_UPLOADS_DIR
       else process.env.PSHERMES_UPLOADS_DIR = previous
       await rm(root, { recursive: true, force: true })
@@ -125,7 +125,7 @@ test('a turn whose Hermes backend exits is released instead of blocking the sess
     pending.then(() => 'resolved', error => error.message),
     new Promise(resolve => setTimeout(() => resolve('still waiting'), 7000)),
   ])
-  h.cleanup.forEach(dispose => dispose())
+  for (const dispose of h.cleanup) dispose()
   assert.match(String(outcome), /backend exited/)
 })
 
@@ -254,7 +254,7 @@ test('concurrent submissions are refused and teardown settles an active prefix',
   await new Promise(setImmediate)
   await assert.rejects(listeners[0](attemptFor('overlap')), /already running/)
   publish('message.delta', { text: 'before teardown' })
-  cleanup.forEach(dispose => dispose())
+  for (const dispose of cleanup) dispose()
   await rejected
   assert.equal(events.at(-1).data.reason.kind, 'error')
   assert.equal(frames.at(-1).type, 'end')
@@ -280,7 +280,7 @@ test('Hermes keeps long and silent turns alive until native completion', async t
     await pending
     assert.equal(events.at(-1).data.reason.kind, 'completed')
     assert.equal(events.find(e => e.type === 'assistant/message').data.message.content[0].text, 'long task completed')
-  } finally { cleanup.forEach(dispose => dispose()); await pending.catch(() => {}) }
+  } finally { for (const dispose of cleanup) dispose(); await pending.catch(() => {}) }
 })
 
 test('a rejected final append abandons the live attempt but still closes the turn', async () => {
@@ -477,13 +477,6 @@ test('another session is ignored', async () => {
 test('a native Agent on the target session is refused', async () => {
   const { listeners } = harness({ nativeAgent: { id: sessionId } })
   await assert.rejects(listeners[0](attemptFor('x')), /native Agent/)
-})
-
-test('only a ChatGPT entry depends on the managed registration', async () => {
-  const { needsManagedAuthentication } = await import('../src/index.js')
-  assert.equal(needsManagedAuthentication({ definition: { auth: 'chatgpt' } }), true)
-  assert.equal(needsManagedAuthentication({ definition: { auth: 'api-key' } }), false)
-  assert.equal(needsManagedAuthentication(undefined), false)
 })
 
 test('the seat pins the registry default instead of the native one', async () => {
