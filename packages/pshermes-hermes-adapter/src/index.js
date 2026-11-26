@@ -18,7 +18,8 @@ import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration } from './model-configuration.js'
-import { localPickerEntry, ownedGroup, ownedGroupName } from './local-model-capabilities.js'
+import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from './local-model-capabilities.js'
+import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
 const grouped = (entry, native) => {
   const provider = ownedGroup(native, entry.model)
@@ -304,7 +305,10 @@ export async function apply(ctx, initialConfig = {}) {
       return [...catalog.filter(entry => entry.provider !== namespace),
         ...ids.map(row => {
           const model = row.id ?? row
-          return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }), namespace)
+          // Hermes speaks one protocol per provider row; a connection's Chat Completions models
+          // are sent through the companion row, never through the Responses default.
+          const native = siwcName(model) ? namespace : namespace + CHAT_ROW
+          return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }), native)
         })]
     },
     getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),

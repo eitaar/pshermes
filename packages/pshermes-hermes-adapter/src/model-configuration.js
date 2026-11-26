@@ -3,7 +3,7 @@ import { isAbsolute, join, dirname, resolve } from 'node:path'
 import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { stagePrivateFile } from './private-file.js'
-import { defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
+import { CHAT_ROW, LOCAL, defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
 import { dshAccessReference } from './dsh-auth.js'
 import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 
@@ -199,6 +199,12 @@ function assignments(entries, harness, options = {}) {
       // a named key_cmd is the documented way to do that, so no provider plugin is needed.
       const keyCommand = definition.auth === 'chatgpt' ? options.keyCommand?.(entry) ?? '' : ''
       for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: hermesUrl, base_url: hermesUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: keyCommand, enabled: true, discover_models: false })) add([...prefix, key], value)
+      // One Hermes provider row speaks one protocol. The local provider serves Chat Completions
+      // for API-key connections beside the Responses default, so it needs a second row.
+      if (LOCAL.test(hermesUrl) && protocols[definition.api] === protocols['openai-responses']) {
+        const companion = [provider.slice('custom:'.length) + CHAT_ROW]
+        for (const [key, value] of Object.entries({ name: companion[0], api: hermesUrl, base_url: hermesUrl, transport: protocols['openai-completions'], api_mode: protocols['openai-completions'], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...['providers', ...companion, key]], value)
+      }
     } else {
       for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api,
         apiKeyEnv: definition.auth === 'chatgpt' ? dshAccessReference : definition.apiKeyEnv })) add([...prefix, key], value)
@@ -433,7 +439,11 @@ export async function prepareModelConfiguration(directory) {
   if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
   // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
   const nativeHermesEntries = entries.hermes
-  const managedHermesProviders = new Set(nativeHermesEntries.map(entry => entry.provider.slice('custom:'.length)))
+  const managedHermesProviders = new Set(nativeHermesEntries.flatMap(entry => {
+    const name = entry.provider.slice('custom:'.length)
+    return LOCAL.test(entry.definition?.baseUrl ?? '') && protocols[entry.definition?.api] === protocols['openai-responses']
+      ? [name, name + CHAT_ROW] : [name]
+  }))
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
   for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {

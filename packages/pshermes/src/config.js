@@ -3,7 +3,7 @@
 // and which models are chat-capable. Kept deliberately close to models.yml vocabulary.
 
 import { readFile } from 'node:fs/promises'
-import { loadAddedConnections } from './saved-connections.js'
+import { levels, loadAddedConnections } from './saved-connections.js'
 import { randomBytes } from 'node:crypto'
 import { parse } from 'yaml'
 import { siwcBase } from './siwc-bridge.js'
@@ -51,7 +51,13 @@ export async function loadConfig(file) {
       connections[id] = { id, baseUrl: siwcBase, auth: 'siwc' }
     } else if (typeof auth === 'undefined' || auth === 'api-key') {
       if (!entry.apiKeyEnv) throw configError(`connections.${id}: apiKeyEnv is required when auth is api-key`)
-      connections[id] = { id, baseUrl: url.origin + (url.pathname.replace(/\/$/, '')), auth: 'api-key', apiKey: readEnv(entry.apiKeyEnv) }
+      const reasoningLevels = entry.reasoningLevels
+      if (reasoningLevels !== undefined && (!Array.isArray(reasoningLevels) || !reasoningLevels.length
+        || new Set(reasoningLevels).size !== reasoningLevels.length || !reasoningLevels.every(level => levels.includes(level)))) {
+        throw configError(`connections.${id}.reasoningLevels must list known efforts`)
+      }
+      connections[id] = { id, baseUrl: url.origin + (url.pathname.replace(/\/$/, '')), auth: 'api-key', apiKey: readEnv(entry.apiKeyEnv),
+        ...(reasoningLevels ? { reasoningLevels } : {}) }
     } else {
       throw configError(`connections.${id}.auth must be "siwc" or "api-key"`)
     }

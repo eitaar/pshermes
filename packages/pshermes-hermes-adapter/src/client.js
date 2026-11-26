@@ -263,7 +263,11 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         if (submitting.current) return
         const form = event.currentTarget
-        const body = JSON.stringify(Object.fromEntries(new FormData(form)))
+        const fields = Object.fromEntries(new FormData(form))
+        // Optional: an upstream listing that declares no efforts leaves the picker without them.
+        const levels = String(fields.reasoningLevels ?? '').split(',').map(level => level.trim()).filter(Boolean)
+        delete fields.reasoningLevels
+        const body = JSON.stringify({ ...fields, ...(levels.length ? { reasoningLevels: levels } : {}) })
         form.elements.apiKey.value = ''
         submitting.current = true
         setSaving(true); setMessage('')
@@ -286,8 +290,8 @@ window.__ModuleLoader__.load({
         jsx('summary', { children: 'プロバイダを追加' }),
         jsxs('form', { onSubmit: submit, children: [
           jsx('p', { children: 'OpenAI 互換 API の接続先を追加します。API キーはこの接続先にだけ送信されます。' }),
-          ...[['id','接続名','text'], ['baseUrl','Base URL','url'], ['apiKey','API キー','password']].map(([name,label,type]) =>
-            jsx('p', { children: jsxs('label', { children: [label, ' ', jsx('input', { name, type, required:true, disabled:saving,
+          ...[['id','接続名','text'], ['baseUrl','Base URL','url'], ['apiKey','API キー','password'], ['reasoningLevels','推論レベル（任意、例: low,high）','text']].map(([name,label,type]) =>
+            jsx('p', { children: jsxs('label', { children: [label, ' ', jsx('input', { name, type, required:name !== 'reasoningLevels', disabled:saving,
               autoComplete:'off', ...(name === 'id' ? { pattern:'[a-z0-9][a-z0-9_\\\\-]{0,63}', title:'小文字の英数字・ハイフン・アンダースコア' } : {}) })] }) }, name)),
           jsx('button', { type:'submit', disabled:saving, children:saving ? '登録中…' : '登録' }),
           jsx('p', { role:'status', children:message }),

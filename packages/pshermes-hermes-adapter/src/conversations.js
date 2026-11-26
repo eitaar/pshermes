@@ -15,8 +15,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   // The harness decides which models it can run; there is no model-to-harness routing table.
   // The same wire model may reach one harness through several providers, so the provider belongs
   // to the identity: a model alone is only usable when exactly one entry serves it.
-  const routeFor = (model, provider, entries = getCatalog()) => {
-    const matches = entries.filter(entry => entry.model === model && (provider === undefined || entry.provider === provider))
+  const routeFor = (model, provider, entries = getCatalog(), native = false) => {
+    const matches = entries.filter(entry => entry.model === model && (provider === undefined
+      || (native ? entry.nativeProvider ?? entry.provider : entry.provider) === provider))
     return matches.length === 1 ? matches[0] : undefined
   }
   const sessionCatalog = async (id, refresh = false) => {
@@ -59,10 +60,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     if (modelRoute && !manual) mode = harness === 'pi' ? 'model-pi' : 'model'
     // Both harnesses pin the registry default for a new view: the native config's own
     // default belongs to the user and must not decide what a pshermes conversation talks to.
-    modelRoute ??= defaultRoute()
+    const route = modelRoute ?? defaultRoute()
     const sessionId = `session-pshermes-${mode}-${randomUUID()}`
-    await mappings.rememberView(sessionId, { cwd, ...(modelRoute ? { modelRoute } : {}) })
-    await attach(sessionId, cwd, modelRoute)
+    await mappings.rememberView(sessionId, { cwd, ...(route ? { modelRoute: route } : {}) })
+    await attach(sessionId, cwd, route)
     return { sessionId }
   }
   ctx.effect(() => ctx.connection.fetch.register({
@@ -161,10 +162,11 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       // The view's own model decides which efforts this harness accepts.
       const entries = view?.modelRoute ? await sessionCatalog(input.sessionId) : []
       if (!entries) return unavailableCatalog()
-      const route = view?.modelRoute && routeFor(view.modelRoute.model, view.modelRoute.provider, entries)
+      const route = view?.modelRoute && typeof view.modelRoute.provider === 'string'
+        ? routeFor(view.modelRoute.model, view.modelRoute.provider, entries, true) : undefined
       if (!input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => !['sessionId', 'reasoningEffort'].includes(key))
-        || !view || route === undefined || route.provider !== view.modelRoute.provider
+        || !view || route === undefined
         || !route.reasoning?.efforts.length
         || (input.reasoningEffort !== undefined && !route.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
         return Response.json({ error: `Choose an available ${harness} view and configured effort` }, { status: 400, headers })
@@ -215,7 +217,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
           confirmExpensive: input.confirmExpensive === true })
         if (!selected) throw new Error(`${harness} view is unavailable`)
-        return Response.json({ selected }, { headers })
+        return Response.json({ selected: { ...selected, provider: entry.provider } }, { headers })
       } catch (error) {
         // Hermes asks before an expensive model; that answer is a refusal, not a switch.
         if (error?.code === 'pshermes/model-confirm') {

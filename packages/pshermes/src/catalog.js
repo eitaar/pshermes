@@ -21,7 +21,8 @@ export function createCatalog({ connections, siwc, transport }) {
     const prefix = registrationId ? `${connection.id}@${registrationId}` : connection.id
     const models = new Map()
     for (const { model, endpoints, levels } of result.candidates) {
-      if (model) models.set(model, { id: `${prefix}/${model}`, model, ...(registrationId && levels ? { levels } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? ['/v1/chat/completions'] })
+      const declared = registrationId ? levels : levels ?? connection.reasoningLevels
+      if (model) models.set(model, { id: `${prefix}/${model}`, model, ...(declared ? { levels: declared } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? ['/v1/chat/completions'] })
     }
     return { models: [...models.values()], registrationId, confirmedAt: Date.now(), failure: null }
   }

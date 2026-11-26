@@ -1,4 +1,7 @@
 export const harnesses = ['pi', 'hermes', 'dsh']
+// The local provider serves both protocols on one endpoint; Hermes needs one row per protocol.
+export const CHAT_ROW = '-chat'
+export const LOCAL = /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/
 export const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 export const protocols = {
   'openai-completions': 'chat_completions',

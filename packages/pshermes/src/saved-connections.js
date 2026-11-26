@@ -4,22 +4,30 @@ import { stagePrivateFile } from '@pshermes/hermes-adapter/private-file'
 
 const prefix = file => `.${basename(file)}.connection-`
 const invalid = () => new Error('Invalid saved provider connection')
+// Upstream listings rarely declare efforts for API-key catalogs; the owner may state them once.
+export const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const stated = value => value === undefined
+  || (Array.isArray(value) && value.length > 0 && value.length <= levels.length
+    && new Set(value).size === value.length && value.every(level => levels.includes(level)))
 
 export function validateConnection(input, ...reservedKeys) {
-  if (!input || Object.keys(input).sort().join() !== 'apiKey,baseUrl,id') throw invalid()
-  const { id, baseUrl, apiKey } = input
+  if (!input || !['apiKey,baseUrl,id', 'apiKey,baseUrl,id,reasoningLevels'].includes(Object.keys(input).sort().join())) throw invalid()
+  const { id, baseUrl, apiKey, reasoningLevels } = input
+  if (!stated(reasoningLevels)) throw invalid()
   if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) || ['constructor','prototype'].includes(id)) throw invalid()
   if (typeof apiKey !== 'string' || !/^[!-~]{1,8192}$/.test(apiKey) || reservedKeys.includes(apiKey)) throw invalid()
   if (typeof baseUrl !== 'string' || baseUrl.length > 2048) throw invalid()
   const url = new URL(baseUrl)
   if (url.username || url.password || url.hash || url.search || !(url.protocol === 'https:' ||
     (url.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(url.hostname)))) throw invalid()
-  return { id, baseUrl: url.href.replace(/\/$/, ''), apiKey, auth: 'api-key' }
+  return { id, baseUrl: url.href.replace(/\/$/, ''), apiKey, auth: 'api-key',
+    ...(reasoningLevels === undefined ? {} : { reasoningLevels }) }
 }
 
-export async function saveConnection(file, { id, baseUrl, apiKey }) {
+export async function saveConnection(file, { id, baseUrl, apiKey, reasoningLevels }) {
   const target = join(dirname(file), `${prefix(file)}${id}.json`)
-  const tmp = await stagePrivateFile(target, JSON.stringify({ id, baseUrl, apiKey }))
+  const tmp = await stagePrivateFile(target, JSON.stringify({ id, baseUrl, apiKey,
+    ...(reasoningLevels === undefined ? {} : { reasoningLevels }) }))
   // A hard link publishes the already-private file atomically and refuses an existing name.
   try { await link(tmp, target) } finally { await rm(tmp, { force: true }) }
 }

@@ -562,9 +562,8 @@ test('Pi effort changes cannot bless divergent history or bypass the recovery ga
   h.runtime.dispose()
 })
 
-test('selecting a discovered effort rebinds a stale SIWC model in the same Pi session', async () => {
+for (const model of ['plan@registration/a', 'cmdc/deepseek-v4.1-flash']) test(`selecting a discovered effort rebinds ${model} in the same Pi session`, async () => {
   const h = host(undefined, { pi: { localModels: true }, setModelAddsEntry: true })
-  const model = 'plan@registration/a'
   try {
     await h.runtime.start()
     await h.runtime.setModel({ model, provider: 'pshermes', efforts: ['off'] })

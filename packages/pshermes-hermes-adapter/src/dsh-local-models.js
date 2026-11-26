@@ -26,7 +26,7 @@ function descriptor(row, baseUrl, entry, defaults) {
     name: planModel(row.id)?.slice('openai/'.length) ?? entry?.name ?? row.id.slice(row.id.indexOf('/') + 1),
     ...(reasoning ? { thinkingLevelMap: Object.fromEntries(thinkingLevels
       .filter(level => efforts[level] !== null).map(level => [level, efforts[level] ?? null])) } : {}),
-    ...(planModel(row.id) ? nativeThinking(catalogLevels(row.supported_reasoning_levels)) : {}),
+    ...nativeThinking(catalogLevels(row.supported_reasoning_levels)),
     input: caps?.input ?? defaults.defaultInput, contextWindow: caps?.contextWindow ?? defaults.defaultContextWindow,
     maxTokens: caps?.maxTokens ?? defaults.defaultMaxTokens,
   }

@@ -449,6 +449,29 @@ test('the Hermes picker serves a provider-scoped live catalog to every owned vie
   assert.equal(select.status, 200, 'a live model is selectable against the session catalog')
 })
 
+test('a grouped Hermes model stays selected in the picker and accepts a configured effort', async t => {
+  const model = 'fixture/deepseek-v4.1-flash'
+  const nativeProvider = 'custom:pshermes-chat'
+  const provider = 'custom:pshermes-chat-fixture'
+  const catalog = [{ model, provider, nativeProvider, reasoning: { efforts: [{ id: 'high' }] } }]
+  const calls = []
+  const h = await host({ catalog, saved: [['left', { cwd: '/work', modelRoute: { model, provider: nativeProvider } }]],
+    setModel: async (_id, selection) => { calls.push(selection.provider); return { model, provider: selection.provider } },
+    setReasoning: async (id, effort, levels) => { calls.push([id, effort, levels]); return { reasoningEffort: effort } },
+  })
+  t.after(h.disposeAll)
+  const post = (path, body) => h.routes.get(`/api/pshermes/hermes/${path}`).fetch(new Request(`http://localhost/${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: 'left', ...body }),
+  }))
+  const selected = await post('model', { model, provider })
+  const effort = await post('reasoning', { reasoningEffort: 'high' })
+  assert.equal(selected.status, 200)
+  assert.deepEqual(await selected.json(), { selected: { model, provider } })
+  assert.equal(effort.status, 200)
+  assert.deepEqual(await effort.json(), { reasoningEffort: 'high' })
+  assert.deepEqual(calls, [nativeProvider, ['left', 'high', ['high']]])
+})
+
 test('a model change reports busy, unconfirmed and unverified harness answers distinctly', async () => {
   const answers = [
     [{ code: 'pshermes/model-confirm', message: 'This model is expensive' }, 409, /expensive/],

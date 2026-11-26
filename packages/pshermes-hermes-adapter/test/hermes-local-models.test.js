@@ -17,7 +17,7 @@ async function providerHome(t, { port, key = 'host-control-key', models = [], st
   const server = createServer((req, res) => {
     assert.equal(req.url, '/v1/models')
     res.writeHead(status, { 'content-type': 'application/json' })
-      .end(JSON.stringify({ data: models.map(row => ({ id: row, supported_endpoints: ['/v1/responses'] })) }))
+      .end(JSON.stringify({ data: models.map(row => typeof row === 'string' ? { id: row, supported_endpoints: ['/v1/responses'] } : row) }))
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -39,6 +39,15 @@ test('the Hermes live listing keeps the last verified models across a transient 
     JSON.stringify({ port: 1, key: 'k'.repeat(43) }))
   assert.deepEqual(await listing.read(false), ['fixture/a', 'fixture/b'], 'an unreachable refresh kept the last verified listing')
   assert.deepEqual(await listing.read(true), ['fixture/a', 'fixture/b'], 'the failed refresh still reports the last verified listing')
+})
+
+test('the Hermes live listing keeps advertised efforts for API-key models', async t => {
+  const id = 'fixture/deepseek-v4.1-flash'
+  const { directory, url } = await providerHome(t, { models: [{ id, supported_endpoints: ['/v1/chat/completions'],
+    supported_reasoning_levels: ['low', 'medium', 'high'] }] })
+  await writeFile(join(directory, '.pshermes-provider-host.json'), JSON.stringify({ port: url, key: 'k'.repeat(43) }))
+  const listing = createHermesLocalModels({ directory, inferenceKey: 'fixture-inference-key' })
+  assert.deepEqual(await listing.read(true), [{ id, levels: ['low', 'medium', 'high'] }])
 })
 
 test('the listing stays undefined when no local provider is configured', async () => {

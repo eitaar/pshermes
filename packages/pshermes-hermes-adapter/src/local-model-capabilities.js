@@ -33,6 +33,9 @@ export function nativeThinking(levels) {
 export function localPickerEntry(row, entry) {
   const model = typeof row === 'string' ? row : row.id
   const displayName = siwcName(model)
-  if (!displayName) return entry
-  return { ...entry, displayName, ...(row.levels ? { reasoning: { efforts: row.levels.map(id => ({ id, name:id[0].toUpperCase()+id.slice(1) })) } } : {}) }
+  const efforts = typeof row === 'object' && row.levels
+    ? { reasoning: { efforts: row.levels.map(id => ({ id, name: id === 'none' ? 'Off' : id[0].toUpperCase()+id.slice(1) })) } }
+    : {}
+  if (!displayName) return { ...entry, ...efforts }
+  return { ...entry, displayName, ...efforts }
 }

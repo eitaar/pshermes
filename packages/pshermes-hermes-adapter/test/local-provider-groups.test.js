@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { registerLocalSender } from '../src/dsh-local-models.js'
 import { localProvider, localProviderName, ownedGroup, ownedGroupName, ownedNative } from '../src/local-model-capabilities.js'
 
 test('API-key connections get their own picker group; SIWC keeps the shared one', () => {
@@ -9,6 +10,27 @@ test('API-key connections get their own picker group; SIWC keeps the shared one'
   assert.equal(localProvider('noseparator'), 'pshermes')
   assert.equal(localProviderName('pshermes-openai'), 'openai')
   assert.equal(localProviderName('pshermes'), 'pshermes')
+})
+
+test('the native dsh adapter exposes all six declared Chat Completions efforts', { skip: !process.env.PSHERMES_DSH_ENTRY }, async t => {
+  const cleanup = []
+  t.after(() => cleanup.reverse().forEach(dispose => dispose()))
+  let adapter
+  const ctx = {
+    llm: { registerAdapter(_ids, value) { adapter = value; return Object.assign(() => {}, { replace() {} }) } },
+    effect(fn) { cleanup.push(fn()) }, emit() {},
+  }
+  const id = 'cmdc/deepseek/deepseek-v4.1-flash'
+  const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  const refresh = await registerLocalSender(ctx, { entries: [], inferenceKey: 'fixture-key' }, async () => ({
+    baseURL: 'http://127.0.0.1:1/v1', data: [{ id, supported_endpoints: ['/v1/chat/completions'], supported_reasoning_levels: efforts },
+      { id: 'cmdc/plain', supported_endpoints: ['/v1/chat/completions'] }],
+  }), process.env.PSHERMES_DSH_ENTRY)
+  await refresh()
+  const resolved = await adapter.resolveModel('pshermes-cmdc', id)
+  assert.equal(resolved.name, 'deepseek/deepseek-v4.1-flash')
+  assert.deepEqual(resolved.reasoning?.efforts.map(({ id }) => id), efforts)
+  assert.equal((await adapter.resolveModel('pshermes-cmdc', 'cmdc/plain')).reasoning, undefined)
 })
 
 test('owned Pi/Hermes catalogs group by connection while the harness keeps its native provider', () => {

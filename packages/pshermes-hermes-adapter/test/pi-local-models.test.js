@@ -52,6 +52,11 @@ test('opted-in Pi refresh keeps exact protocols and only retains verified models
   status = 200
   assert.deepEqual(await read(true, 'https://not-local.invalid/v1'), [])
   assert.equal(requests, 4)
+  const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  data = [{ ...listed('con/flash', '/v1/chat/completions'), supported_reasoning_levels: levels }]
+  const [flash] = await read()
+  assert.equal(flash.reasoning, true)
+  assert.deepEqual(flash.thinkingLevelMap, { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' })
   data = [{...listed('plan@r/a', '/v1/responses'), supported_reasoning_levels: ['low','high','max']}]
   const [plan] = await read()
   assert.equal(plan.id, 'plan@r/a')
@@ -59,7 +64,7 @@ test('opted-in Pi refresh keeps exact protocols and only retains verified models
   assert.equal(plan.reasoning, true)
   assert.deepEqual(plan.thinkingLevelMap, { off:null, minimal:null, low:'low', medium:null, high:'high', xhigh:null, max:'max' })
   await t.test('native Pi Responses serializes the qualified ID and selected effort, not the display name', { skip: !process.env.PSHERMES_PI_CLI }, async () => {
-    const dist = resolve(process.env.PSHERMES_PI_CLI, '../../../../pi-ai/dist')
+    const dist = resolve(process.env.PSHERMES_PI_CLI, '../../../pi-ai/dist')
     const { streamSimple } = await import(pathToFileURL(resolve(dist, 'api/openai-responses.js')))
     const { normalizeContext } = await import(pathToFileURL(resolve(dist, 'index.js')))
     const requests = []

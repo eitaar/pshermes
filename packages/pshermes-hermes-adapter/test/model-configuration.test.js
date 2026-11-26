@@ -288,6 +288,23 @@ test('one provider projects both models to every harness independently of their 
   assert.deepEqual(dsh.find(row => row.id === 'llm-pi-ai'), parse(output(first, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai'))
 })
 
+test('a loopback local provider also projects the Chat Completions row Hermes needs', async t => {
+  const f = await fixture(t)
+  f.registry.providers.pshermes = { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' }
+  f.registry.models.local = { ...structuredClone(f.registry.models['river/basic']), provider: 'pshermes', model: 'work/a' }
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'RIVER_API_KEY=canonical-test-secret\nLOCAL_INFERENCE=fixture-local-key\n', { mode: 0o600 })
+  const providers = parse(output(await prepareModelConfiguration(f.directory), 'config.yaml')).providers
+  assert.ok(providers['pshermes-chat'])
+  assert.equal(providers.pshermes.api_mode, 'codex_responses')
+  // The connection's Chat Completions models cannot ride the Responses-only default row.
+  assert.deepEqual({ ...providers['pshermes-chat'], models: undefined },
+    { name: 'pshermes-chat', api: 'http://127.0.0.1:43210/v1', base_url: 'http://127.0.0.1:43210/v1',
+      transport: 'chat_completions', api_mode: 'chat_completions', key_env: 'LOCAL_INFERENCE',
+      api_key: '', key_cmd: '', enabled: true, discover_models: false, models: undefined })
+  assert.equal(providers['river-chat'], undefined)
+})
+
 test('the stopped-Host cutover withdraws only the owned pshermes row, never its default or other harnesses', async t => {
   const f = await fixture(t)
   f.registry.providers.pshermes = { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' }

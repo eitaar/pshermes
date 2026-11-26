@@ -2,7 +2,6 @@ import { withRuntimeWork } from './apply-engine.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { startPi } from './pi-rpc.js'
-import { siwcName } from './local-model-capabilities.js'
 import { openNativeAuthentication, verifyAccountIdentity } from './native-auth.js'
 import { createProjection } from './projection.js'
 import { closeUnfinishedTurn } from './session-close.js'
@@ -143,10 +142,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
       throw new Error('Pi identity, selected model or idle state was not preserved; no prompt sent')
     }
   }
-  const localSiwc = () => config.pi?.localModels && route()?.provider === 'pshermes' && siwcName(route().model)
+  const localModel = () => config.pi?.localModels && route()?.provider === 'pshermes'
   const bindEffortModel = async effort => {
     // Catalog refresh replaces the descriptor, not the model held by the active Pi session.
-    if (localSiwc() && effort !== 'off' && state.model.thinkingLevelMap?.[effort] !== effort) {
+    if (localModel() && effort !== 'off' && state.model.thinkingLevelMap?.[effort] == null) {
       await client.request('set_model', { provider: route().provider, modelId: route().model })
       state = await client.request('get_state')
       verifyState(state)
@@ -244,7 +243,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       verifyState(state)
       if (saved.fingerprint && !recovering && await history(saved.fingerprint) !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
       const effort = route().reasoningEffort ?? allowed()[0]
-      if (localSiwc() && effort && effort !== 'off') {
+      if (localModel() && effort && effort !== 'off') {
         const rows = await client.request('pshermes/pi-models', { refresh: true })
         const levels = rows.find(row => row.id === route().model)?.levels
         if (levels) config.efforts = levels
