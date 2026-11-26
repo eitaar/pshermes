@@ -3,13 +3,15 @@ import { isAbsolute, join, dirname, resolve } from 'node:path'
 import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { stagePrivateFile } from './private-file.js'
-import { CHAT_ROW, LOCAL, defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
+import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, defect, envKey, harnesses, protocols, thinkingLevels, validateRegistry } from './model-registry.js'
 import { dshAccessReference } from './dsh-auth.js'
 import { prepareHermesAuthentication } from './hermes-auth-configuration.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
 const stockDsh = (entries, local) => local ? entries.filter(entry => entry.provider !== 'pshermes') : entries
+/** The native provider name the loopback row carries, per harness. */
+export const localNativeProvider = harness => harness === 'hermes' ? `custom:${LOOPBACK_PROVIDER}` : LOOPBACK_PROVIDER
 const ownershipName = '.pshermes-model-ownership.json'
 /** The manifest that tells Apply a first publication from a recovery of an activated one. */
 export const ownershipManifestName = ownershipName
@@ -185,31 +187,50 @@ function configOf(entry) {
   if (!object(value)) defect('runtimes.dsh', 'managed row config must be an object')
   return value
 }
+/**
+ * The provider row alone, with no model rows.
+ *
+ * Split out of {@link assignments} because the local provider's row is written once and its
+ * models arrive from the live catalog: an install may declare that row with no models at all.
+ * @param provider - the native provider name for this harness.
+ * @param definition - the canonical provider definition.
+ * @param harness - `pi`, `hermes` or `dsh`.
+ * @param options.keyCommand - the already-resolved Hermes credential-helper invocation.
+ * @returns `[path, value]` pairs for the provider row, including Hermes' protocol companion.
+ */
+function providerRowFields(provider, definition, harness, options = {}) {
+  const fields = []
+  const add = (path, value) => fields.push([path, value])
+  const prefix = ['providers', harness === 'hermes' ? provider.slice('custom:'.length) : provider]
+  const url = definition.baseUrl
+  if (harness === 'pi') {
+    for (const [key, value] of Object.entries({ baseUrl: url, api: definition.api, apiKey: definition.auth === 'chatgpt' ? undefined : '$' + definition.apiKeyEnv })) add([...prefix, key], value)
+  } else if (harness === 'hermes') {
+    // A managed ChatGPT entry mints its token per invocation through the credential helper;
+    // a named key_cmd is the documented way to do that, so no provider plugin is needed.
+    const keyCommand = definition.auth === 'chatgpt' ? options.keyCommand ?? '' : ''
+    for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: url, base_url: url, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: keyCommand, enabled: true, discover_models: false })) add([...prefix, key], value)
+    // One Hermes provider row speaks one protocol. The local provider serves Chat Completions
+    // for API-key connections beside the Responses default, so it needs a second row.
+    if (LOCAL.test(url) && protocols[definition.api] === protocols['openai-responses']) {
+      const companion = [provider.slice('custom:'.length) + CHAT_ROW]
+      for (const [key, value] of Object.entries({ name: companion[0], api: url, base_url: url, transport: protocols['openai-completions'], api_mode: protocols['openai-completions'], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...['providers', ...companion, key]], value)
+    }
+  } else {
+    for (const [key, value] of Object.entries({ baseURL: url, api: definition.api,
+      apiKeyEnv: definition.auth === 'chatgpt' ? dshAccessReference : definition.apiKeyEnv })) add([...prefix, key], value)
+    if (definition.auth === 'chatgpt') add([...prefix, 'retryPolicy'], { mode: 'normal', maxRetries: 0 })
+  }
+  return fields
+}
 function assignments(entries, harness, options = {}) {
   const fields = []
   const add = (path, value) => fields.push([path, value])
   for (const entry of entries) {
     const { provider, model, definition, capabilities, reasoning } = entry
+    for (const field of providerRowFields(provider, definition, harness,
+      { keyCommand: options.keyCommand?.(entry) })) add(...field)
     const prefix = ['providers', harness === 'hermes' ? provider.slice('custom:'.length) : provider]
-    const hermesUrl = definition.baseUrl
-    if (harness === 'pi') {
-      for (const [key, value] of Object.entries({ baseUrl: definition.baseUrl, api: definition.api, apiKey: definition.auth === 'chatgpt' ? undefined : '$' + definition.apiKeyEnv })) add([...prefix, key], value)
-    } else if (harness === 'hermes') {
-      // A managed ChatGPT entry mints its token per invocation through the credential helper;
-      // a named key_cmd is the documented way to do that, so no provider plugin is needed.
-      const keyCommand = definition.auth === 'chatgpt' ? options.keyCommand?.(entry) ?? '' : ''
-      for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: hermesUrl, base_url: hermesUrl, transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: keyCommand, enabled: true, discover_models: false })) add([...prefix, key], value)
-      // One Hermes provider row speaks one protocol. The local provider serves Chat Completions
-      // for API-key connections beside the Responses default, so it needs a second row.
-      if (LOCAL.test(hermesUrl) && protocols[definition.api] === protocols['openai-responses']) {
-        const companion = [provider.slice('custom:'.length) + CHAT_ROW]
-        for (const [key, value] of Object.entries({ name: companion[0], api: hermesUrl, base_url: hermesUrl, transport: protocols['openai-completions'], api_mode: protocols['openai-completions'], key_env: definition.apiKeyEnv ?? '', api_key: '', key_cmd: '', enabled: true, discover_models: false })) add([...['providers', ...companion, key]], value)
-      }
-    } else {
-      for (const [key, value] of Object.entries({ baseURL: definition.baseUrl, api: definition.api,
-        apiKeyEnv: definition.auth === 'chatgpt' ? dshAccessReference : definition.apiKeyEnv })) add([...prefix, key], value)
-      if (definition.auth === 'chatgpt') add([...prefix, 'retryPolicy'], { mode: 'normal', maxRetries: 0 })
-    }
     const modelPrefix = [...prefix, 'models', model]
     const modelFields = harness === 'hermes'
       ? { name: entry.name, context_length: capabilities.contextWindow }
@@ -404,16 +425,19 @@ export async function prepareModelConfiguration(directory) {
   }
   const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
   const adapterConfig = configOf(adapter)
-  const localEntries = entries.dsh.filter(entry => entry.provider === 'pshermes')
+  // The loopback route is declared by the provider, not by any of its models: an install on the
+  // local provider lists connections and lets the live catalog supply the rest.
+  const localProvider = Object.hasOwn(registry.providers, LOOPBACK_PROVIDER)
+    && registry.providers[LOOPBACK_PROVIDER].enabled !== false ? registry.providers[LOOPBACK_PROVIDER] : undefined
+  const localEntries = entries.dsh.filter(entry => entry.provider === LOOPBACK_PROVIDER)
   let localDsh
-  if (adapterConfig.localProviderDirectory !== undefined && localEntries.length) {
-    const { providerId, definition } = localEntries[0]
-    if (providerId !== 'pshermes' || !/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(definition.baseUrl)
+  if (adapterConfig.localProviderDirectory !== undefined && localProvider !== undefined) {
+    if (!LOCAL.test(localProvider.baseUrl)
       || typeof adapterConfig.localProviderDirectory !== 'string' || !isAbsolute(adapterConfig.localProviderDirectory)
       || adapter.getIn(['config', 'localProviderDirectory'], true)?.tag) {
       defect('native.dsh', 'the local pshermes route requires its own loopback provider and a literal absolute localProviderDirectory')
     }
-    localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[definition.apiKeyEnv] }
+    localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv] }
   }
   const stockEntries = stockDsh(entries.dsh, localDsh)
   const providerRow = row(dshDocument, 'llm-pi-ai')
@@ -450,6 +474,12 @@ export async function prepareModelConfiguration(directory) {
     const nativeEntries = harness === 'dsh' ? stockEntries : entries[harness]
     const generated = assignments(nativeEntries, harness, harness === 'hermes'
       ? { keyCommand: entry => hermesAuthentication?.keyCommandFor(entry) } : {})
+    // Pi and Hermes cannot register a runtime adapter from the Host, so the loopback row is their
+    // one native write. dsh needs none: registerLocalSender registers the adapter instead, which is
+    // why the cutover withdraws the previously projected pshermes row rather than rewriting it.
+    if (harness !== 'dsh' && localDsh && !nativeEntries.some(entry => entry.provider === localNativeProvider(harness))) {
+      for (const field of providerRowFields(localNativeProvider(harness), localProvider, harness)) generated.push(field)
+    }
     for (const entry of nativeEntries) {
       const provider = tree.providers?.[harness === 'hermes' ? entry.provider.slice('custom:'.length) : entry.provider]
       const model = provider?.models?.[entry.model]
@@ -470,15 +500,25 @@ export async function prepareModelConfiguration(directory) {
     if (dsh.providers?.pshermes !== undefined) defect('native.dsh', 'pshermes retains unmanaged stock provider fields; migrate them before the cutover')
     dsh.providers ??= {}
   }
-  const defaults = Object.fromEntries(harnesses.map(harness => [harness, entries[harness].find(entry => entry.id === registry.defaults[harness])]))
+  // A default is either a declared entry or, when the harness declares no models at all, a model
+  // name the local provider's catalog serves through its single provider row.
+  const localDefault = harness => localProvider === undefined ? undefined
+    : { provider: localNativeProvider(harness), model: registry.defaults[harness], definition: localProvider }
+  const defaults = Object.fromEntries(harnesses.map(harness => [harness,
+    entries[harness].find(entry => entry.id === registry.defaults[harness]) ?? localDefault(harness)]))
+  // Hermes cannot offer an effort it cannot name, so an undeclared default keeps the native level.
+  const piEffort = defaults.pi.reasoning === undefined ? undefined
+    : Object.keys(defaults.pi.reasoning).find(level => defaults.pi.reasoning[level] !== null) ?? 'off'
   paths.piSettings = projection(piSettings, [[['defaultProvider'], defaults.pi.provider], [['defaultModel'], defaults.pi.model],
-    [['defaultThinkingLevel'], Object.keys(defaults.pi.reasoning).find(level => defaults.pi.reasoning[level] !== null) ?? 'off']], ownedPaths(previous.paths.piSettings ?? []), 'native.piSettings', conflicts)
-  // ChatGPT defaults belong only to the dedicated home; retain the API-key home's owned default.
-  paths.hermesDefault = defaults.hermes.definition.auth === 'chatgpt' ? ownedPaths(previous.paths.hermesDefault ?? [])
-    : projection(hermes, [[['model', 'provider'], defaults.hermes.provider], [['model', 'default'], defaults.hermes.model],
-    [['model', 'base_url'], defaults.hermes.definition.baseUrl], [['model', 'api_mode'], protocols[defaults.hermes.definition.api]],
-    [['model', 'context_length'], defaults.hermes.capabilities.contextWindow], [['model', 'api_key'], ''], [['model', 'key_env'], defaults.hermes.definition.apiKeyEnv ?? '']],
-  ownedPaths(previous.paths.hermesDefault ?? []), 'native.hermes.default', conflicts)
+    ...(piEffort === undefined ? [] : [[['defaultThinkingLevel'], piEffort]])], ownedPaths(previous.paths.piSettings ?? []), 'native.piSettings', conflicts)
+  // A loopback default names no declared capability, so its window stays whatever the harness had.
+  const hermesDefault = defaults.hermes
+  paths.hermesDefault = hermesDefault.definition.auth === 'chatgpt' ? ownedPaths(previous.paths.hermesDefault ?? [])
+    : projection(hermes, [[['model', 'provider'], hermesDefault.provider], [['model', 'default'], hermesDefault.model],
+      [['model', 'base_url'], hermesDefault.definition.baseUrl], [['model', 'api_mode'], protocols[hermesDefault.definition.api]],
+      ...(hermesDefault.capabilities === undefined ? [] : [[['model', 'context_length'], hermesDefault.capabilities.contextWindow]]),
+      [['model', 'api_key'], ''], [['model', 'key_env'], hermesDefault.definition.apiKeyEnv ?? '']],
+    ownedPaths(previous.paths.hermesDefault ?? []), 'native.hermes.default', conflicts)
   const defaultRow = row(dshDocument, 'agent-default-model')
   const defaultConfig = configOf(defaultRow)
   defaultConfig.provider = defaults.dsh.provider
@@ -520,8 +560,14 @@ export async function prepareModelConfiguration(directory) {
   yamlDocument(contents.hermes, 'generated.hermes'); yamlDocument(contents.dsh, 'generated.dsh', true)
   const environments = {}
   const envKeys = {}
+  // One inference key for every harness, carried by the provider row rather than by any model:
+  // an install on the local provider declares no models and still needs this key served.
+  const localKeyEnv = localDsh === undefined ? [] : [[localProvider.apiKeyEnv, secrets[localProvider.apiKeyEnv]]]
   for (const harness of harnesses) {
-    environments[harness] = Object.fromEntries(entries[harness].filter(entry => entry.definition.apiKeyEnv !== undefined).map(entry => [entry.definition.apiKeyEnv, secrets[entry.definition.apiKeyEnv]]))
+    environments[harness] = Object.fromEntries([
+      ...entries[harness].filter(entry => entry.definition.apiKeyEnv !== undefined).map(entry => [entry.definition.apiKeyEnv, secrets[entry.definition.apiKeyEnv]]),
+      ...localKeyEnv,
+    ])
     const oldKeys = previous.envKeys[harness] ?? []
     if (!Array.isArray(oldKeys) || oldKeys.some(key => !envKey(key))) defect('ownership', 'invalid environment ownership')
     envKeys[harness] = Object.keys(environments[harness])

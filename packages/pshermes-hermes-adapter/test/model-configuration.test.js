@@ -821,3 +821,66 @@ test('a Hermes external skill directory the owner already declared is kept', asy
   const config = parse(output(plan, 'config.yaml'))
   assert.deepEqual(config.skills.external_dirs, ['~/.agents/skills', '~/my-skills'])
 })
+
+test('a loopback install may declare no models and serve its defaults from the live catalog', async t => {
+  const f = await fixture(t)
+  f.registry.providers.pshermes = { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' }
+  // The whole point of the local route: models are catalog data, not registry entries.
+  f.registry.providers = { pshermes: f.registry.providers.pshermes }
+  f.registry.models = {}
+  f.registry.defaults = { pi: 'work/a', hermes: 'work/a', dsh: 'work/a' }
+  await f.save()
+  await writeFile(join(f.directory, '.env'), 'LOCAL_INFERENCE=fixture-local-key\n', { mode: 0o600 })
+  const document = parseDocument(await readFile(f.dsh, 'utf8'))
+  document.contents.items.find(row => row.get('id') === 'pshermes-hermes-adapter')
+    .setIn(['config', 'localProviderDirectory'], f.directory)
+  await writeFile(f.dsh, document.toString())
+
+  const plan = await prepareModelConfiguration(f.directory)
+
+  // Pi: one provider row pointing at the loopback, its default naming a catalog model.
+  const pi = JSON.parse(output(plan, 'models.json'))
+  assert.equal(pi.providers.pshermes.baseUrl, 'http://127.0.0.1:43210/v1')
+  assert.equal(pi.providers.pshermes.apiKey, '$LOCAL_INFERENCE')
+  const settings = JSON.parse(output(plan, 'settings.json'))
+  assert.equal(settings.defaultProvider, 'pshermes')
+  assert.equal(settings.defaultModel, 'work/a')
+
+  // Hermes: the Responses row plus the Chat Completions companion, no key_cmd to the Host.
+  const hermes = parse(output(plan, 'config.yaml'))
+  assert.equal(hermes.model.provider, 'custom:pshermes')
+  assert.equal(hermes.model.default, 'work/a')
+  assert.equal(hermes.providers.pshermes.key_cmd, '')
+  assert.equal(hermes.providers['pshermes-chat'].key_cmd, '')
+
+  // dsh is the exception: registerLocalSender serves its models through a registered adapter, so
+  // no loopback provider row is written and a previously projected one is withdrawn.
+  const dsh = parse(output(plan, 'cordis.patch.yml'))
+  const providers = dsh.find(row => row.id === 'llm-pi-ai').config.providers ?? {}
+  assert.deepEqual(Object.keys(providers).filter(id => id.startsWith('pshermes')), [])
+  assert.deepEqual(dsh.find(row => row.id === 'agent-default-model').config,
+    { provider: 'pshermes', model: 'work/a' })
+
+  // The route is recognised without a single projected pshermes model entry.
+  assert.equal(plan.localDsh?.directory, f.directory)
+  assert.equal(plan.localDsh?.inferenceKey, 'fixture-local-key')
+  assert.deepEqual(plan.entries.pi, [])
+  assert.deepEqual(plan.entries.dsh.filter(entry => entry.provider === 'pshermes'), [])
+  assert.equal(environment(output(plan, join('pi', '.env')), 'test').LOCAL_INFERENCE, 'fixture-local-key')
+})
+
+test('a harness with no declared model needs a loopback provider to serve its default', async t => {
+  const f = await fixture(t)
+  f.registry.models = {}
+  f.registry.defaults = { pi: 'work/a', hermes: 'work/a', dsh: 'work/a' }
+  await f.save()
+  await assert.rejects(prepareModelConfiguration(f.directory),
+    /defaults\.pi: no declared model and no pshermes loopback provider/)
+})
+
+test('a declared default must still be one of that harness\'s models when models are declared', async t => {
+  const f = await fixture(t)
+  f.registry.defaults.pi = 'river/absent'
+  await f.save()
+  await assert.rejects(prepareModelConfiguration(f.directory), /defaults\.pi: default must reference an enabled eligible model/)
+})

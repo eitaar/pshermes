@@ -1,4 +1,7 @@
 export const harnesses = ['pi', 'hermes', 'dsh']
+// The one provider a harness may name without declaring any of its models: the local
+// provider serves its catalog live, so its default resolves through the provider row alone.
+export const LOOPBACK_PROVIDER = 'pshermes'
 // The local provider serves both protocols on one endpoint; Hermes needs one row per protocol.
 export const CHAT_ROW = '-chat'
 export const LOCAL = /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/
@@ -36,7 +39,9 @@ export function validateRegistry(registry, secrets, incomplete) {
   shape(registry, ['version', 'providers', 'models', 'defaults', 'runtimes'], 'registry')
   if (registry.version !== 1) defect('version', 'expected 1')
   dictionary(registry.providers, 'providers')
-  dictionary(registry.models, 'models')
+  // An install on the local provider declares connections, not models: an empty inventory is
+  // ordinary there, and every harness default resolves through the loopback provider row.
+  if (!record(registry.models) || Object.keys(registry.models).some(key => !safeKey(key))) defect('models', 'expected a keyed inventory')
   shape(registry.runtimes, harnesses, 'runtimes')
   for (const harness of harnesses) {
     shape(registry.runtimes[harness], [harness === 'dsh' ? 'configFile' : 'directory'], `runtimes.${harness}`)
@@ -103,6 +108,17 @@ export function validateRegistry(registry, secrets, incomplete) {
     }
   })
   shape(registry.defaults, harnesses, 'defaults')
-  for (const harness of harnesses) if (!entries[harness].some(entry => entry.id === registry.defaults[harness])) defect(`defaults.${harness}`, 'default must reference an enabled eligible model')
+  const localProvider = Object.hasOwn(registry.providers, LOOPBACK_PROVIDER)
+    && registry.providers[LOOPBACK_PROVIDER].enabled !== false
+  for (const harness of harnesses) {
+    const declared = registry.defaults[harness]
+    if (!word(declared)) defect(`defaults.${harness}`, 'model identifier required')
+    if (entries[harness].some(entry => entry.id === declared)) continue
+    // Once a harness declares models, its default is one of them: a name the registry does not
+    // describe would otherwise silently outrank the declared set.
+    if (entries[harness].length) defect(`defaults.${harness}`, 'default must reference an enabled eligible model')
+    // No declared models at all: only the loopback catalog can serve this name.
+    if (!localProvider) defect(`defaults.${harness}`, `no declared model and no ${LOOPBACK_PROVIDER} loopback provider`)
+  }
   return entries
 }

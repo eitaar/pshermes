@@ -1,12 +1,20 @@
+import { localNativeProvider } from './model-configuration.js'
+
 export function createConfigurationSnapshot(initial) {
   // Each built slice carries the list it owns: publication alone does not change the active slice
   // (adoption happens at activate()), and the Active slice decides the admission gate.
   const build = prepared => ({
+    // The loopback route is a property of the provider declaration, so it survives an install that
+    // declares no models at all; the live catalog supplies every model name.
+    local: prepared?.localDsh !== undefined,
     entriesFor: harness => prepared?.entries[harness],
     catalogFor: harness => entryCatalog(prepared?.entries[harness], harness),
     defaultEntryFor(harness) {
       const entry = prepared?.entries[harness].find(entry => entry.id === prepared.registry.defaults[harness])
-      return entry === undefined ? undefined : { model: entry.model, provider: entry.provider }
+      if (entry !== undefined) return { model: entry.model, provider: entry.provider }
+      // No declared model for this harness: the loopback row serves the name from its catalog.
+      return prepared?.localDsh === undefined ? undefined
+        : { model: prepared.registry.defaults[harness], provider: localNativeProvider(harness) }
     },
     piEnvironment: prepared?.environments.pi ?? {},
     hermesEnvironment: prepared?.environments.hermes ?? {},

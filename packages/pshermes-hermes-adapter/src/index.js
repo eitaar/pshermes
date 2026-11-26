@@ -17,7 +17,7 @@ import { verifyPiSpawn } from './pi-verification.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
-import { prepareModelConfiguration } from './model-configuration.js'
+import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
 import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from './local-model-capabilities.js'
 import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
@@ -203,8 +203,8 @@ export async function apply(ctx, initialConfig = {}) {
   const config = { ...initialConfig, get pi() {
     const current = snapshot.current
     return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
-      localModels: Boolean(localProviderDirectory && current.entriesFor('pi')?.some(entry => entry.provider === 'pshermes'
-        && entry.providerId === 'pshermes' && /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(entry.definition.baseUrl))),
+      // The loopback route is the provider declaration's fact, not any model's.
+      localModels: current.local,
       centralAuthentication: false,
       centralAuthenticationProvider: current.centralAuthenticationProvider }
   } }
@@ -291,6 +291,7 @@ export async function apply(ctx, initialConfig = {}) {
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
   await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.activeFor('hermes').catalogFor('hermes'),
+    isLocal: () => snapshot.activeFor('hermes').local,
     // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
     // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
     // bare registry id. An unverified listing leaves the applied rows unchanged.
@@ -300,6 +301,7 @@ export async function apply(ctx, initialConfig = {}) {
       if (ids === undefined) return catalog
       const namespace = snapshot.activeFor('hermes').entriesFor('hermes')
         ?.find(entry => entry.providerId === 'pshermes')?.provider
+        ?? (snapshot.activeFor('hermes').local ? localNativeProvider('hermes') : undefined)
       if (!namespace) return catalog
       const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== namespace),
@@ -327,6 +329,7 @@ export async function apply(ctx, initialConfig = {}) {
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
+    isLocal: () => snapshot.activeFor('pi').local,
     getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
     async getSessionCatalog(id, refresh) {
       const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined

@@ -9,7 +9,8 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
   harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact, holdGate,
-  getCatalog = () => catalog, getSessionCatalog = getCatalog, getDefaultEntry = () => defaultEntry }) {
+  getCatalog = () => catalog, getSessionCatalog = getCatalog, getDefaultEntry = () => defaultEntry,
+  isLocal = () => false, localProviderFor = harness => (harness === 'hermes' ? 'custom:pshermes' : 'pshermes') }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
@@ -105,11 +106,18 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           return Response.json({ error: `Choose a ${harness} provider for this model` }, { status: 400 })
         }
         const selected = routeFor(input.model, input.provider)
-        if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
-          return Response.json({ error: `Choose an eligible ${harness} model and reasoning effort` }, { status: 400 })
+        // A local install serves its picker from the live catalog, so a model the static registry
+        // does not describe is legitimate: the harness still receives its one native provider.
+        if (selected === undefined && isLocal()) {
+          modelRoute = { model: input.model, provider: localProviderFor(harness),
+            ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
+        } else {
+          if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
+            return Response.json({ error: `Choose an eligible ${harness} model and reasoning effort` }, { status: 400 })
+          }
+          modelRoute = { model: selected.model, provider: selected.nativeProvider ?? selected.provider,
+            ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
         }
-        modelRoute = { model: selected.model, provider: selected.nativeProvider ?? selected.provider,
-          ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
       } else if (input.reasoningEffort !== undefined) {
         return Response.json({ error: 'Choose a model before its reasoning effort' }, { status: 400 })
       }
