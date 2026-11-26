@@ -31,6 +31,13 @@ export async function loadConfig(file) {
     : readEnv('PSHERMES_INFERENCE_KEY')
   if (!inferenceKey || inferenceKey.length < 16) throw configError('inferenceKey must be at least 16 characters')
 
+  // Pi and Hermes hold this port in their native provider rows, so it cannot be ephemeral: a port
+  // that changed per launch would leave them pointed at a dead listener.
+  const port = doc.port
+  if (port !== undefined && (!Number.isInteger(port) || port < 1024 || port > 65535)) {
+    throw configError('port must be an integer between 1024 and 65535')
+  }
+
   const entries = doc.connections
   if (entries === null || typeof entries !== 'object' || Array.isArray(entries) || !Object.keys(entries).length) {
     throw configError('connections must be a non-empty mapping')
@@ -65,7 +72,7 @@ export async function loadConfig(file) {
 
   if (doc.chatModels !== undefined) throw configError('chatModels overrides are not supported; use the upstream catalog')
   await loadAddedConnections(file, connections, inferenceKey)
-  return { file, inferenceKey, connections }
+  return { file, inferenceKey, connections, ...(port === undefined ? {} : { port }) }
 }
 
 /** Generate a fresh inference key for first-time setup. Management UI uses this. */

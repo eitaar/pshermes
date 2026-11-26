@@ -20,7 +20,9 @@ const siwc = Object.values(config.connections).some(c => c.auth === 'siwc') ? cr
 const hostKey = randomBytes(32).toString('base64url')
 const app = createServer({ config, siwc, hostKey })
 
-const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' })
+// The native provider rows name this port, so an install that declares one binds it. A bare
+// `pshermes-provider` launch still takes an ephemeral port, which no native row can follow.
+const server = serve({ fetch: app.fetch, port: config.port ?? 0, hostname: '127.0.0.1' })
 await once(server, 'listening')
 const { port } = server.address()
 try {
