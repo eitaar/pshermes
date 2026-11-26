@@ -82,8 +82,9 @@ hold), `未初期化` (uninitialized), `設定エラー` (validation defect).
   instead of comma text. The request body still carries `reasoningLevels` as an
   array; an empty selection omits the field.
 - Submitting disables every field and the button reads `登録中…`.
-- Success shows the candidate count and the next step; failure keeps the values
-  so the owner can correct them.
+- Success shows the candidate count and the next step; the form stays open so the
+  message and the remaining values are visible, and failure keeps every value so the
+  owner can correct them.
 
 ## Visual rules
 

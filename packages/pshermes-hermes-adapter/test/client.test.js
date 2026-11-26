@@ -645,7 +645,12 @@ test('dashboard registers a sized brand icon and keyed main, polls overview with
   assert.equal(icon.label(), 'pshermes')
   assert.equal(icon.component({ size: 22 }).props.src, '/api/pshermes/hermes/brand.svg')
   assert.equal(icon.component({ size: 22 }).props.width, 22)
-  assert.match(textOf(h.render()), /Registry: Valid.*new.*NEW_KEY.*signed-out.*hermes.*model.*pi.*credential.*dsh/s)
+  const text = textOf(h.render())
+  assert.match(text, /レジストリ 有効/)
+  assert.match(text, /new: NEW_KEY/)
+  assert.match(text, /hermes 適用待ち 保留: モデル構成/)
+  assert.match(text, /pi 適用待ち 保留: キー変更/)
+  assert.match(text, /dsh 適用待ち 保留: モデル構成/)
   assert.equal(h.timers[0].delay, 5000)
   await h.timers[0].fn(); await h.flush()
   assert.equal(h.calls.length, 2)
@@ -672,17 +677,17 @@ test('dashboard apply distinguishes hold-remains, failed, pending Host restart a
   const h = await dashboardHarness(t, async url => Response.json(url.endsWith('/apply')
     ? { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
     : { ...overview(), pending: { hermes: hermes === 'applied' ? 'none' : 'model', pi: 'model', dsh: 'none' } }))
-  await h.click('Apply')
+  await h.click('適用')
   assert.match(textOf(h.render()), /適用は完了しましたが保留が残っています。次回の適用で解消されます/)
   assert.match(textOf(h.render()), /次回Host再起動時に適用されます/)
-  assert.doesNotMatch(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active|Failed/)
-  hermes = 'failed'; await h.click('Apply')
-  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Failed/)
-  assert.match(textOf(h.render()), /Failed.*この画面.*再読み込み/s)
+  assert.doesNotMatch(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /^hermes 適用済み |失敗/)
+  hermes = 'failed'; await h.click('適用')
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /失敗/)
+  assert.match(textOf(h.render()), /失敗.*この画面.*再読み込み/s)
   assert.deepEqual(h.calls.find(c => c.url.endsWith('/apply')).body, {})
-  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh')), /Pending/)
-  hermes = 'applied'; await h.click('Apply')
-  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /Active/)
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh')), /適用待ち/)
+  hermes = 'applied'; await h.click('適用')
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /適用済み/)
 })
 
 test('dashboard renders live-applied and failed dsh outcomes without restart wording', async t => {
@@ -693,14 +698,14 @@ test('dashboard renders live-applied and failed dsh outcomes without restart wor
     ? { ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh } }
     : { ...overview(), pending: { hermes: 'none', pi: 'model', dsh: holds[dsh] } }))
   const dshLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh'))
-  await h.click('Apply')
-  assert.match(dshLine(), /Active/)
+  await h.click('適用')
+  assert.match(dshLine(), /適用済み/)
   assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
-  dsh = 'failed'; await h.click('Apply')
-  assert.match(dshLine(), /Failed/)
-  assert.match(dshLine(), /hold: model/)
+  dsh = 'failed'; await h.click('適用')
+  assert.match(dshLine(), /失敗/)
+  assert.match(dshLine(), /保留: モデル構成/)
   assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
-  dsh = 'pending-host-restart'; await h.click('Apply')
+  dsh = 'pending-host-restart'; await h.click('適用')
   assert.match(dshLine(), /次回Host再起動時に適用されます/)
 })
 
@@ -709,7 +714,7 @@ test('dashboard shows the refusal wording of an apply refused before writing for
   const h = await dashboardHarness(t, async url => url.endsWith('/apply')
     ? Response.json({ error: refusal, refused: true }, { status: 409 })
     : Response.json(overview()))
-  await h.click('Apply')
+  await h.click('適用')
   assert.match(textOf(h.render()), new RegExp(refusal.replace(/[.]/g, '\.')))
   assert.doesNotMatch(textOf(h.render()), /適用できません/)
   assert.doesNotMatch(textOf(h.render()), /変更の一部が保存された/)
@@ -717,7 +722,7 @@ test('dashboard shows the refusal wording of an apply refused before writing for
   const busy = await dashboardHarness(t, async url => url.endsWith('/apply')
     ? Response.json({ error: 'Managed runtimes must be idle before applying configuration' }, { status: 409 })
     : Response.json(overview()))
-  await busy.click('Apply')
+  await busy.click('適用')
   assert.match(textOf(busy.render()), /適用できません。実行中の処理が完了してから再試行してください/)
 })
 
@@ -726,7 +731,7 @@ test('dashboard discloses a live apply that landed one namespace as a partial sa
   const h = await dashboardHarness(t, async url => url.endsWith('/apply')
     ? Response.json({ error: 'settings namespace "agent-default-model" changed since it was read', committed: true }, { status: 500 })
     : Response.json(overview()))
-  await h.click('Apply')
+  await h.click('適用')
   assert.match(textOf(h.render()), /変更の一部が保存された可能性があります/)
   assert.match(textOf(h.render()), /保存結果: 変更あり/)
   assert.doesNotMatch(textOf(h.render()), /適用できません/)
@@ -734,7 +739,7 @@ test('dashboard discloses a live apply that landed one namespace as a partial sa
 
 test('dashboard unreadable mutation responses are unconfirmed, never successful or retried', async t => {
   for (const [button, path, body] of [['ChatGPT にログイン', 'auth/login', '<html>proxy</html>'],
-    ['ログアウト', 'auth/logout', '{'], ['Apply', 'apply', '<html>proxy</html>']]) {
+    ['ログアウト', 'auth/logout', '{'], ['適用', 'apply', '<html>proxy</html>']]) {
     const h = await dashboardHarness(t, async url => url.endsWith(`/${path}`)
       ? new Response(body, { status: 200 }) : Response.json(overview()))
     await h.click(button)
@@ -753,29 +758,29 @@ test('dashboard failed overview refresh suppresses stale success and distinguish
       if (options?.method === 'POST') return Response.json({ ok: true })
       return failing ? new Response('<html>unavailable</html>', { status: status === 'unreadable' ? 200 : status }) : Response.json(overview())
     })
-    await h.click('Apply')
-    assert.match(textOf(h.render()), /Registry: Valid/)
+    await h.click('適用')
+    assert.match(textOf(h.render()), /レジストリ 有効/)
     assert.match(textOf(h.render()), /保存しました/)
     failing = true
     await h.timers.at(-1).fn(); await h.flush()
-    assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+    assert.doesNotMatch(textOf(h.render()), /保存しました|レジストリ 有効/)
     assert.match(textOf(h.render()), /最新の状態は未確認です/)
-    assert.match(textOf(h.render()), /最終取得成功: \d{4}-\d{2}-\d{2}T[^ ]+Z/)
+    assert.match(textOf(h.render()), /最終更新: \d+秒前/)
     if (status === 401 || status === 403) assert.match(textOf(h.render()), /この画面にアクセスできません/)
 
     assert.equal(nodes(h.render()).some(n => n.props?.['data-runtime']), false)
     failing = false
-    await h.timers.at(-1).fn(); await h.flush(); await h.click('Overview')
-    assert.match(textOf(h.render()), /Registry: Valid/)
+    await h.timers.at(-1).fn(); await h.flush(); h.render()
+    assert.match(textOf(h.render()), /レジストリ 有効/)
     assert.doesNotMatch(textOf(h.render()), /保存しました|最新の状態は未確認です/)
     failing = true
     await h.click('ChatGPT にログイン')
-    assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+    assert.doesNotMatch(textOf(h.render()), /保存しました|レジストリ 有効/)
   }
   const neverLoaded = await dashboardHarness(t, async () => new Response('unavailable', { status: 500 }))
   assert.match(textOf(neverLoaded.render()), /まだ状態を取得できていません/)
   assert.match(textOf(neverLoaded.render()), /最新の状態は未確認です/)
-  assert.doesNotMatch(textOf(neverLoaded.render()), /最終取得成功:/)
+  assert.doesNotMatch(textOf(neverLoaded.render()), /最終更新:/)
 })
 
 test('dashboard acknowledges a successful mutation even when its follow-up overview fails', async t => {
@@ -786,7 +791,7 @@ test('dashboard acknowledges a successful mutation even when its follow-up overv
   })
   await h.click('ChatGPT にログイン')
   assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
-  assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+  assert.doesNotMatch(textOf(h.render()), /保存しました|レジストリ 有効/)
   assert.equal(h.calls.filter(c => c.options.method === 'POST').length, 1)
 })
 
@@ -801,7 +806,7 @@ test('dashboard acknowledges a successful mutation when a newer successful poll 
   const mutation = h.click('ChatGPT にログイン')
   await h.flush()
   await h.timers.at(-1).fn(); await h.flush()
-  assert.match(textOf(h.render()), /認証: stored/)
+  assert.match(textOf(h.render()), /認証 接続済み/)
   finishFollowUp(Response.json(overview()))
   await mutation
   assert.match(textOf(h.render()), /保存は完了しました/)
@@ -811,10 +816,10 @@ test('dashboard acknowledges a successful mutation when a newer successful poll 
   failing = true
   await h.timers.at(-1).fn(); await h.flush()
   assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
-  assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+  assert.doesNotMatch(textOf(h.render()), /保存しました|レジストリ 有効/)
   failing = false
   await h.timers.at(-1).fn(); await h.flush()
-  assert.match(textOf(h.render()), /Registry: Valid/)
+  assert.match(textOf(h.render()), /レジストリ 有効/)
   assert.doesNotMatch(textOf(h.render()), /保存は完了しました|保存しました|最新の状態は未確認です/)
 })
 
@@ -830,11 +835,11 @@ test('dashboard retains acknowledged operation history through failed polls unti
   for (let i = 0; i < 2; i++) {
     await h.timers.at(-1).fn(); await h.flush()
     assert.match(textOf(h.render()), /保存は完了しました。最新の状態は未確認です。再読み込みして確認してください。/)
-    assert.doesNotMatch(textOf(h.render()), /保存しました|Registry: Valid/)
+    assert.doesNotMatch(textOf(h.render()), /保存しました|レジストリ 有効/)
   }
   failing = false
   await h.timers.at(-1).fn(); await h.flush()
-  assert.match(textOf(h.render()), /Registry: Valid/)
+  assert.match(textOf(h.render()), /レジストリ 有効/)
   assert.doesNotMatch(textOf(h.render()), /保存は完了しました|保存しました|最新の状態は未確認です/)
 })
 
@@ -865,7 +870,7 @@ test('dashboard renders one account row per registration and offers a signed-out
   const row = n => ({ id: `private-${n}`, label: `ChatGPT ${n}`, connected: false })
   value.auth.registrations = [row(1)]
   const h = await dashboardHarness(t, async () => Response.json(value))
-  const rows = () => nodes(h.render()).filter(n => n.type === 'li' && textOf(n).includes('Disconnected'))
+  const rows = () => nodes(h.render()).filter(n => n.type === 'li' && textOf(n).includes('未接続'))
   assert.equal(rows().length, 1)
   value.auth.registrations.push(row(2)); await h.timers.at(-1).fn(); await h.flush()
   assert.equal(rows().length, 2)
@@ -894,7 +899,7 @@ test('dashboard refuses a parsed overview whose auth registrations are not an ar
   assert.doesNotThrow(() => h.render())
   const text = textOf(h.render())
   assert.match(text, /ダッシュボードを取得できませんでした。再読み込みしてください/)
-  assert.doesNotMatch(text, /Registry: Valid|認証: signed-out/)
+  assert.doesNotMatch(text, /レジストリ 有効|認証 接続済み/)
   assert.ok(nodes(h.render()).some(n => n.props?.role === 'alert'))
   assert.equal(nodes(h.render()).some(n => n.props?.['data-runtime']), false)
 })
@@ -914,7 +919,7 @@ test('dashboard overview pairs status labels with values and scopes its interact
   const summary = nodes(tree).find(n => n.type === 'dl')
   assert.ok(summary, 'overview facts use a definition list')
   assert.equal(nodes(summary).filter(n => n.type === 'dt').length, nodes(summary).filter(n => n.type === 'dd').length)
-  assert.match(textOf(summary), /Registry: Valid/)
+  assert.match(textOf(summary), /レジストリ 有効/)
   const css = nodes(tree).find(n => n.type === 'style')?.props.children
   for (const rule of ['[data-pshermes-dashboard]', '[aria-pressed="true"]', ':disabled', '[role="alert"]']) assert.ok(css.includes(rule))
 })
@@ -922,23 +927,19 @@ test('dashboard overview pairs status labels with values and scopes its interact
 const chatgptOverview = ready => ({ ...overview(), ready, usesChatgpt: true })
 const setupOverview = state => ({ ...overview(),
   pending: { hermes: 'model', pi: 'model', dsh: 'none' }, ready: { state } })
-const tabButtons = tree => nodes(tree).filter(n => n.type === 'button' && n.props['aria-pressed'] !== undefined)
-
-test('dashboard Setup tab exists only where a configuration can be published', async t => {
+test('dashboard offers the generate action only where a configuration can be published', async t => {
   for (const state of ['uninitialized', 'stale']) {
     const h = await dashboardHarness(t, async () => Response.json(setupOverview(state)))
-    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Setup', 'Overview'], state)
-    assert.equal(tabButtons(h.render())[0].props['aria-pressed'], true, `${state} leads with Setup`)
-    assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Setup')
-    const publish = nodes(h.render()).find(n => n.type === 'button' && textOf(n) === '設定を生成して適用')
-    assert.ok(publish, `${state} offers the generate action`)
+    // One screen: the former Setup/Overview tabs are gone, so nothing is hidden behind a tab.
+    assert.equal(nodes(h.render()).some(n => n.type === 'button' && n.props['aria-pressed'] !== undefined), false, state)
+    const label = state === 'uninitialized' ? '設定を生成して適用' : '適用'
+    const publish = nodes(h.render()).find(n => n.type === 'button' && textOf(n) === label)
+    assert.ok(publish, `${state} offers ${label}`)
     h.dispose()
   }
-  // A running configuration and a defective registry have nothing to publish from this tab.
+  // A running configuration and a defective registry have nothing to publish from this panel.
   for (const ready of [{ state: 'active' }, { state: 'validation', defect: 'Model configuration: providers: invalid object or unknown field' }]) {
     const h = await dashboardHarness(t, async () => Response.json({ ...overview(), ready }))
-    assert.deepEqual(tabButtons(h.render()).map(textOf), ['Overview'], ready.state)
-    assert.equal(textOf(nodes(h.render()).find(n => n.type === 'h2')), 'Overview')
     assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === '設定を生成して適用'), false)
     if (ready.state === 'validation') {
       assert.equal(textOf(nodes(h.render()).find(n => n.props?.['data-pshermes-readiness'])), ready.defect)
@@ -949,7 +950,7 @@ test('dashboard Setup tab exists only where a configuration can be published', a
 
 test('dashboard Setup offers sign-in only where a model routes to a ChatGPT provider', async t => {
   const signedOut = await dashboardHarness(t, async () => Response.json(chatgptOverview({ state: 'uninitialized' })))
-  assert.match(textOf(signedOut.render()), /ChatGPT セッションを作成するには、ダッシュボードでログインしてください。/)
+  assert.match(textOf(signedOut.render()), /ChatGPT にログインしてください/)
   await signedOut.click('ChatGPT にログイン')
   const login = signedOut.calls.find(call => call.url.endsWith('/auth/login'))
   assert.equal(login.options.method, 'POST')
@@ -958,8 +959,10 @@ test('dashboard Setup offers sign-in only where a model routes to a ChatGPT prov
   for (const value of [chatgptOverview({ state: 'uninitialized' }), setupOverview('uninitialized')]) {
     if (value.usesChatgpt) value.auth = { state: 'stored', active: 'a', registrations: [] }
     const h = await dashboardHarness(t, async () => Response.json(value))
-    assert.doesNotMatch(textOf(h.render()), /ChatGPT セッションを作成するには/)
-    assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === 'ChatGPT にログイン'), false)
+    // The action prompt belongs to a ChatGPT-routed registry; the account section keeps its button.
+    assert.doesNotMatch(textOf(h.render()), /ChatGPT にログインしてください/)
+    assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === 'ChatGPT にログイン'),
+      value.auth.state === 'signed-out')
     h.dispose()
   }
 })
@@ -971,26 +974,26 @@ test('dashboard Setup publishes configuration, reads the overview once and words
     : Response.json({ ...setupOverview('stale'), ...(settled ? { pending: { hermes: 'none', pi: 'model', dsh: 'none' } } : {}) }))
   const reads = () => h.calls.filter(call => call.url.endsWith('/overview')).length
   const before = reads()
-  await h.click('設定を生成して適用')
-  const publish = h.calls.find(call => call.url.endsWith('/setup/publish'))
+  await h.click('適用')
+  // A stale mount re-publishes through the apply engine, which also verifies each runtime.
+  const publish = h.calls.find(call => call.url.endsWith('/apply'))
   assert.equal(publish.options.method, 'POST')
   assert.deepEqual(publish.body, {})
   assert.equal(reads(), before + 1, 'exactly one overview refresh follows the publish')
   const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
-  assert.ok(outcome, 'the per-runtime outcome is rendered in the Setup tab')
+  assert.ok(outcome, 'the per-runtime outcome is rendered')
   const text = textOf(outcome)
-  assert.match(text, /hermes: Pending · hold: model/)
+  assert.match(text, /hermes 適用待ち 保留: モデル構成/)
   assert.match(text, /次回Host再起動時に適用されます/)
   assert.match(text, /次回の子プロセス起動時に適用されます/)
-  assert.match(text, /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
   assert.equal(nodes(outcome).some(n => n.props?.['data-runtime'] === 'dsh'), true)
   for (const harness of ['hermes', 'pi', 'dsh']) {
-    assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === harness)), /Pending/, harness)
+    assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === harness)), /適用待ち/, harness)
   }
-  // A real apply that cleared Hermes' hold must not keep claiming its files wait for one.
+  // A refresh that clears Hermes' hold reports it as applied, not as still waiting.
   settled = true
   await h.timers.at(-1).fn(); await h.flush()
-  assert.doesNotMatch(textOf(h.render()), /Hermes の設定ファイルを公開しました。反映には適用 \(Apply\) が必要です/)
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /適用済み/)
 })
 
 test('dashboard Setup renders the publish refusal copies without retrying', async t => {
@@ -1014,7 +1017,8 @@ test('dashboard Setup renders the publish refusal copies without retrying', asyn
 
 test('dashboard Setup explains the drift re-publish separately from the first publish', async t => {
   const first = await dashboardHarness(t, async () => Response.json(setupOverview('uninitialized')))
-  assert.match(textOf(first.render()), /設定がまだ公開されていません。生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。/)
+  assert.match(textOf(first.render()), /設定がまだ公開されていません/)
+  assert.match(textOf(first.render()), /生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。/)
   const stale = await dashboardHarness(t, async () => Response.json(setupOverview('stale')))
   assert.match(textOf(stale.render()), /公開済みの設定がレジストリと一致していません（ドリフト）。生成して適用すると、現在のレジストリの内容で再公開されます。/)
   assert.doesNotMatch(textOf(stale.render()), /設定がまだ公開されていません/)
@@ -1025,21 +1029,18 @@ test('dashboard Setup never renders a published-but-unrestarted Hermes as Active
   // reports — including the pre-publish 'none' hold paired with the new result. The real-apply step
   // tail runs on a stale overview: an uninitialized mount has no engine and its Apply is disabled.
   for (const hold of ['none', 'model']) {
-    let applied = false
     const h = await dashboardHarness(t, async (url, options) => {
-      if (options?.method === 'POST' && url.endsWith('/apply')) { applied = true; return Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }) }
-      if (options?.method === 'POST') return Response.json({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }, hostRestartRequired: true })
-      return Response.json({ ...setupOverview('stale'), pending: { hermes: applied ? 'none' : hold, pi: 'model', dsh: 'none' } })
+      if (options?.method === 'POST' && url.endsWith('/apply')) return Response.json({ ok: true,
+        perRuntime: { hermes: hold === 'none' ? 'applied' : 'applied-hold-remains', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } })
+      return Response.json({ ...setupOverview('stale'), pending: { hermes: hold, pi: 'model', dsh: 'none' } })
     })
     const hermesLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes'))
-    const pendingWith = hold => new RegExp(`^hermes: Pending · hold: ${hold}\\b`)
-    await h.click('設定を生成して適用')
-    assert.match(hermesLine(), pendingWith(hold), `hold ${hold} after publish`)
-    // A later clean refresh cannot promote it either; only a real apply clears the hold.
+    await h.click('適用')
+    const expected = hold === 'none' ? /^hermes 適用済み/ : /^hermes 適用済み（保留が残っています）/
+    assert.match(hermesLine(), expected, `hold ${hold} after apply`)
+    // A later refresh reports the same hold; only an apply that clears it promotes Hermes.
     await h.timers.at(-1).fn(); await h.flush()
-    assert.match(hermesLine(), pendingWith(hold), `hold ${hold} after refresh`)
-    await h.click('Overview'); await h.click('Apply')
-    assert.match(hermesLine(), /^hermes: Active/, 'a real apply still reaches Active')
+    assert.match(hermesLine(), expected, `hold ${hold} after refresh`)
     h.dispose()
   }
 })
@@ -1048,7 +1049,7 @@ test('dashboard Setup points to Overview instead of posting a login that needs a
   const chosen = { ...chatgptOverview({ state: 'uninitialized' }),
     auth: { state: 'signed-out', active: null, registrations: [{ id: 'a' }, { id: 'b' }] } }
   const h = await dashboardHarness(t, async () => Response.json(chosen))
-  assert.match(textOf(h.render()), /Overview の認証欄からアカウントを選んでログインしてください/)
+  assert.match(textOf(h.render()), /詳細の認証欄から、ログインするアカウントを選べます。/)
   assert.equal(nodes(h.render()).some(n => n.type === 'button' && textOf(n) === 'ChatGPT にログイン'), false,
     'Setup must not post a consent-only login that the server refuses')
   // The account list itself stays Overview's job; Setup duplicates no per-account buttons.
@@ -1057,7 +1058,7 @@ test('dashboard Setup points to Overview instead of posting a login that needs a
   // A single registration still signs in from Setup as before.
   const single = { ...chosen, auth: { state: 'signed-out', active: null, registrations: [{ id: 'a' }] } }
   const one = await dashboardHarness(t, async () => Response.json(single))
-  assert.doesNotMatch(textOf(one.render()), /Overview の認証欄から/)
+  assert.doesNotMatch(textOf(one.render()), /詳細の認証欄から/)
   await one.click('ChatGPT にログイン')
   assert.deepEqual(one.calls.find(call => call.url.endsWith('/auth/login')).body, { consent: true })
 })
@@ -1075,22 +1076,20 @@ test('dashboard Setup sends an uninitialized mount to a Host restart instead of 
   assert.match(textOf(h.render()), /設定がまだ公開されていません/)
   await h.click('設定を生成して適用')
   const text = textOf(h.render())
-  assert.match(text, /設定を公開しました。まず Host を再起動してください/, 'restart is the recovery on this mount')
+  assert.match(text, /設定を公開しました/)
+  assert.match(text, /まず Host を再起動してください/, 'restart is the recovery on this mount')
   assert.doesNotMatch(text, /設定がまだ公開されていません/, 'the pre-publish intro must not survive the publish')
   assert.doesNotMatch(text, /反映には適用 \(Apply\) が必要です/, 'Apply cannot run on this mount')
 })
 
 test('dashboard Overview offers Apply for pending settings but not for healthy or uninitialized mounts', async t => {
-  const applyButton = tree => nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Apply')
+  const applyButton = tree => nodes(tree).find(n => n.type === 'button' && textOf(n) === '適用')
   const uninitialized = await dashboardHarness(t, publishThen('uninitialized'))
-  await uninitialized.click('Overview')
   assert.equal(applyButton(uninitialized.render()), undefined, 'no engine exists before the restart')
   // A stale mount keeps its engine, and a real apply is exactly its recovery.
   const stale = await dashboardHarness(t, publishThen('stale'))
-  await stale.click('Overview')
   assert.equal(applyButton(stale.render()).props.disabled, false, 'stale mounts still apply')
   // Active mounts were never gated.
   const active = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state: 'active' }, pending: { hermes: 'none', pi: 'none', dsh: 'none' } }))
-  await active.click('Overview')
   assert.equal(applyButton(active.render()), undefined, 'nothing to apply')
 })
