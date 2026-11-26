@@ -9,6 +9,13 @@ Status: accepted (2026-11-18). Supersedes the pshermes CLI (`src/startup.js`,
 provided. Amends [ADR-0144](0144-online-account-operations-through-the-management-surface.md)
 by striking its CLI-retention clause.
 
+**Partly superseded (2026-11-26) by [ADR-0147](0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md).**
+The CLI removal, the dashboard-first startup, and the resolve override's reason for existing
+all stand. What no longer holds: the four-state readiness classification, the live dsh
+settings-apply path, the apply engine and its generation/hold/activation model, and every
+clause below that depends on them. Read this record for the CLI decision; read ADR-0147 for
+the current readiness and apply posture.
+
 ## Context
 
 The CLI launcher was the only component that (a) held the startup lock for the dsh
