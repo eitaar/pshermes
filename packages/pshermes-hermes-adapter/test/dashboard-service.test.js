@@ -343,12 +343,15 @@ function allowlistedData(body) {
     'auth.registrations[]': ['id', 'label', 'pending', 'connected', 'remoteRevocation'],
   }
   const visit = (value, path) => {
-    if (Array.isArray(value)) return value.forEach(item => visit(item, path + '[]'))
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, `${path}[]`)
+      return
+    }
     if (!value || typeof value !== 'object') return
     assert(schemas[path], `unexpected object at ${path}`)
     for (const key of Object.keys(value)) {
       assert(schemas[path].includes(key), `unexpected response field ${path}.${key}`)
-      visit(value[key], path ? path + '.' + key : key)
+      visit(value[key], path ? `${path}.${key}` : key)
     }
   }
   visit(body, '')
@@ -376,7 +379,7 @@ async function dataFixture(t) {
   assert.deepEqual([...registered.keys()].sort(), Object.keys(routeMethods).map(path => dashboard + path).sort())
   const request = async (path, input = {}, status = 200, contentType = 'application/json', raw = false) => {
     const method = routeMethods[path]
-    const response = await registered.get(dashboard + path).fetch(new Request('http://localhost' + dashboard + path, {
+    const response = await registered.get(`${dashboard}${path}`).fetch(new Request(`http://localhost${dashboard}${path}`, {
       method, headers: { 'content-type': contentType }, ...(method === 'GET' ? {} : { body: raw ? input : JSON.stringify(input) }),
     }))
     assert.equal(response.headers.get('cache-control'), 'no-store')
@@ -393,19 +396,22 @@ async function dataFixture(t) {
 // A real registry on disk: the setup route prepares and publishes it, so the native targets must be
 // writable and the dsh patch must carry the row the projection requires.
 const setupRegistry = directory => ({ version: 1,
-  providers: { example: { baseUrl: 'https://example.invalid/v1', api: 'openai-completions', apiKeyEnv: 'EXAMPLE_KEY' } },
+  providers: {
+    pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
+    example: { baseUrl: 'https://example.invalid/v1', api: 'openai-completions', apiKeyEnv: 'EXAMPLE_KEY' } },
   models: { 'example/basic': modelDefinition },
   defaults: { hermes: 'example/basic', pi: 'example/basic', dsh: 'example/basic' },
   runtimes: { pi: { directory: join(directory, 'pi') }, hermes: { directory: join(directory, 'hermes') },
     dsh: { configFile: join(directory, 'dsh.yml') } } })
-const setupDsh = '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n'
+const setupDsh = directory => ['- id: llm-pi-ai', '  config: { providers: {} }', '- id: pshermes-hermes-adapter', '  config:',
+  `    localProviderDirectory: ${JSON.stringify(directory)}`, ''].join('\n')
 // Only dsh routes to the chatgpt provider: pi/hermes would otherwise publish past the gate.
 const chatgptSetupRegistry = directory => {
   const base = setupRegistry(directory)
   return { ...base,
     providers: { ...base.providers, openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
     models: { ...base.models,
-      'openai/sol': { provider: 'openai', model: 'sol', exclude: ['pi', 'hermes'], capabilities: modelDefinition.capabilities } },
+      'openai/sol': { provider: 'openai', model: 'sol', capabilities: modelDefinition.capabilities } },
     defaults: { ...base.defaults, dsh: 'openai/sol' } }
 }
 async function setupFixture(t, { registry, ready = { state: 'uninitialized' }, deps = {}, applyEngine, liveLocations } = {}) {
@@ -420,8 +426,8 @@ async function setupFixture(t, { registry, ready = { state: 'uninitialized' }, d
   await fs.writeFile(join(f.directory, 'models.yml'), JSON.stringify(source))
   // mode 0600: the shared reader refuses a secret file another user can read, so a fixture written
   // with the ambient umask would never reach the stage these cases assert.
-  await fs.writeFile(join(f.directory, '.env'), `EXAMPLE_KEY='${plantedKey}'\n`, { mode: 0o600 })
-  await fs.writeFile(join(f.directory, 'dsh.yml'), setupDsh)
+  await fs.writeFile(join(f.directory, '.env'), `EXAMPLE_KEY='${plantedKey}'\nLOCAL_INFERENCE=local-inference-key\n`, { mode: 0o600 })
+  await fs.writeFile(join(f.directory, 'dsh.yml'), setupDsh(f.directory))
   await assert.rejects(fs.access(join(f.directory, '.pshermes-pending.json')), 'a fresh install has no pending state yet')
   const registered = new Map()
   installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) { registered.set(route.path, route) } } } },
@@ -432,9 +438,9 @@ async function setupFixture(t, { registry, ready = { state: 'uninitialized' }, d
     { createAuth: f.createAuth, openBrowser: async () => {},
       discover: async () => undefined, validateNative: async () => {}, ...deps })
   const request = async (path, input = {}, status = 200) => {
-    const route = registered.get(dashboard + path)
+    const route = registered.get(`${dashboard}${path}`)
     if (route === undefined) return { status: 404, body: undefined }
-    const response = await route.fetch(new Request('http://localhost' + dashboard + path, { method: 'POST',
+    const response = await route.fetch(new Request(`http://localhost${dashboard}${path}`, { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }))
     assert.equal(response.headers.get('cache-control'), 'no-store')
     assert.equal(response.status, status, path)
@@ -709,7 +715,7 @@ test('dashboard overview reports the readiness state and only a validation defec
     const registered = new Map()
     installDashboardService({ effect: fn => fn(), connection: { fetch: { register(route) { registered.set(route.path, route) } } } },
       { directory: f.directory, applyEngine: f.applyEngine, ready }, { createAuth: f.createAuth, openBrowser: async () => {} })
-    const response = await registered.get(dashboard + 'overview').fetch(new Request('http://localhost' + dashboard + 'overview'))
+    const response = await registered.get(`${dashboard}overview`).fetch(new Request(`http://localhost${dashboard}overview`))
     assert.equal(response.status, 200)
     const body = await response.json()
     assert.deepEqual(body.ready, ready)
@@ -726,8 +732,9 @@ test('dashboard overview reads current registry, incomplete credentials, holds a
   assert.deepEqual(first.pending, { hermes: 'none', pi: 'none', dsh: 'none' })
   const draft = dataRegistry()
   draft.providers.second = { ...draft.providers.example, apiKeyEnv: 'SECOND_KEY' }
-  draft.providers.disabled = { ...draft.providers.example, apiKeyEnv: 'DISABLED_KEY', enabled: false }
-  draft.models['openai/sol'] = { ...modelDefinition, provider: 'openai', exclude: ['pi', 'hermes'] }
+  draft.models['openai/sol'] = { ...modelDefinition, provider: 'openai' }
+  // A ChatGPT provider matters only once a default routes to it.
+  draft.defaults.dsh = 'openai/sol'
   const file = join(f.directory, 'models.yml')
   await fs.writeFile(file, JSON.stringify(draft))
   for (const key of ["SECONDKEY='typo'", "SECOND_KEY='  '"]) {
@@ -736,7 +743,8 @@ test('dashboard overview reads current registry, incomplete credentials, holds a
     assert.equal(view.usesChatgpt, true)
     assert.deepEqual(view.incomplete, [{ providerId: 'second', secretEnv: 'SECOND_KEY' }])
   }
-  draft.models['openai/sol'].exclude.push('dsh')
+  delete draft.models['openai/sol']
+  draft.defaults.dsh = 'example/basic'
   await fs.writeFile(file, JSON.stringify(draft))
   assert.equal((await f.request('overview')).usesChatgpt, false)
   await fs.rm(join(f.directory, '.env'))
@@ -940,8 +948,8 @@ test('dashboard relative directory shows the defect and registers no writable ro
     createAuth: () => { reached.push('auth'); return unwritable() },
     openBrowser: async () => {},
   })
-  assert.deepEqual([...registered.keys()], [dashboard + 'overview'], 'only the overview is mounted')
-  const overview = await registered.get(dashboard + 'overview').fetch(new Request('http://localhost' + dashboard + 'overview'))
+  assert.deepEqual([...registered.keys()], [`${dashboard}overview`], 'only the overview is mounted')
+  const overview = await registered.get(`${dashboard}overview`).fetch(new Request(`http://localhost${dashboard}overview`))
   assert.equal(overview.status, 200, 'the owner sees the defect instead of a 500')
   assert.equal(overview.headers.get('cache-control'), 'no-store')
   const body = await overview.json()

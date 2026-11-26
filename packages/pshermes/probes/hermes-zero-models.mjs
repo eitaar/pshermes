@@ -63,9 +63,12 @@ assert.ok(config.providers?.pshermes, 'Hermes received no pshermes provider row'
 assert.ok(config.providers['pshermes-chat'], 'Hermes lost the Chat Completions companion row')
 assert.equal(config.providers.pshermes.transport, 'codex_responses')
 assert.equal(config.providers['pshermes-chat'].transport, 'chat_completions')
-// The loopback holds the upstream credential, so nothing points Hermes back at the Host.
-assert.equal(config.providers.pshermes.key_cmd, '')
-assert.equal(config.providers['pshermes-chat'].key_cmd, '')
+// The loopback holds the upstream credential: no key_cmd points back at the Host, and the inline
+// key stays empty so Hermes reads key_env instead.
+for (const row of [config.providers.pshermes, config.providers['pshermes-chat']]) {
+  assert.equal(Object.hasOwn(row, 'key_cmd'), false, 'key_cmd')
+  assert.equal(row.api_key, '', 'api_key')
+}
 assert.equal(config.providers.pshermes.key_env, 'LOCAL_INFERENCE')
 assert.deepEqual(config.providers.pshermes.models ?? {}, {}, 'Hermes must receive no per-model rows')
 assert.equal(config.model.provider, 'custom:pshermes')

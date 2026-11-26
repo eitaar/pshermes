@@ -46,6 +46,9 @@ async function start(t, directory, overrides = {}, config = {}) {
     },
     installDshHoldGate,
     installDshManagedKeys,
+    // The loopback route is reachable as soon as the registry declares it; its HTTP surface has its
+    // own tests, so the installed-startup harness only has to let the mount continue.
+    installProviderHostRoutes() {},
     // No real Pi child in this harness: the verification spawn is proved in pi-verification.test.js.
     verifyPiSpawn: async () => false,
     guardDshAdmission: () => () => {}, registerHermesModelRoutes: async () => {},
@@ -54,7 +57,7 @@ async function start(t, directory, overrides = {}, config = {}) {
     openChangeStore: async () => ({ close() {} }), createPiChanges: () => ({}), createPiDeletion: () => ({}),
     ...overrides }
   await new Function(...Object.keys(dependencies), `${body}; return apply`)(...Object.values(dependencies))(ctx,
-    { modelRegistryDir: directory, ...config })
+    { modelRegistryDir: directory, localProviderDirectory: directory, ...config })
   return { frozenModels, async stream(options = { provider: 'openai', model: frozenModels[0], sessionId: 'session' }) {
     let dispatched = false
     for await (const chunk of stream(options, async function* () { yield 'sent' })) {
@@ -69,17 +72,20 @@ async function fixture(t, configure) {
   const pi = join(directory, 'pi'), hermes = join(directory, 'hermes'), dsh = join(directory, 'dsh.yml')
   await mkdir(pi); await mkdir(hermes)
   const registry = { version: 1,
-    providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' },
+    providers: {
+      pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
+      river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' },
       openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
     models: { basic: { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } },
-      sol: { provider: 'openai', model: 'sol', exclude: ['pi', 'hermes'], capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
+      sol: { provider: 'openai', model: 'sol', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'basic', hermes: 'basic', dsh: 'sol' },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }
   configure?.(registry)
   const save = () => writeFile(join(directory, 'models.yml'), stringify(registry))
   await save()
-  await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
-  await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
+  await writeFile(join(directory, '.env'), 'KEY=fixture\nLOCAL_INFERENCE=local-inference-key\n', { mode: 0o600 })
+  await writeFile(dsh, ['- id: llm-pi-ai', '  config: { providers: {} }', '- id: pshermes-hermes-adapter', '  config:',
+    `    localProviderDirectory: ${JSON.stringify(directory)}`, ''].join('\n'))
   await pending.setPending(directory, 'dsh', 'model')
   const plan = await prepareModelConfiguration(directory)
   const snapshot = createConfigurationSnapshot(plan)
@@ -130,11 +136,13 @@ test('index dsh startup does not clear a different configuration republished whi
   const f = await fixture(t)
   const staged = (await pending.readPending(f.directory)).dshActivation
   assert.ok(staged, 'apply records the identity before a subsequent startup can republish')
-  f.registry.models.sol.model = 'different'
+  // A republish that leaves dsh's own bytes identical needs no restart: renaming a model's wire id is
+  // a catalog fact. Only a republished *different default* changes the profile the Host must adopt.
+  f.registry.defaults.dsh = 'basic'
   await f.save()
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
   const host = await start(t, f.directory)
-  assert.deepEqual(host.frozenModels, ['different'])
+  assert.deepEqual(host.frozenModels, ['sol'])
   assert.equal((await pending.readPending(f.directory)).holds.dsh, 'model')
   assert.deepEqual((await pending.readPending(f.directory)).dshActivation, staged)
   await assert.rejects(host.stream(), { code: 'auth/pending-hold' })
@@ -254,7 +262,10 @@ test('index dsh startup installs the managed-key override for an active API-key-
   })
   assert.equal(resolutions.length, 1, 'an active api-key route installs exactly one override')
   const projected = resolutions[0]()
-  assert.equal(projected.KEY, 'fixture', 'the override answers from the plan-derived central .env map')
+  // dsh is given the loopback's inference key only: every upstream credential stays in the
+  // provider, so a per-connection key must not reach the harness at all.
+  assert.equal(projected.LOCAL_INFERENCE, 'local-inference-key', 'the override answers from the plan-derived .env map')
+  assert.equal(projected.KEY, undefined, 'a per-upstream key never reaches dsh')
   assert.equal(host.frozenModels, undefined, 'no managed authentication is mounted')
 })
 
@@ -264,7 +275,7 @@ test('index dsh startup refuses API-key-only turns while a hold stands', async t
     registry.models = { basic: registry.models.basic }
     registry.defaults = { pi: 'basic', hermes: 'basic', dsh: 'basic' }
   })
-  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('id: basic', 'id: other'))
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: basic', 'model: other'))
   const services = []
   const host = await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps),
     installDshAuthentication: () => assert.fail('an API-key-only install must not mount managed authentication'),
@@ -434,7 +445,6 @@ for (const atInstall of [false, true]) test(`installed Hermes admission for ${at
     registry.defaults.dsh = 'basic'
     provider = registry.providers.openai
     model = registry.models.sol
-    model.exclude = ['pi', 'dsh']
     if (!atInstall) { delete registry.providers.openai; delete registry.models.sol }
   })
   let signedIn = atInstall, preflights = 0, conversations, saved

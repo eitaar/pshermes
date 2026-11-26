@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
-import { dshSettingsSections, hasNonVolatileDshDrift, ownershipManifestName, prepareModelConfiguration,
-  publishModelConfiguration } from './model-configuration.js'
+import { ownershipManifestName, prepareModelConfiguration, publishModelConfiguration } from './model-configuration.js'
 import { clearPending, readPending, stageDshActivation } from './pending-holds.js'
 
 /** Hash exact publication bytes and their targets, not a second model projection. */
@@ -125,9 +124,6 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       if (activeWork) return { ok: false, error: busyError }
       applying = claim(applyRunningError)
       let committed = false
-      // The live seam may have serialized dsh's own bytes before a later step failed: that is
-      // written state the refusal must disclose, even though nothing here was published.
-      let seamLanded = false
       let verifyGeneration, verifyRoute, thisGeneration
       try {
         if (!await deps.isIdle()) return { ok: false, error: busyError }
@@ -142,26 +138,10 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         // difference cannot, and then the whole plan publishes raw and waits for the next restart.
         // A raw publication this Host has not adopted yet owns that restart: a live edit would clear
         // the marker the owner is still waiting on, so dsh stays on the raw semantics until adoption.
-        const sections = deps.liveDshApply === undefined || captured.dshActivation !== undefined
-          ? undefined : liveDshSections(fresh)
-        let dsh = 'pending-host-restart'
-        if (sections !== undefined) {
-          try {
-            if (await deps.liveDshApply(sections, fresh) === 'applied') { dsh = 'applied'; seamLanded = true }
-          } catch (error) {
-            // A replace that already landed is a partial save, whatever failed after it.
-            seamLanded = error.landed === true
-            // The owner edited dsh settings concurrently, or the seam refused a foreign profile:
-            // refused before anything is published.
-            if (refused(error)) throw error
-            // dsh may already have serialized its own bytes, which no rollback undoes (spec §4.6): the
-            // hold stands, and this apply must neither rewrite its profile nor promise a restart.
-            dsh = 'failed'
-          }
-        }
-        // Once the seam has touched the profile, only the remaining writes publish raw: a plan that
-        // still carried the dsh write would be refused as changed after preflight.
-        const seamOwnsDsh = dsh !== 'pending-host-restart'
+        // Nothing volatile is projected any more, so every apply publishes raw bytes and the
+        // restart is what adopts them: dsh has no live path to take.
+        const dsh = 'pending-host-restart'
+        const seamOwnsDsh = false
         await (deps.publish ?? publishModelConfiguration)(seamOwnsDsh
           ? { ...fresh, writes: fresh.writes.filter(write => write.file !== fresh.targets.dsh) } : fresh)
         committed = true
@@ -195,7 +175,7 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         thisGeneration = piGeneration
         return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh } }
       } catch (error) {
-        const partial = committed || seamLanded
+        const partial = committed
         return { ok: false, error: error.message, ...(partial ? { committed: true } : {}),
           // A refusal before any write is the seam's own answer, in its own words; the dashboard
           // renders it as a refusal rather than a generic failure. A partial save stays a failure.
@@ -221,11 +201,6 @@ export function createApplyEngine({ directory, snapshot, deps }) {
  * The dsh sections this apply can write live, or undefined when it cannot: a row-level difference has
  * no live path, and unparsable before bytes are a defect state with no apply path at all.
  */
-function liveDshSections(fresh) {
-  try {
-    return hasNonVolatileDshDrift(fresh) ? undefined : dshSettingsSections(fresh)
-  } catch { return undefined }
-}
 
 /** The published plan's own Pi default entry, which is the claim this apply verifies. */
 function publishedPiDefault(fresh) {

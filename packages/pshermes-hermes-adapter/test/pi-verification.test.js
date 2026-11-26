@@ -16,12 +16,15 @@ async function fixture(t) {
   const pi = join(directory, 'pi'), hermes = join(directory, 'hermes'), dsh = join(directory, 'dsh.yml')
   await mkdir(pi); await mkdir(hermes)
   await writeFile(join(directory, 'models.yml'), stringify({ version: 1,
-    providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
+    providers: {
+      pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
+      river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
     models: { basic: { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'basic', hermes: 'basic', dsh: 'basic' },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }))
-  await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
-  await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
+  await writeFile(join(directory, '.env'), 'KEY=fixture\nLOCAL_INFERENCE=local-inference-key\n', { mode: 0o600 })
+  await writeFile(dsh, ['- id: llm-pi-ai', '  config: { providers: {} }', '- id: pshermes-hermes-adapter', '  config:',
+    `    localProviderDirectory: ${JSON.stringify(directory)}`, ''].join('\n'))
   const plan = await prepareModelConfiguration(directory)
   await publishModelConfiguration(plan)
   return { directory, plan, snapshot: createConfigurationSnapshot(plan) }

@@ -13,14 +13,17 @@ async function fixture(t) {
   const directory = join(root, 'central'), pi = join(root, 'pi'), hermes = join(root, 'hermes'), dsh = join(root, 'dsh.yml')
   await Promise.all([directory, pi, hermes].map(path => mkdir(path, { recursive: true })))
   const registry = { version: 1,
-    providers: { river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
+    providers: {
+      pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
+      river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
     models: { basic: { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'basic', hermes: 'basic', dsh: 'basic' },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }
   const save = () => writeFile(join(directory, 'models.yml'), stringify(registry))
   await save()
-  await writeFile(join(directory, '.env'), 'KEY=fixture\n', { mode: 0o600 })
-  await writeFile(dsh, '- id: llm-pi-ai\n  config: { providers: {} }\n- id: pshermes-hermes-adapter\n  config: {}\n')
+  await writeFile(join(directory, '.env'), 'KEY=fixture\nLOCAL_INFERENCE=local-inference-key\n', { mode: 0o600 })
+  await writeFile(dsh, ['- id: llm-pi-ai', '  config: { providers: {} }', '- id: pshermes-hermes-adapter', '  config:',
+    `    localProviderDirectory: ${JSON.stringify(directory)}`, ''].join('\n'))
   return { root, directory, registry, save, dsh, pi, hermes }
 }
 
@@ -60,7 +63,7 @@ test('projected native files matching the registry are active', async t => {
 test('any drift from the registry is stale, including one edited native file', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  await writeFile(join(f.pi, 'models.json'), (await readFile(join(f.pi, 'models.json'), 'utf8')).replace('"basic"', '"edited"'))
+  await writeFile(join(f.pi, 'models.json'), (await readFile(join(f.pi, 'models.json'), 'utf8')).replace('$LOCAL_INFERENCE', '$EDITED'))
   assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
 })
 
@@ -68,14 +71,14 @@ test('any drift from the registry is stale, including one edited native file', a
 test('a dsh profile whose bytes differ but semantics match is active', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('apiKeyEnv: KEY', 'apiKeyEnv: "KEY"'))
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: basic', 'model: "basic"'))
   assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'active' })
 })
 
 test('a dsh profile with real semantic drift is still stale', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('apiKeyEnv: KEY', 'apiKeyEnv: OTHER'))
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: basic', 'model: other'))
   assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
 })
 
@@ -87,7 +90,7 @@ test('non-dsh drift keeps readiness stale even when only its bytes changed', asy
   const pi = join(f.pi, 'models.json')
   await writeFile(pi, JSON.stringify(JSON.parse(await readFile(pi, 'utf8'))))
   assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
-  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('apiKeyEnv: KEY', 'apiKeyEnv: "KEY"'))
+  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: basic', 'model: "basic"'))
   assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
 })
 
