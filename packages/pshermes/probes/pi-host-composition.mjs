@@ -147,7 +147,7 @@ const headers = { 'content-type': 'application/json', cookie }
 
 try {
   const created = await fetch(`${base}/api/pshermes/pi/sessions`, { method: 'POST', headers,
-    body: JSON.stringify({ model: MODEL, reasoningEffort: 'off' }) })
+    body: JSON.stringify({ model: MODEL }) })
   const createdBody = await created.text()
   assert.equal(created.status, 201, `the Host did not create the Pi conversation: ${createdBody} ${hostLog}`)
   const sessionId = JSON.parse(createdBody).sessionId
