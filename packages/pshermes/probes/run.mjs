@@ -107,7 +107,7 @@ try {
   const config = join(directory, 'provider.yml')
   const fakeOrigin = `http://127.0.0.1:${upstream.address().port}`
   if (plan) {
-    const { createCentralAuth } = await import('@pshermes/hermes-adapter/central-auth')
+    const { createCentralAuth } = await import('../src/central-auth.js')
     const auth = await createCentralAuth({ directory: join(directory, '.pshermes-auth'), provider: { login: async () => ({
       clientId: 'oaiapp_fixture', issuer: 'https://auth.openai.com', subject: 'fixture', tokens: { accessToken: upstreamKey,
         refreshToken: 'unused-fixture-refresh', idToken: 'fixture-id', scopes: ['chatgpt.tokens.use.direct'], expiresAt: Date.now() + 3600000, earliestRefreshAt: null } }) } })

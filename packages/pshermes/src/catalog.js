@@ -1,4 +1,4 @@
-import { discoverProviderModels } from '@pshermes/hermes-adapter/model-discovery'
+import { discoverProviderModels } from './model-discovery.js'
 
 // The issued ID, not configuration order, carries the billing choice through every harness.
 // Model IDs may themselves contain slashes. A new SIWC registration is a new offering.

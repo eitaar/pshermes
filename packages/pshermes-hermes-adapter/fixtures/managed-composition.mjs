@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stringify, parse } from 'yaml'
 import * as adapter from '../src/index.js'
 import * as publication from '../../pshermes-session/src/index.js'
-import { createCentralAuth } from '../src/central-auth.js'
-import { openAuthStore } from '../src/central-auth-store.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
+import { openAuthStore } from '@pshermes/provider/central-auth-store'
 
 export async function prepareComposition(root) {
   const dsh = join(root, 'dsh', 'profiles', 'fixture', 'cordis.patch.yml')

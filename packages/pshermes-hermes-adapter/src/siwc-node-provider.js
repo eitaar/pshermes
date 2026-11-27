@@ -1,4 +1,4 @@
-import { authError } from './central-auth-store.js'
+import { authError } from '@pshermes/provider/central-auth-store'
 import { observeSiwcQuotaErrors, siwcQuotaCode, siwcTransportCode } from './siwc-response-observer.js'
 
 /** Delegate conversion/streaming to the installed provider; own only admission and credentials. */

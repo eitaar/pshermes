@@ -9,8 +9,8 @@ import { prepareHermesAuthentication, hermesAuthenticationEnvironment } from '..
 import { publishModelConfiguration } from '../src/model-configuration.js'
 import { createRuntime } from '../src/runtime.js'
 import { connectGateway } from '../src/gateway.js'
-import { createCentralAuth } from '../src/central-auth.js'
-import { openAuthStore } from '../src/central-auth-store.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
+import { openAuthStore } from '@pshermes/provider/central-auth-store'
 
 export async function runManagedHermesGateway(root, authority, python, source) {
   const configuration = await prepareHermesAuthentication(root, [{ model: 'gpt-6.1-sol', name: 'Fixture',

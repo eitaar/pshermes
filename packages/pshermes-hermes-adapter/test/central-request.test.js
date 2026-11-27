@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
-import { createCentralAuth } from '../src/central-auth.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'pshermes-request-authority-'))

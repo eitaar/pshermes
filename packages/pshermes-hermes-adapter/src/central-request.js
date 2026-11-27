@@ -1,4 +1,4 @@
-import { authError } from './central-auth-store.js'
+import { authError } from '@pshermes/provider/central-auth-store'
 
 /**
  * Private native boundary: refresh stays central, and what crosses it is one access

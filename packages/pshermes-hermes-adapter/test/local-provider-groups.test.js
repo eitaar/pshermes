@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerLocalSender } from '../src/dsh-local-models.js'
-import { localProvider, localProviderName, ownedGroup, ownedGroupName, ownedNative } from '../src/local-model-capabilities.js'
+import { localProvider, localProviderName, ownedGroup, ownedGroupName, ownedNative } from '@pshermes/provider/local-model-capabilities'
 
 test('API-key connections get their own picker group; SIWC keeps the shared one', () => {
   assert.equal(localProvider('openai/gpt-5'), 'pshermes-openai')

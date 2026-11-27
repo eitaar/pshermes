@@ -1,4 +1,4 @@
-import { catalogLevels } from './local-model-capabilities.js'
+import { catalogLevels } from '@pshermes/provider/local-model-capabilities'
 import { readLocalModels } from './local-provider-host.js'
 
 /**

@@ -1,34 +1,8 @@
-import { lstat, readFile, realpath, rename, rm } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
-import { stagePrivateFile } from './private-file.js'
+import { isAbsolute } from 'node:path'
+import { readHandle } from '@pshermes/provider/control-file'
 import { registerLocalSender } from './dsh-local-models.js'
 
-const filename = '.pshermes-provider-host.json'
 const json = (body, status) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
-
-async function checkDirectory(directory) {
-  const stat = await lstat(directory)
-  if (!stat.isDirectory() || await realpath(directory) !== resolve(directory) ||
-      (process.platform !== 'win32' && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) throw Error('Unsafe provider directory')
-}
-
-/** A new port and key on every launch. Neither belongs in browser state or harness environments. */
-export async function publishProviderHost(directory, port, key) {
-  await checkDirectory(directory)
-  const target = join(directory, filename)
-  const file = await stagePrivateFile(target, JSON.stringify({ port, key }))
-  try { await rename(file, target) } finally { await rm(file, { force: true }) }
-}
-
-async function readHandle(directory) {
-  await checkDirectory(directory)
-  const file = join(directory, filename)
-  const stat = await lstat(file)
-  if (!stat.isFile() || stat.size > 512 || (process.platform !== 'win32' && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) throw new Error('Unsafe control file')
-  const { port, key } = JSON.parse(await readFile(file, 'utf8'))
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof key !== 'string' || !/^[\w-]{43}$/.test(key)) throw new Error('Invalid control file')
-  return { origin: `http://127.0.0.1:${port}`, key }
-}
 
 export async function readLocalModels(directory, inferenceKey, signal, attribution) {
   const { origin, key } = await readHandle(directory)

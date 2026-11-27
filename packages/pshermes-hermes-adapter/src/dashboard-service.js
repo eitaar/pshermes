@@ -1,6 +1,6 @@
 import { join } from 'node:path'
-import { createCentralAuth } from './central-auth.js'
-import { authError } from './central-auth-store.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
+import { authError } from '@pshermes/provider/central-auth-store'
 import { openOsBrowser } from './open-browser.js'
 import { discoverBackend } from './backend.js'
 import { applyRunningError, applyBusyError } from './apply-engine.js'

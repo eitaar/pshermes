@@ -2,7 +2,7 @@ import { readFile, lstat, mkdir, rename, rm, realpath } from 'node:fs/promises'
 import { isAbsolute, join, dirname, resolve } from 'node:path'
 import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
-import { stagePrivateFile } from './private-file.js'
+import { stagePrivateFile } from '@pshermes/provider/private-file'
 import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)

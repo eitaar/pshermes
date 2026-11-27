@@ -8,7 +8,7 @@ import { once } from 'node:events'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { validateNativeConfiguration } from '../src/native-model-validation.js'
-import { createCentralAuth } from '../src/central-auth.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
 
 async function fixture(t) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'pshermes-startup-guard-'))

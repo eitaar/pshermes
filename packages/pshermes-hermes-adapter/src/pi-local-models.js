@@ -1,6 +1,6 @@
-import { discoverProviderModels } from './model-discovery.js'
+import { discoverProviderModels } from '@pshermes/provider/model-discovery'
 
-import { siwcName, nativeThinking, planCompat } from './local-model-capabilities.js'
+import { siwcName, nativeThinking, planCompat } from '@pshermes/provider/local-model-capabilities'
 
 const provider = 'pshermes'
 const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }

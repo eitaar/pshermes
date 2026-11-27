@@ -9,6 +9,13 @@
   },
   "exports": {
     ".": "./src/index.js",
+    "./central-auth": "./src/central-auth.js",
+    "./central-auth-store": "./src/central-auth-store.js",
+    "./control-file": "./src/control-file.js",
+    "./local-model-capabilities": "./src/local-model-capabilities.js",
+    "./model-discovery": "./src/model-discovery.js",
+    "./private-file": "./src/private-file.js",
+    "./siwc-auth-provider": "./src/siwc-auth-provider.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -20,11 +27,9 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.14.0",
+    "openid-client": "6.8.8",
     "hono": "^4.13.13",
     "yaml": "^2.8.1"
-  },
-  "peerDependencies": {
-    "@pshermes/hermes-adapter": "0.0.1"
   },
   "devDependencies": {
     "@pshermes/hermes-adapter": "file:../pshermes-hermes-adapter",

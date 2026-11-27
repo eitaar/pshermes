@@ -1,4 +1,4 @@
-import { authError } from './central-auth-store.js'
+import { authError } from '@pshermes/provider/central-auth-store'
 
 /**
  * A pshermes-managed reference answers from the active projection, exactly as the launcher's

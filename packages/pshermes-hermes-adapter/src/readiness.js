@@ -1,7 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { createCentralAuth } from './central-auth.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { defect } from './model-registry.js'
 

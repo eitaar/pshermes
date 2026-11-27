@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { authError } from './central-auth-store.js'
-import { systemBootId } from './central-auth.js'
+import { authError } from '@pshermes/provider/central-auth-store'
+import { systemBootId } from '@pshermes/provider/central-auth'
 
 const NL = String.fromCharCode(10)
 // A holder keeps its marker recent, so a dead holder whose pid the OS already handed to

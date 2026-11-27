@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createCentralAuth } from '../src/central-auth.js'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
 import { installDashboardService } from '../src/dashboard-service.js'
 
 export const dashboard = '/api/pshermes/dashboard/'

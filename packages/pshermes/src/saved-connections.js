@@ -1,6 +1,6 @@
 import { link, lstat, readFile, readdir, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { stagePrivateFile } from '@pshermes/hermes-adapter/private-file'
+import { stagePrivateFile } from './private-file.js'
 
 const prefix = file => `.${basename(file)}.connection-`
 const invalid = () => new Error('Invalid saved provider connection')

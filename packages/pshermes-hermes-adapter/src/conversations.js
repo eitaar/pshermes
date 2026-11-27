@@ -1,4 +1,4 @@
-import { ownedGroup } from './local-model-capabilities.js'
+import { ownedGroup } from '@pshermes/provider/local-model-capabilities'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 

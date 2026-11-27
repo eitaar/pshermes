@@ -16,7 +16,7 @@ import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
-import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from './local-model-capabilities.js'
+import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
 const grouped = (entry, native) => {

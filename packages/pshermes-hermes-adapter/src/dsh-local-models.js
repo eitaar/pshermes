@@ -7,7 +7,7 @@ const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
 // Only SIWC offering IDs carry a registration before the first slash.
-import { siwcName as planModel, catalogLevels, nativeThinking, planCompat, localProvider, localProviderName } from './local-model-capabilities.js'
+import { siwcName as planModel, catalogLevels, nativeThinking, planCompat, localProvider, localProviderName } from '@pshermes/provider/local-model-capabilities'
 const planInstructions = body => ({ ...body, input: body.input.map(item =>
   item.role === 'system' ? { ...item, role: 'developer' } : item) })
 

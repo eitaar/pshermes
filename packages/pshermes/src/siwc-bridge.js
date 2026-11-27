@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from 'node:path'
-import { createCentralAuth } from '@pshermes/hermes-adapter/central-auth'
+import { createCentralAuth } from './central-auth.js'
 
 export const siwcBase = 'https://api.openai.com/v1'
 
