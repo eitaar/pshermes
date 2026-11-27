@@ -26,11 +26,15 @@ What that leaves:
   is serving a turn.
 - **Readiness is one axis.** `uninitialized` / `validation` / `active` / `stale`, decided from
   whether the managed files hold the published bytes. Drift is reported, not enforced.
+- **Changed files are dsh's.** [ADR-0148](adr/0148-changed-files-are-dshs.md) deleted pshermes'
+  own Pi change pipeline (evidence, extension, service, store and the isolated-realm bridge) and
+  left the stock `dsh-workspace-changes` on its normal seat. A Pi session outside a git work tree
+  therefore lists no changed files, as Hermes and dsh sessions already did.
 
 Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zero-models.mjs`
 drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
-starts real Hermes on the loopback-only projection. The adapter suite is 696 passing with no
-failures and 153 environment-gated skips; `packages/pshermes` is 18/18. The dsh browser
+starts real Hermes on the loopback-only projection. The adapter suite is 628 passing with no
+failures and 125 environment-gated skips; `packages/pshermes` is 51/51. The dsh browser
 composition test in `guarded-startup.test.js` remains environment-gated on
 `PSHERMES_DSH_ENTRY` / `PSHERMES_PI_CLI` / `PSHERMES_HERMES_SOURCE` / `PSHERMES_HERMES_PYTHON`
 and was not run, so the three-harness browser composition is historical evidence only.
@@ -39,8 +43,9 @@ and was not run, so the three-harness browser composition is historical evidence
 
 The sections below describe mechanisms that no longer exist and are kept as measurement
 history: the dsh live apply through the Host settings seam (2026-11-19), the activation
-generation and pending-hold semantics quoted in it, and the per-model distribution those
-holds protected. Read them as what was true at their date, not as current behaviour.
+generation and pending-hold semantics quoted in it, the per-model distribution those holds
+protected, and the Pi change-evidence pipeline the October verification reports measured
+(ADR-0148). Read them as what was true at their date, not as current behaviour.
 
 ## Local provider and retirement of dashboard model editing (2026-11-22)
 
