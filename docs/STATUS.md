@@ -38,11 +38,16 @@ Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zer
 drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
 starts real Hermes on the loopback-only projection. The adapter suite is 628 passing with no
 failures and 125 environment-gated skips; `packages/pshermes` is 51/51. With all four binaries
-present the adapter suite is 656 passing, 0 failing and 79 environment-gated skips. The
-three-harness browser composition test that asserted the removed managed-access route was
-deleted once that environment was finally available: it required the harnesses to reach
-ChatGPT themselves, which ADR-0147 retired, and the loopback route is covered by the probes
-and by the real-Pi and real-dsh cases that do run.
+present the adapter suite is 657 passing with no failures.
+
+Two whole coverage lanes were retired once that environment was finally available, because
+both described mechanisms ADR-0147 removed. The three-harness browser composition required
+Pi, Hermes and dsh to reach ChatGPT themselves. The `PSHERMES_CODEX_CONTRACT=1` lane (six
+files, 851 test lines and the fixtures behind them) measured 14 passing and 47 failing: the
+failures asserted central-auth-before-dispatch, managed routes and a pinned
+`@deepseek-ai/dsh-llm-pi-ai` version, and the rest leaned on the older `ctx.waterfall` plugin
+API. What those lanes claimed to protect now lives in `packages/pshermes` (central auth, SIWC
+and publication, 51 tests) and in the real-binary probes, so neither lane can go unrun again.
 
 ### Superseded by ADR-0147
 

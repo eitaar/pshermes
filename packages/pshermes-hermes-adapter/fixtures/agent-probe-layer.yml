@@ -1,9 +1,0 @@
-# Explicit coexisting-Agent experiment; not the default ADR-0133 composition.
-- id: pshermes-hermes-adapter
-  disabled: true
-- id: pshermes-session
-  config:
-    sessionId: session-pshermes-agent-probe
-- insert:
-    - id: pshermes-hermes-agent-probe
-      name: './agent-probe.mjs'

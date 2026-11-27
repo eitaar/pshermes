@@ -1,33 +1,7 @@
-import { fixture, routes } from '../fixtures/dashboard-auth.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { probeCodexContract } from '../fixtures/codex-native-contract.mjs'
 import { installDshManagedKeys } from '../src/dsh-auth.js'
-import { createApplyEngine } from '../src/apply-engine.js'
 
-
-async function drain(stream) { for await (const _ of stream) { /* Exercise native iteration and finalization. */ } }
-
-
-// C1, the reverse direction: a stream that already passed admission is work the apply lease
-// excludes, so an apply starting afterwards refuses instead of publishing under it.
-// The engine is real, so its side effects are too: a controlled apply still stages its pending
-// evidence, which belongs to a directory this test owns and removes.
-const engagementEngine = async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'pshermes-engagement-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  return createApplyEngine({ directory, snapshot: { current: {}, swap() {}, activate() {} },
-    deps: { isIdle: async () => true, prepare: async () => ({ writes: [] }), publish: async () => {},
-      restartHermesBackend: async () => ({ ok: true }) } })
-}
-
-// C1 at the mount boundary: index.js exposes both listeners before the engine is constructed, so a
-// stream can begin while the getter still has nothing to hand out. Such a stream outlives the mount
-// and would never register against the engine that arrives, so it must not be admitted at all.
-const terminalBytes = new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","text":"雪☃"}}\n\n')
 
 // P0: the launcher used to merge plan.environments.dsh into the dsh child. A directly started dsh
 // keeps its own environment, so a key present only in the central .env must be answered here.
