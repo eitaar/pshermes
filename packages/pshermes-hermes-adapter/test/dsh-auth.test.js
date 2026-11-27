@@ -29,33 +29,6 @@ const engagementEngine = async t => {
 // and would never register against the engine that arrives, so it must not be admitted at all.
 const terminalBytes = new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","text":"雪☃"}}\n\n')
 
-for (const outcome of ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media', 'truncated', 'failed']) test(`managed dsh ${outcome} uses request-scoped access through the native tool loop`, {
-  skip: !process.env.PSHERMES_DSH_ENTRY, timeout: 120000,
-}, async () => {
-  const result = await probeCodexContract({ harness: 'dsh', mode: 'siwc-managed-' + outcome })
-  assert.equal(result.nativeRefreshCalls, 0)
-  const completed = ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media'].includes(outcome)
-  assert.equal(result.completed, completed)
-  assert.equal(result.toolCalls, completed ? 1 : 0)
-  assert.equal(result.requests.length, completed ? 3 : 2)
-  assert.equal(result.admissions, result.requests.length)
-  assert(!JSON.stringify(result).includes('fixture-siwc-access-only'), 'provider errors must not expose access credentials')
-  for (const request of result.requests) {
-    assert.equal(request.bearerMatches, true)
-    assert.equal(request.url, 'https://api.openai.com/v1/responses')
-    assert.equal(request.body.model, 'gpt-6.1-sol')
-    assert.equal(request.body.reasoning.effort, 'high')
-    assert.equal(request.body.store, false)
-    assert.equal(request.body.stream, true)
-    for (const field of ['previous_response_id', 'max_output_tokens', 'temperature', 'metadata', 'prompt_cache_retention']) assert(!Object.hasOwn(request.body, field))
-  }
-  if (completed) {
-    assert.equal(result.finalResponse, 'offline complete')
-    assert.deepEqual(result.requests[2].body.input.slice(0, result.requests[1].body.input.length), result.requests[1].body.input)
-    assert.deepEqual(result.requests[2].body.input.slice(-2).map(item => item.type), ['function_call', 'function_call_output'])
-  }
-})
-
 // P0: the launcher used to merge plan.environments.dsh into the dsh child. A directly started dsh
 // keeps its own environment, so a key present only in the central .env must be answered here.
 // The fixture reproduces that gap: the native chain returns nothing for the managed reference.

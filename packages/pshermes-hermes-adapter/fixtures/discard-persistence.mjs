@@ -76,6 +76,10 @@ if (mode === 'seed') {
   catch (cause) { throw new Error('Invalid scratch native history fixture', { cause }) }
   const listeners = new Set()
   const gateway = { onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn) }, close() {},
+    // This fixture models a gateway that accepts the capability silently and asks nothing back.
+    async advertiseServerRequests() {},
+    onServerRequest() { return () => {} },
+    async respond() {}, respondError() {},
     async request(method, params) {
       await appendFile(join(root, 'requests.jsonl'), JSON.stringify({ method, params }) + '\n')
       if (method === 'session.resume') return { session_id: 'live-fixed', stored_session_id: params.session_id, running: false }
@@ -114,6 +118,12 @@ if (mode === 'seed') {
       if (!value.pending) await pause('before-index')
       await mappings.put(key, value)
       if (!value.pending) await pause('after-index')
+    }, async update(key, mutate) {
+      // Discard writes through update, so the index barriers must cover both write shapes.
+      const next = mutate(mappings.get(key))
+      if (!next?.pending) await pause('before-index')
+      await mappings.update(key, () => next)
+      if (!next?.pending) await pause('after-index')
     } } }, () => {})
   if (mode === 'discard') await runtime.discard()
   else if (mode === 'refuse-tool') {

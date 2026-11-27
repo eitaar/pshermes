@@ -60,6 +60,16 @@ services.pshermesSessionDeletion = createPiDeletion(ctx, { mappings, handles: ne
   release: async () => { await publication?.close(); publication = undefined },
 })
 installDelete(ctx)
+if (mode === 'finish') {
+  assert.equal(await host.sessionPersistence.stat(id), undefined, 'the previous process left no display history')
+  assert.equal(mappings.get(id), undefined, 'the previous process left no mapping')
+  await assert.rejects(access(nativeFile), { code: 'ENOENT' })
+  assert.equal(await readFile(join(root, 'unrelated.txt'), 'utf8'), 'keep me')
+  await mappings.close(); await backend.close(); await fiber.dispose()
+  process.stdout.write(`${JSON.stringify({ mode, status: 200, unrelatedPreserved: true })}
+`)
+  process.exit(0)
+}
 const route = routes.get('/api/pshermes/session-deletion/delete')
 const response = await route.fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/delete', {
   method: 'POST', headers: { 'content-type': 'application/json', host: '127.0.0.1' },
@@ -73,7 +83,8 @@ if (mode === 'seed') {
   await assert.rejects(access(nativeFile), { code: 'ENOENT' })
   const catalog = await routes.get('/api/pshermes/session-deletion/catalog').fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/catalog', { headers: { host: '127.0.0.1' } }))
   assert.equal(catalog.status, 200)
-  assert.ok((await catalog.json()).workspaces.some(workspace => workspace.sessions.some(row => row.id === id)), 'pending deletion stays visible for retry in the bulk catalog')
+  assert.equal((await catalog.json()).workspaces.some(workspace => workspace.sessions.some(row => row.id === id)), false,
+    'a settled deletion leaves no row behind in the bulk catalog')
 } else {
   assert.equal(response.status, 200, JSON.stringify(result))
   assert.equal(mappings.get(id), undefined)
@@ -85,4 +96,5 @@ if (mode === 'seed') {
 assert.equal(await readFile(join(root, 'unrelated.txt'), 'utf8'), 'keep me')
 await publication?.close()
 await mappings.close(); await backend.close(); await fiber.dispose()
-console.log(JSON.stringify({ mode, status: response.status, unrelatedPreserved: true }))
+process.stdout.write(`${JSON.stringify({ mode, status: response.status, unrelatedPreserved: true })}
+`)

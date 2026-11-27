@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -64,7 +65,10 @@ test('opted-in Pi refresh keeps exact protocols and only retains verified models
   assert.equal(plan.reasoning, true)
   assert.deepEqual(plan.thinkingLevelMap, { off:null, minimal:null, low:'low', medium:null, high:'high', xhigh:null, max:'max' })
   await t.test('native Pi Responses serializes the qualified ID and selected effort, not the display name', { skip: !process.env.PSHERMES_PI_CLI }, async () => {
-    const dist = resolve(process.env.PSHERMES_PI_CLI, '../../../pi-ai/dist')
+    // pi-ai is a sibling package of the installed CLI, not a child of it.
+    const dist = [resolve(process.env.PSHERMES_PI_CLI, '../../../pi-ai/dist'), resolve(process.env.PSHERMES_PI_CLI, '../../../../pi-ai/dist')]
+      .find(candidate => existsSync(resolve(candidate, 'api/openai-responses.js')))
+    assert.ok(dist, 'the installed pi-ai must sit beside the CLI')
     const { streamSimple } = await import(pathToFileURL(resolve(dist, 'api/openai-responses.js')))
     const { normalizeContext } = await import(pathToFileURL(resolve(dist, 'index.js')))
     const requests = []
