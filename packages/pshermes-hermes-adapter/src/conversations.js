@@ -115,7 +115,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
             return Response.json({ error: `Choose an eligible ${harness} model and reasoning effort` }, { status: 400 })
           }
-          modelRoute = { model: selected.model, provider: selected.nativeProvider ?? selected.provider,
+          // A loopback install serves every declared model through its one native row: routing to
+          // the provider the model was declared on would name a provider the harness cannot start.
+          modelRoute = { model: selected.model,
+            provider: isLocal() ? localProviderFor(harness) : selected.nativeProvider ?? selected.provider,
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
         }
       } else if (input.reasoningEffort !== undefined) {

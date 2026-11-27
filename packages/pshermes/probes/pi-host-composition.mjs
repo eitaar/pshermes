@@ -97,19 +97,20 @@ await writeFile(patchFile, [
   `    modelRegistryDir: ${central}`, `    localProviderDirectory: ${central}`, '',
 ].join('\n'))
 
-// A capability override is declared on the loopback provider: a model declared on the upstream
-// provider maps to a Pi route naming that provider, which Pi cannot start.
+// Declared on the upstream provider on purpose: whichever provider a model is declared on, a
+// loopback install must start the harness on its one native row.
 const registry = {
   version: 1,
   providers: { pshermes: { baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-responses',
-    apiKeyEnv: 'LOCAL_INFERENCE' } },
-  models: { [MODEL]: { provider: 'pshermes', model: MODEL,
+    apiKeyEnv: 'LOCAL_INFERENCE' },
+    work: { baseUrl: upstreamUrl, api: 'openai-responses', apiKeyEnv: 'WORK_KEY' } },
+  models: { [MODEL]: { provider: 'work', model: MODEL,
     capabilities: { input: ['text'], contextWindow: 32000, maxTokens: 2048, reasoning: [] } } },
   defaults: { pi: MODEL, hermes: MODEL, dsh: MODEL },
   runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: patchFile } },
 }
 await writeFile(join(central, 'models.yml'), stringify(registry))
-await writeFile(join(central, '.env'), `LOCAL_INFERENCE=${inferenceKey}\n`, { mode: 0o600 })
+await writeFile(join(central, '.env'), `LOCAL_INFERENCE=${inferenceKey}\nWORK_KEY=${upstreamKey}\n`, { mode: 0o600 })
 await writeFile(join(central, 'provider.yml'), stringify({ port: providerPort, inferenceKey,
   connections: { work: { baseUrl: upstreamUrl, apiKeyEnv: 'WORK_KEY' } } }))
 await publishModelConfiguration(await prepareModelConfiguration(central))
@@ -146,7 +147,7 @@ const headers = { 'content-type': 'application/json', cookie }
 
 try {
   const created = await fetch(`${base}/api/pshermes/pi/sessions`, { method: 'POST', headers,
-    body: JSON.stringify({ model: MODEL, provider: 'pshermes', reasoningEffort: 'off' }) })
+    body: JSON.stringify({ model: MODEL, reasoningEffort: 'off' }) })
   const createdBody = await created.text()
   assert.equal(created.status, 201, `the Host did not create the Pi conversation: ${createdBody} ${hostLog}`)
   const sessionId = JSON.parse(createdBody).sessionId

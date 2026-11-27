@@ -139,8 +139,10 @@ export async function apply(ctx, initialConfig = {}) {
   const handles = new Map()
   const mount = async options => {
     const route = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
-    const selected = snapshot.current.entriesFor('hermes')?.find(entry =>
-      entry.provider === route?.provider && entry.model === route?.model)
+    // A loopback install names its own row on the route while the registry still names the
+    // provider each model was declared on, so only the model identifies the entry there.
+    const selected = snapshot.current.entriesFor('hermes')?.find(entry => entry.model === route?.model
+      && (snapshot.current.local || entry.provider === route?.provider))
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
@@ -214,7 +216,7 @@ export async function apply(ctx, initialConfig = {}) {
     getDefaultEntry: () => snapshot.current.defaultEntryFor('pi'),
     mount: async options => {
       const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
-        && entry.provider === options.modelRoute?.provider)
+        && (snapshot.current.local || entry.provider === options.modelRoute?.provider))
       const piOptions = { ...options, efforts: allowedEfforts(selected, 'pi'),
         get pi() { return config.pi },
       }

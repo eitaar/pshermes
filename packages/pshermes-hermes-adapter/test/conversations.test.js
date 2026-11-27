@@ -4,7 +4,8 @@ import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
 async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
-  harness = 'hermes', defaultEntry, beforePublish, deleting = [], getCatalog, getSessionCatalog, getDefaultEntry } = {}) {
+  harness = 'hermes', defaultEntry, beforePublish, deleting = [], getCatalog, getSessionCatalog, getDefaultEntry,
+  isLocal = () => false } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -29,6 +30,7 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
     readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, getCatalog, getSessionCatalog, getDefaultEntry,
+    isLocal, localProviderFor: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -37,6 +39,21 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
       new Request(`http://localhost/api/pshermes/${harness}/sessions`, { method: 'POST', headers, body: JSON.stringify(value) })),
   }
 }
+
+test('a loopback install routes a declared model to its native row, never to the provider it was declared on', async () => {
+  const catalog = [{ model: 'solar', provider: 'nous', reasoning: { efforts: [{ id: 'off' }] } }]
+  const h = await host({ harness: 'pi', catalog, isLocal: () => true })
+  const created = await h.post({ model: 'solar', reasoningEffort: 'off' })
+  assert.equal(created.status, 201)
+  assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'solar', provider: 'pshermes', reasoningEffort: 'off' })
+})
+
+test('a loopback Hermes view keeps the custom namespace the harness itself reads', async () => {
+  const catalog = [{ model: 'solar', provider: 'nous', reasoning: { efforts: [{ id: 'off' }] } }]
+  const h = await host({ catalog, isLocal: () => true })
+  assert.equal((await h.post({ model: 'solar' })).status, 201)
+  assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'solar', provider: 'custom:pshermes' })
+})
 
 test('pending Pi deletion is not restored and its publication can be released exactly once', async () => {
   const h = await host({ harness: 'pi', saved: [['deleting', { cwd: '/work' }], ['retained', { cwd: '/work' }]], deleting: ['deleting'] })
