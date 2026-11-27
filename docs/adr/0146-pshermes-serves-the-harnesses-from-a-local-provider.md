@@ -54,8 +54,9 @@ mechanism tests, not evidence of installed picker or real SIWC support. Reports:
 - Non-chat models (images, embeddings) are visible in the catalog but not
   selectable in chat until chat capability is identified.
 - pshermes must keep the SIWC wire discipline it already enforces
-  (`store:false`, `stream:true`, terminal-event settlement; see
-  `siwc-node-provider.js`) at the relay boundary.
+  (`store:false`, `stream:true`, terminal-event settlement) at the relay boundary.
+  It now lives in the provider's `relay.js` and `siwc-stream.js`; the adapter's
+  superseded copy was deleted.
 - Superseded earlier probe conclusions (a live dsh cannot observe a new model
   without config writes) do not apply: `llm/models-updated`, Pi extension
   re-registration and Hermes' unlisted-id acceptance are the respective live
