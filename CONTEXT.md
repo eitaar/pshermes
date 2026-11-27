@@ -76,14 +76,6 @@ A central inventory of discoverable tool registrations and related capabilities.
 
 The authoritative pshermes inventory of model providers, models, and their declared capabilities. It defines what may be distributed to managed agent runtimes, independently of which runtime a model selection routes to.
 
-### Startup Configuration Preflight
-
-A strict pshermes initialization check of the complete current canonical registry, required adjacent `.env` credentials, references, defaults, model identities, and the structurally valid projections for all supported managed runtimes. Any configuration defect fails pshermes-managed initialization before its routing/service functionality is exposed, rather than allowing partial startup with defective managed configuration. It does not require inference probes or terminating independent native runner processes.
-
-### Missing Required Provider Credential
-
-An enabled provider's secret reference that does not resolve to a usable nonempty configured value in pshermes' adjacent canonical `.env`. This is a Startup Configuration Preflight failure, not an inference-time surprise or reason to silently omit the provider.
-
 ### Canonical Configuration Directory
 
 The installation-configurable location holding the canonical model/provider registry YAML and its adjacent canonical `.env`; neither file is a separate per-runtime authority.
@@ -95,10 +87,6 @@ An explicit relocation of the single authoritative registry YAML and adjacent ca
 ### Failed Canonical Directory Migration
 
 A failed relocation of the canonical configuration directory that leaves all pshermes-managed runtimes unavailable for managed work until the owner manually repairs the migration. Successful migration is not inferred from a partially copied registry or secret file.
-
-### Model Distribution Eligibility
-
-Whether a registered model may be projected into a particular managed agent runtime. Every supported runtime is eligible by default unless explicitly excluded; pshermes assumes its supported runtimes are compatible rather than performing per-model cross-harness compatibility discovery. Eligibility is distinct from a routing decision and does not establish actual provider access.
 
 ### Canonical Model Provider
 
@@ -116,10 +104,6 @@ The correspondence between a Canonical Model ID and the model/provider identifie
 
 A conflict in which two distinct Canonical Model IDs would resolve to the same model identity within one native runtime, making the intended upstream provider/model offering ambiguous. A colliding projection is not eligible for application to that runtime.
 
-### Runtime-Specific Model Alias
-
-An explicitly configured, runtime-specific model identifier associated with a Canonical Model ID, used to distinguish entries in native runtime configuration without changing the canonical identity or the provider's actual API model identifier.
-
 ### Provider Model Identifier
 
 The model name or identifier accepted by a specific provider's API, which may change without necessarily changing the Canonical Model ID of that provider's underlying offering.
@@ -128,9 +112,13 @@ The model name or identifier accepted by a specific provider's API, which may ch
 
 The provider entries, model entries, and runtime-specific default-model settings for which pshermes is the configuration authority. Unmanaged native settings remain owned by the respective agent runtime.
 
+### Readiness Classification
+
+Which of four states describes this Host's managed configuration: `uninitialized` (no registry yet, or an owner who has not signed in for a ChatGPT-referenced install), `validation` (a defect the dashboard reports and the owner repairs), `active` (every managed file already holds the published bytes) or `stale` (it does not). It is decided before any service mounts, is reported rather than enforced, and is the single axis that replaced drift holds and activation evidence (ADR-0147).
+
 ### Model Configuration Projection
 
-The runtime-specific native model and provider configuration derived from the Canonical Model Registry, distribution eligibility, and managed defaults. A projection is staged until the runtime starts or is explicitly restarted; it does not itself change a running session.
+The runtime-specific native model and provider configuration derived from the Canonical Model Registry and its managed defaults. Publication writes those bytes; each harness adopts them at its next start or restart, so a projection is never a separate staged authority.
 
 ### Native Reasoning Translation
 
@@ -140,14 +128,6 @@ The explicit correspondence between a provider's reasoning-control values and th
 
 The subset of a provider's reasoning controls that can be expressed exactly by a particular agent runtime. Other controls are not advertised as available through that runtime, without making the model itself ineligible for distribution.
 
-### Managed Model Withdrawal
-
-Removal of a model or provider entry from a runtime's centrally managed configuration at its next user-initiated startup or safe restart, without deleting independently managed native entries.
-
-### Retiring Model
-
-A model centrally marked for withdrawal from a runtime but still present in that runtime's active configuration until the next explicit restart. A Retiring Model is no longer eligible for new pshermes sessions, although existing sessions retain their native owner and may continue while the runtime still supports the model.
-
 ### Per-Runtime Default Model
 
 The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation. Selecting a model within a pshermes-managed session does not redefine this default. A valid default must remain eligible for distribution to that runtime.
@@ -156,41 +136,21 @@ The centrally designated default model for one agent runtime, independent of the
 
 The model chosen for a particular session without changing the centrally managed Per-Runtime Default Model.
 
-### Pending Model Configuration Change
-
-A change accepted by the central configuration authority that an existing running agent runtime has not yet adopted. A pending change is not evidence that the runtime can already use the changed model or provider.
-
-### Pending Model Configuration Generation
-
-The latest valid desired configuration selected for a runtime's next explicit safe startup/restart. Multiple central edits made before that boundary do not require applying each intermediate generation in turn.
-
-### Per-Runtime Pending Drift Inspection Suspension
-
-The suspension of pre-dispatch managed-native-configuration drift checks for a particular agent runtime while that runtime has a Pending model configuration update. Other runtimes remain subject to their ordinary checks. During this suspension, absence of detected drift is not evidence of native configuration integrity.
-
-### Pending Configuration Admission Hold
-
-A prohibition on new managed sessions and further turns on an affected runtime while a model configuration update or ordinary provider credential rotation remains Pending. Model-configuration Pending may suspend per-runtime pre-dispatch drift verification; credential-only rotation does not by itself require such suspension. Histories remain owned by their runtime, and a turn already in flight is not automatically cancelled.
-
-### Failed Application Admission Hold
-
-A prohibition on new managed sessions and further turns through a runtime whose pending model configuration application has failed, even if its previous Active configuration remains available. The hold is not cleared by restoring last-known-good settings or abandoning the failed desired edit; the intended corrected configuration must be successfully applied.
-
 ### Failed Model Configuration Projection
 
-A desired model/provider configuration that could not be applied to its target runtime. The central desired state remains pending while the runtime retains its previous verified configuration or is unavailable; failure is not evidence of activation.
+A desired model/provider configuration whose publication did not complete. The runtime keeps the bytes it already has, and a partial publication is reported as committed so the owner can inspect the native files rather than assume the previous configuration is intact.
+
+### Published Configuration
+
+The exact bytes pshermes last wrote to a managed harness file. Publication is the whole of the pshermes side: a harness that reads its configuration only at start (Pi, Hermes) adopts it at its next start or restart, and dsh adopts its profile at its next Host restart.
+
+### Pending Host Restart
+
+A published dsh profile that the running Host has not yet loaded. It is the ordinary outcome of any apply that changes dsh's profile, because pshermes no longer edits dsh's settings live.
 
 ### Configuration Syntax Validation
 
-A check that a generated native configuration is well formed according to its known syntax or schema. It is required for, but does not by itself establish, Configuration Activation.
-
-### Configuration Activation
-
-The state reached when a runtime-specific model/provider configuration has passed syntax validation and the agent runtime has subsequently completed an explicit successful startup or restart using the staged configuration path. The activation evidence associates the intended configuration generation with that successful startup; runtime model-directory readback and inference are not prerequisites. Activation does not certify provider reachability, credentials, or every configured model's usability.
-
-### Activation Generation Evidence
-
-Evidence associating a particular staged configuration generation with the successful startup of its target runtime, without requiring an inference request or a readback of the native model catalog. An externally initiated runtime restart may supply this evidence if it can be reliably verified.
+A check that a generated native configuration is well formed according to its known syntax or schema. It is required for, but does not establish, that a harness loaded the configuration.
 
 ### Registry Editing Surface
 
@@ -206,23 +166,7 @@ An authorized edit of provider credentials in pshermes' canonical adjacent `.env
 
 ### Routine Managed OAuth Renewal
 
-Replacement of an expiring access token under the same pshermes-managed OAuth authorization, without replacing the authorized account or the session's native owner. It is distinct from explicit login/account replacement, logout, or ordinary provider API-key rotation. The approved current integration requires central checks at session/input admission and before each native model request, including tool-loop continuation. Native consumers receive access auth only; pshermes alone refreshes. Renewal failure blocks pending dispatch without replay or billing fallback. This supersedes the earlier input-boundary-only experimental slice; request-time product integration is not established by that slice's tests. Native-source modifications remain excluded.
-
-### Pending Credential Rotation
-
-A canonical provider secret value changed in the central `.env` but not yet distributed to an affected runtime at its next explicit safe restart. Its old native credential may remain loaded, but pshermes blocks new managed sessions and further turns through the affected runtime until the rotation is applied. It is distinct from emergency credential revocation.
-
-### Secret-Only Registration Repair
-
-Completion or retry of the secret-writing portion of an Incomplete Provider Registration without deleting and re-creating its already committed canonical provider definition.
-
-### Key-Scoped Secret Edit
-
-An update to one managed credential key in the current canonical `.env`, preserving unrelated keys and their latest values rather than replacing the entire file with an editor's stale snapshot. The edit uses a fresh read and atomic write but does not guarantee isolation from uncoordinated concurrent external file writes.
-
-### Last-Writer-Wins Registry State
-
-The canonical registry state produced by the most recently completed valid write through any Registry Editing Surface. An earlier editor's changes may be overwritten without a revision-conflict rejection; pshermes does not preserve a registry edit history for restoring overwritten versions.
+Replacement of an expiring access token under the same pshermes-managed OAuth authorization, without replacing the authorized account or the session's native owner. It is distinct from explicit login/account replacement, logout, or ordinary provider API-key rotation. Renewal happens only inside the Local Provider process: pshermes no longer pins an account or refreshes on a harness's behalf (ADR-0147). A renewal failure therefore surfaces after dispatch as a provider `401`/`503` and ends the turn with that error; nothing replays the turn and nothing reroutes it to another credential.
 
 ### Invalid Canonical Registry
 
@@ -234,43 +178,19 @@ An explicit correction of an Invalid Canonical Registry that restores a valid gl
 
 ### Post-Repair Model Admission
 
-Resumption of eligible previously Active model sessions after a valid registry repair, subject to existing admission and runtime state requirements. Models whose new desired configuration has not been activated remain Pending.
-
-### Per-Runtime Model Configuration State
-
-The distinction between the last successfully applied and pending centrally managed model configuration for one agent runtime, independently of the configuration states of other agent runtimes.
+Resumption of model sessions after a valid registry repair, subject to existing admission and runtime state requirements. A repaired registry is published like any other change, and each harness adopts it at its next start or restart.
 
 ### Active Model Catalog
 
-The centrally managed model entries in a runtime's configuration that has reached Configuration Activation, distinct from Pending or Failed registrations. Membership is established by successful configuration syntax validation and subsequent runtime startup or restart, not by querying the runtime's live model directory or by running an inference. Membership does not guarantee provider reachability or permit admission for a retiring or drift-affected model.
+The models a harness can currently run, read from the configuration it has loaded. Membership follows the published registry, not a readback of the runtime's live model directory or an inference probe, and does not guarantee provider reachability.
 
 ### Historical Model Session
 
-A preserved native conversation whose configured model has been withdrawn from its runtime. Its history remains accessible, but pshermes cannot send another turn under that unavailable model; using a different model requires a new session rather than silently changing this session.
-
-### Last-Known-Good Model Configuration
-
-The most recent model/provider configuration that a particular agent runtime was verified to load successfully, retained as a recovery source without implying the runtime is currently operational.
+A preserved native conversation whose configured model is no longer declared by the registry. Its history remains accessible, but pshermes cannot send another turn under that unavailable model; using a different model requires a new session rather than silently changing this session.
 
 ### Managed Model Configuration Drift
 
-A difference between centrally owned model/provider/default settings and a native runtime's corresponding settings, including differences introduced through native CLI changes. Unmanaged native settings do not constitute this drift.
-
-### Persisting Known Drift Hold
-
-An admission restriction for an already observed managed configuration drift that remains in effect even if a new Pending change suspends further drift inspection.
-
-### Model Admission Hold
-
-A refusal to start new pshermes sessions with an affected model while its managed native configuration is known to differ from central authority. It does not imply that an existing native session was cancelled or that the drift has already been repaired.
-
-### Drift-Affected Session Hold
-
-A refusal to submit additional turns in an existing native-owned session after pshermes detects drift in the managed configuration required by that session. Its native canonical history is retained; a turn already running when drift is discovered may complete rather than being automatically cancelled.
-
-### Pre-Dispatch Drift Check
-
-A comparison of a runtime's managed model/provider/default configuration against the Canonical Model Registry when pshermes creates a new session or accepts a new turn for dispatch. It is a boundary check rather than continuous file-system monitoring and cannot detect every out-of-band change before it occurs.
+A difference between the bytes pshermes last published and the bytes on disk for a managed file. It is reported as a readiness state (`stale`) and does not by itself refuse work: the next publication repairs it. Unmanaged native settings do not constitute this drift.
 
 ### Indeterminate Drift State
 
@@ -831,4 +751,3 @@ The existing dsh user-facing web interface serving as the initial pshermes clien
 ## Not yet defined
 
 Exact YOLO transition timeout duration, minimal native state handshake, conflict-resolution UI for external edits, partial rollback containment, and emergency YOLO termination; restored persistent global intent blocks work until every required harness is verified; committed MCP deletion is rolled forward after crash while pre-commit failures abort, and native restart is deferred; Q104 remains open on whether Top-level YOLO bypasses restart-required MCP Quarantine; approval coverage verification and enforceable deactivation of uncovered tools, including newly installed extensions, Hermes YOLO behavior, and native MCP paths; pending approval request deadlines and native interruption correlation; workspace canonicalization and protected-resource detection/redaction, the precise curated Hermes YOLO defaults, and authorization identity for cross-workspace session grants; MCP removal requires verified global quiescence and a no-new-work admission boundary plus pre-commit validation for every affected runner; native configuration still becomes effective at the user's later runner restart; durable audit gap timing accuracy, recovery and redaction; any non-tool actions requiring separate authorization; MCP client config compatibility, rollout and rollback; native event timestamp reliability, clock skew, per-source ordering and duplicate suppression; detached-child grant revocation and close/reopen races; exact acknowledged-result retention period and storage quotas, quota exhaustion when unacknowledged results dominate, acknowledgment idempotency; atomic draft-edit versus dispatch races, session reconnection failure and explicit resume transmission; bounded debug log retention period, maximum file size, redaction and cleanup; local Pi RPC, Hermes TUI Gateway JSON-RPC and dsh integration reconnection; adapter fault containment; dotenv atomic merging and removal of deleted managed keys; version ranges and capability schemas; explicit overrides to pinned model–harness mapping; parent disappearance versus UI close; session grant time-to-live and revocation semantics for detached child work; child task-result delivery races remain open design questions.
-

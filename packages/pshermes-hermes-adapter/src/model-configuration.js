@@ -367,7 +367,7 @@ export async function prepareModelConfiguration(requested) {
   const defaults = Object.fromEntries(harnesses.map(harness => {
     const declared = entries[harness].find(entry => entry.id === registry.defaults[harness])
     if (localDsh === undefined) {
-      if (declared === undefined) defect(`defaults.${harness}`, 'default must reference an enabled eligible model')
+      if (declared === undefined) defect(`defaults.${harness}`, 'default must reference a declared model')
       return [harness, declared]
     }
     return [harness, { provider: localNativeProvider(harness), model: registry.defaults[harness],

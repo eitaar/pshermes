@@ -1,10 +1,52 @@
 # Current implementation status
 
+## ADR-0147 complete: the harnesses read the loopback row (2026-11-26)
+
+[ADR-0147](adr/0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md) is
+shipped in full. All five items landed as `0e5f156` (declaration-driven provider), `8d55ee4`
+(no per-model distribution, no `key_cmd`, no live dsh settings seam), `b3112c9` (no direct
+SIWC bridge), `9fb09b4` (no apply generations, activation evidence or pending holds) and
+`e4c328c` (no work lease).
+
+What that leaves:
+
+- **One native write per wire protocol per harness.** Pi gets `providers.pshermes` and
+  Hermes gets its loopback row plus the `-chat` companion; dsh keeps only
+  `agent-default-model {provider: pshermes, model}`. Nothing is written per model, so a
+  registry edit changes native bytes only when the provider declaration or a default changes.
+- **Addresses are stable.** The Local Provider binds the port declared in
+  `providers.pshermes.baseUrl`, so a native row never points at a dead port after a provider
+  restart (`34cd165`, `packages/pshermes/test/port.test.js`).
+- **Authentication lives in one process.** SIWC access tokens exist only inside the Local
+  Provider. `installDshManagedKeys` remains, because dsh's resolution chain cannot see
+  `generated/dsh.env` and the registry schema requires an `apiKeyEnv` reference.
+- **Apply is publish-then-restart.** The engine prepares, publishes, restarts the Hermes
+  backend and swaps the snapshot; there is no staged slice, generation, hold or verification
+  child. Exclusion is on the write side alone: apply and Setup refuse while a managed runtime
+  is serving a turn.
+- **Readiness is one axis.** `uninitialized` / `validation` / `active` / `stale`, decided from
+  whether the managed files hold the published bytes. Drift is reported, not enforced.
+
+Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zero-models.mjs`
+drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
+starts real Hermes on the loopback-only projection. The adapter suite is 696 passing with no
+failures and 153 environment-gated skips; `packages/pshermes` is 18/18. The dsh browser
+composition test in `guarded-startup.test.js` remains environment-gated on
+`PSHERMES_DSH_ENTRY` / `PSHERMES_PI_CLI` / `PSHERMES_HERMES_SOURCE` / `PSHERMES_HERMES_PYTHON`
+and was not run, so the three-harness browser composition is historical evidence only.
+
+### Superseded by ADR-0147
+
+The sections below describe mechanisms that no longer exist and are kept as measurement
+history: the dsh live apply through the Host settings seam (2026-11-19), the activation
+generation and pending-hold semantics quoted in it, and the per-model distribution those
+holds protected. Read them as what was true at their date, not as current behaviour.
+
 ## Local provider and retirement of dashboard model editing (2026-11-22)
 
 The opt-in [local provider](../packages/pshermes/README.md) reads each connection's upstream catalog. The dsh picker can select a newly listed chat model in the same conversation without editing the registry, running Apply or restarting the Host. See [what was verified](research/local-provider-model-discovery.md).
 
-The dsh dashboard no longer edits providers, secrets, models or defaults, imports model candidates, or returns raw YAML. Edit `models.yml` and the adjacent `.env` locally for harnesses still using the registry. Overview, sign-in/out, Setup publication and conditional Apply on Overview remain. Pi and Hermes still depend on the published native configuration; their stock pickers have not been migrated. The dated sections below describe earlier delivery checkpoints.
+The dsh dashboard no longer edits providers, secrets, models or defaults, imports model candidates, or returns raw YAML. Edit `models.yml` and the adjacent `.env` locally for harnesses still using the registry. Overview, sign-in/out, Setup publication and conditional Apply on Overview remain. Pi and Hermes still depend on the published native configuration; their stock pickers were migrated to the loopback catalog later (`8d55ee4`), so what they publish now is one provider row and a default. The dated sections below describe earlier delivery checkpoints.
 
 ## dsh live apply through the Host settings seam (2026-11-19)
 
