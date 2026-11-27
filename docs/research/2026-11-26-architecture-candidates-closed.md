@@ -1,7 +1,7 @@
 # Architecture candidates closed by measurement (2026-11-26)
 
-Three consolidation candidates survived the ADR-0147 retirement and the provider
-inversion. Each was measured before any code changed; all three are closed, and
+Five consolidation candidates survived the ADR-0147 retirement and the provider
+inversion. Each was measured before any code changed; all five are closed, and
 this note records the evidence so they are not re-proposed.
 
 ## 1. One shared runtime for Pi and Hermes — closed
@@ -48,6 +48,37 @@ Delegating changed files to dsh's stock `dsh-workspace-changes` deleted 355
 source lines and nine test files. See ADR-0148 for the accepted non-git
 trade-off.
 
+## 4. One pre-step module for skills, references and attachments — closed
+
+`skill-invocation.js`, `session-reference.js` and `attachments.js` are each
+reached from the same seam: dsh's `agent/pre-step` hook never runs for a foreign
+Agent, so the adapter renders what that hook would have rendered. Measured over
+meaningful lines, they share almost nothing:
+
+| Pair | Meaningful lines | Identical |
+| --- | --- | --- |
+| `session-reference.js` (59) / `skill-invocation.js` (32) | 91 | 3 |
+| `attachments.js` (55) / `skill-invocation.js` (32) | 87 | 0 |
+| `attachments.js` (55) / `session-reference.js` (59) | 114 | 0 |
+
+What they share is the loop skeleton and one `session.append('user/message')`
+call. The work is different in each: one appends skill instructions to the
+prompt, one appends an untrusted snapshot of a cited conversation, one replaces
+the message's input blocks with staged paths and native image input. Merging
+them behind one interface would bind three independent concerns while the
+orchestration they sit in (`agent.js`'s `begin`, about 30 lines) shrinks by at
+most 15. Verdict: the three modules are the seam, not a duplication.
+
+## 5. The vendored deletion fork — trimmed, not delegated
+
+dsh has no session-deletion package (its bundled `@deepseek-ai` set stops at
+persistence, formats and projections), so the 1,508-line derivative of
+`pshermes-session-deletion` cannot be replaced. It could be scoped: of 1,427
+lines inside function bodies, six functions are reachable from dsh's archive hook
+and 1,254 belonged to the upstream plugin's Client-shaped HTTP routes, which no
+pshermes code called. Removing them left `host.js` at 192 lines and its test at
+166, with the archive hook as the whole interface.
+
 ## What remains, and why it stays
 
 | Surface | Lines | Why it is not removable |
@@ -56,6 +87,7 @@ trade-off.
 | `conversations.js` routes | 334 | Protocol translation from dsh's browser seat to each harness' own settings, models, discard and questions |
 | `gateway.js` + `backend.js` | 398 | Hermes' gateway contract and backend lifecycle; Hermes exposes no pshermes-facing equivalent |
 | `runtime.js` / `pi-runtime.js` | 1,507 | Two protocols, one interface; measured above |
+| `skill-invocation.js` / `session-reference.js` / `attachments.js` | 372 | Three jobs at one seam; measured above |
 | `model-configuration.js` / `projection.js` / `model-registry.js` | 874 | The published native record itself (ADR-0147) |
 
 A dead-module sweep over the 42 remaining adapter modules finds none: every file
