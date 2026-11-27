@@ -1093,45 +1093,6 @@ test('Pi extension failures and error notifications become visible command error
   }
 })
 
-test('Pi write results become native diff metadata with native arguments', async () => {
-  const h = host()
-  const run = h.submit()
-  await admitted(h)
-  h.emit({ type: 'tool_execution_start', toolCallId: 't9', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
-  h.emit({ type: 'tool_execution_end', toolCallId: 't9', toolName: 'write', isError: false,
-    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { nativeSessionId: 'pi-id', toolCallId: 't9', path: '/work/n.txt', before: null, after: 'a\n' } } } })
-  h.end()
-  await run
-  const call = h.shared.events.find(event => event.type === 'tool/call')
-  assert.deepEqual(JSON.parse(call.data.arguments), {file_path: '/work/n.txt', content: 'a\n'})
-  const result = h.shared.events.find(event => event.type === 'tool/result')
-  assert.equal(result.data.meta.operation, 'create')
-  assert.deepEqual(result.data.meta.diffs, [{path: '/work/n.txt', oldText: null, newText: 'a\n'}])
-  assert.equal(result.data.message.content[0].text, 'Wrote n.txt')
-})
-
-test('unverified and no-op Pi writes cannot trigger argument-derived addition counts', async () => {
-  for (const record of [undefined, {path: '/work/n.txt', before: 'a\n', after: 'a\n'},
-    {path: '/work/n.txt', reason: 'size-limit'}, {path: '/work/n.txt', reason: 'binary'}]) {
-    const h = host()
-    try {
-      const run = h.submit(); await admitted(h)
-      const args = {path: 'n.txt', content: 'a\n'}
-      h.emit({type: 'tool_execution_start', toolCallId: 't1', toolName: 'write', args})
-      h.emit({type: 'tool_execution_end', toolCallId: 't1', toolName: 'write', isError: false,
-        result: {content: [{type: 'text', text: 'Native write completed'}], details: record ? {pshermesChange: record} : undefined}})
-      h.end(); await run
-      assert.deepEqual(JSON.parse(h.shared.events.find(event => event.type === 'tool/call').data.arguments), args,
-        'without verified hunks, do not enable the stock write argument fallback')
-      const result = h.shared.events.find(event => event.type === 'tool/result').data
-      assert.equal(result.meta, undefined)
-      assert.equal(result.message.isError, undefined, 'capture exclusions are not native tool failures')
-      assert.match(result.message.content[0].text, /Native write completed/)
-      assert.match(result.message.content[0].text, record && !record.reason ? /No file-content change/ : /evidence unavailable/)
-    } finally {h.runtime.dispose()}
-  }
-})
-
 test('a Pi newline-only write stays verified without enabling a guessed addition card', async () => {
   const h = host()
   try {
@@ -1142,23 +1103,6 @@ test('a Pi newline-only write stays verified without enabling a guessed addition
     h.end(); await run
     assert.deepEqual(JSON.parse(h.shared.events.find(event => event.type === 'tool/call').data.arguments), {path: 'n.txt', content: 'a\n'})
     assert.equal(h.mappings.get(h.id).pending, false)
-  } finally {h.runtime.dispose()}
-})
-
-test('failed Pi tools keep their error status while proven applied evidence is labelled partial', async () => {
-  const h = host()
-  try {
-    const run = h.submit(); await admitted(h)
-    h.emit({type: 'tool_execution_start', toolCallId: 'partial', toolName: 'write', args: {path: 'n.txt', content: 'applied\n'}})
-    h.emit({type: 'tool_execution_end', toolCallId: 'partial', toolName: 'write', isError: true,
-      result: {content: [{type: 'text', text: 'Native operation aborted'}], details: {pshermesChange: {path: '/work/n.txt', before: null, after: 'applied\n', partial: true}}}})
-    h.end('Stopped', 'aborted'); await run
-    const result = h.shared.events.find(event => event.type === 'tool/result').data
-    assert.equal(result.message.isError, true)
-    assert.equal(result.meta.partial, true)
-    assert.match(result.message.content[0].text, /Native operation aborted/)
-    assert.match(result.message.content[0].text, /Partial file change/)
-    assert.equal(h.shared.events.at(-1).data.reason.kind, 'aborted')
   } finally {h.runtime.dispose()}
 })
 
@@ -1173,22 +1117,6 @@ test('a generic Pi tool keeps its arguments and records no meta', async () => {
   const call = h.shared.events.find(event => event.type === 'tool/call')
   assert.deepEqual(JSON.parse(call.data.arguments), {path: 'README.md'})
   assert.equal(h.shared.events.find(event => event.type === 'tool/result').data.meta, undefined)
-})
-
-test('observed Pi changes reach the turn recorder before the turn closes', async () => {
-  const recorded = []
-  const h = host(undefined, {changes: {recordTurn: async input => { recorded.push(input) }}})
-  const run = h.submit()
-  await admitted(h)
-  h.emit({ type: 'tool_execution_start', toolCallId: 't7', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
-  h.emit({ type: 'tool_execution_end', toolCallId: 't7', toolName: 'write', isError: false,
-    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { path: '/work/n.txt', before: null, after: 'a\n' } } } })
-  h.end()
-  await run
-  assert.equal(recorded.length, 1)
-  assert.equal(recorded[0].turn, 1)
-  assert.deepEqual(recorded[0].records, [{ path: '/work/n.txt', before: null, after: 'a\n' }])
-  assert.equal(h.shared.events.at(-1).type, 'turn/end', 'evidence is recorded before the turn closes')
 })
 
 test('steering sends the native steer behavior and keeps the user message durable', async () => {

@@ -6,7 +6,6 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./bridge": "./src/changes-bridge.js",
     "./provider-host": "./src/local-provider-host.js",
     "./client": "./src/client.js",
     "./managed-default": "./src/managed-default.js",

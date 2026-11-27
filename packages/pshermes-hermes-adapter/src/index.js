@@ -12,8 +12,6 @@ import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
-import { openChangeStore } from './pi-changes-store.js'
-import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
 import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from '@pshermes/provider/local-model-capabilities'
@@ -199,13 +197,6 @@ export async function apply(ctx, initialConfig = {}) {
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
-  const changeStore = await openChangeStore(ctx)
-  ctx.effect(() => () => changeStore.close(), 'pshermes-pi.changes')
-  const changes = createPiChanges({ store: changeStore,
-    native: ctx.get('pshermesNativeChanges') ?? { summary: () => undefined, diff: async () => undefined },
-    log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
-  // The official observer is isolated by the layer patch; root stays free for us.
-  if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
     isLocal: () => snapshot.current.local,
@@ -228,7 +219,7 @@ export async function apply(ctx, initialConfig = {}) {
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, applyEngine, pendingChildren, inheritedPending: inheritedPi })
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi })
       piHandles.set(options.sessionId, handle)
       return handle
     },
@@ -245,7 +236,7 @@ export async function apply(ctx, initialConfig = {}) {
     },
   })
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
-    mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
+    mappings: piMappings, handles: piHandles, release: id => pi.release(id),
   }))
 }
 

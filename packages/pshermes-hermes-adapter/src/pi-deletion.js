@@ -53,7 +53,7 @@ async function assertNoNativeChildren(path) {
 }
 
 /** Explicit, journaled deletion; an intent also blocks lazy runtime restoration. */
-export function createPiDeletion(ctx, { mappings, handles, release, changes }) {
+export function createPiDeletion(ctx, { mappings, handles, release }) {
   const active = new Set()
   const record = id => mappings.deletion(id)
   const owns = id => !!record(id) || mappings.views().some(([key]) => key === id)
@@ -129,7 +129,6 @@ export function createPiDeletion(ctx, { mappings, handles, release, changes }) {
           report = await removeDisplay()
           if (!report?.removed || report.warnings?.length) throw new Error('Display cleanup is incomplete; retry the recorded deletion')
         } finally { await claim?.close() }
-        await changes.forget(id)
         await mappings.forget(id)
         await mappings.finishDeletion(id)
         handles.delete(id)

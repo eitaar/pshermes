@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 
 // Pshermes-owned Pi children load this observer beside the owner's extensions;
 // it only records standard write/edit results and never runs or gates a tool.
-const CHANGE_EXTENSION = fileURLToPath(new URL('./pi-change-extension.js', import.meta.url))
 // Reports the system prompt Pi actually renders. Pi's RPC surface has no command
 // for it, so Trajectory would otherwise describe Pi's request as an approximation.
 const CONTEXT_EXTENSION = fileURLToPath(new URL('./pi-context-extension.js', import.meta.url))
@@ -64,7 +63,7 @@ const piCliIn = (root, version) => join(root, 'releases', version, 'node_modules
  * @returns argv including the resolved CLI path.
  */
 export function piChildArgs({ cli, sessionId, sessionFile, modelRoute, localModels = false }) {
-  const observers = ['--extension', CHANGE_EXTENSION, '--extension', CONTEXT_EXTENSION]
+  const observers = ['--extension', CONTEXT_EXTENSION]
   if (localModels) observers.push('--extension', fileURLToPath(new URL('./pi-local-models.js', import.meta.url)))
   return [cli, '--mode', 'rpc', ...(sessionFile ? ['--session', sessionFile] : ['--session-id', sessionId]),
     ...observers,

@@ -3,7 +3,6 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { hostModule } from '../src/host-modules.js'
 import { openMappings } from '../src/mapping.js'
-import { openChangeStore } from '../src/pi-changes-store.js'
 import { createPiDeletion } from '../src/pi-deletion.js'
 import { apply as installDelete } from '../../pshermes-session-deletion/host.js'
 
@@ -22,7 +21,6 @@ const backend = new JsonStorageBackend(join(root, 'index'))
 const facility = new DomainFacility({ storage: { backend: { get: () => backend } }, emit() {},
   logger: { warn: console.error, error: console.error } }, { backend: 'json' })
 const mappings = await openMappings({ storageDomain: facility }, 'pi')
-const changes = await openChangeStore({ storageDomain: facility })
 const id = 'session-pshermes-pi-deletion-fixture'
 const nativeFile = join(root, 'native.jsonl')
 await mkdir(root, { recursive: true })
@@ -37,7 +35,6 @@ if (mode === 'seed') {
   await writeFile(join(root, 'unrelated.txt'), 'keep me')
   await mappings.put(id, { storedId: 'native-fixed', fingerprint: 'fixture', pending: false, sessionFile: nativeFile })
   await mappings.rememberView(id, { cwd: root })
-  await changes.putTurn(id, 1, { summary: { turn: 1, cwd: root, files: [], total: 0, added: 0, deleted: 0 }, diffs: [] })
 } else if (await host.sessionPersistence.stat(id)) publication = await host.sessionPersistence.open(id, 'write')
 
 const routes = new Map()
@@ -47,7 +44,6 @@ const registry = {
   list: () => [{ id: 'scratch', path: root, title: 'scratch', sessionIds: [id], detachSession: async () => {} }],
   async unarchiveSession() {}, async unpinSession() {},
 }
-let failEvidence = mode === 'seed'
 const services = { sessionPersistence: host.sessionPersistence, workspaceRegistry: registry, storageDomain: facility,
   sessions: { get: () => undefined }, agents: { get: () => undefined }, subagents: { listDescendants: async () => [] },
   sessionQuery: {
@@ -62,7 +58,6 @@ const ctx = { get: key => services[key], sessionPersistence: host.sessionPersist
 }
 services.pshermesSessionDeletion = createPiDeletion(ctx, { mappings, handles: new Map(),
   release: async () => { await publication?.close(); publication = undefined },
-  changes: { async forget(id) { if (failEvidence) { failEvidence = false; throw new Error('injected evidence failure') } await changes.forget(id) } },
 })
 installDelete(ctx)
 const route = routes.get('/api/pshermes/session-deletion/delete')
@@ -72,12 +67,10 @@ const response = await route.fetch(new Request('http://127.0.0.1/api/pshermes/se
 }))
 const result = await response.json()
 if (mode === 'seed') {
-  assert.equal(response.status, 500, JSON.stringify(result))
-  assert.match(result.message, /injected evidence failure/)
-  assert.ok(mappings.deletion(id))
+  assert.equal(response.status, 200, JSON.stringify(result))
+  assert.equal(mappings.deletion(id), undefined, 'the whole deletion settles in one pass now')
   assert.equal(await host.sessionPersistence.stat(id), undefined)
   await assert.rejects(access(nativeFile), { code: 'ENOENT' })
-  assert.ok(changes.readTurn(id, 1))
   const catalog = await routes.get('/api/pshermes/session-deletion/catalog').fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/catalog', { headers: { host: '127.0.0.1' } }))
   assert.equal(catalog.status, 200)
   assert.ok((await catalog.json()).workspaces.some(workspace => workspace.sessions.some(row => row.id === id)), 'pending deletion stays visible for retry in the bulk catalog')
@@ -86,11 +79,10 @@ if (mode === 'seed') {
   assert.equal(mappings.get(id), undefined)
   assert.deepEqual(mappings.views(), [])
   assert.equal(mappings.deletion(id), undefined)
-  assert.equal(changes.readTurn(id, 1), undefined)
   assert.equal(await host.sessionPersistence.stat(id), undefined)
   assert.deepEqual(events, [['api-session/removed', id]])
 }
 assert.equal(await readFile(join(root, 'unrelated.txt'), 'utf8'), 'keep me')
 await publication?.close()
-await changes.close(); await mappings.close(); await backend.close(); await fiber.dispose()
+await mappings.close(); await backend.close(); await fiber.dispose()
 console.log(JSON.stringify({ mode, status: response.status, unrelatedPreserved: true }))

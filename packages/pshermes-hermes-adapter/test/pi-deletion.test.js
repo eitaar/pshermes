@@ -40,7 +40,7 @@ async function fixture(t) {
     emit: (event, target) => { assert.equal(event, 'api-session/removed'); assert.equal(target, id); calls.push('removed') },
   }
   const service = () => createPiDeletion(ctx, { mappings, handles,
-    release: async () => { calls.push('release') }, changes: { forget: async () => { calls.push('evidence') } } })
+    release: async () => { calls.push('release') } })
   const removeDisplay = async () => {
     await assert.rejects(access(nativeFile), { code: 'ENOENT' })
     assert.ok(intents.has(id), 'intent survives until both histories are gone')
@@ -51,12 +51,12 @@ async function fixture(t) {
   return { root, id, header, nativeFile, displayFile, sessions, views, intents, calls, mappings, handles, handle, ctx, service, removeDisplay }
 }
 
-test('Pi deletion confirms exit, deletes only the mapped native file, then removes display, evidence and mapping', async t => {
+test('Pi deletion confirms exit, deletes only the mapped native file, then removes display and mapping', async t => {
   const h = await fixture(t)
   const other = join(h.root, 'other.jsonl')
   await writeFile(other, 'unrelated history')
   assert.equal((await h.service().remove(h.id, h.removeDisplay)).removed, true)
-  assert.deepEqual(h.calls, ['exit', 'intent', 'dispose', 'release', 'display', 'unlock', 'evidence', 'mapping', 'finish', 'removed'])
+  assert.deepEqual(h.calls, ['exit', 'intent', 'dispose', 'release', 'display', 'unlock', 'mapping', 'finish', 'removed'])
   await assert.rejects(access(h.nativeFile), { code: 'ENOENT' })
   await assert.rejects(access(h.displayFile), { code: 'ENOENT' })
   assert.equal(await readFile(other, 'utf8'), 'unrelated history')

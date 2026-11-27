@@ -6,7 +6,6 @@ import { closeUnfinishedTurn } from './session-close.js'
 import { piCommands } from './runtime-commands.js'
 import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation.js'
 import { appendReferences, omittedNotice } from './session-reference.js'
-import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 import { prepareContent } from './attachments.js'
 
 export function piHistoryFingerprint(history, includeIdlePlanState = false) {
@@ -542,7 +541,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
             appendReferences(session, request)
           }
           const frames = []
-          const observed = []
           projection = createProjection({ session, turn, startTurn, nativeSessionId: state.sessionId, harness: 'pi', emit: frame => frames.push(frame) })
           const publish = async action => {
             action()
@@ -612,20 +610,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
                 } else if (record.type === 'tool_execution_start') await publish(() => projection.accept('tool.start', {
                   tool_id: record.toolCallId, name: record.toolName, args: record.args }))
                 else if (record.type === 'tool_execution_end') {
-                  const observedChange = record.result?.details?.pshermesChange
-                  if (observedChange) observed.push(observedChange)
-                  const meta = changeMeta(observedChange)
-                  let resultText = record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
-                  if (observedChange?.reason) resultText += `\nPi change evidence unavailable (${observedChange.reason}).`
-                  else if (meta?.partial) resultText += '\nPartial file change observed; the native operation did not complete successfully.'
-                  else if (observedChange && observedChange.before === observedChange.after) resultText += '\nNo file-content change observed.'
-                  else if (!meta && ['write', 'edit'].includes(record.toolName)) resultText += '\nPi change evidence unavailable.'
+                  const resultText = record.result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''
+                  // dsh's stock workspace-changes observes this session's tool/result and turn events,
+                  // so a changed-files summary needs no Pi-side evidence of its own.
                   await publish(() => projection.accept('tool.complete', {
                     tool_id: record.toolCallId, name: record.toolName,
-                    // Only verified hunks may enable the stock argument-derived diff fallback.
-                    nativeArgs: meta?.diffs.length ? nativeToolArgs(record.toolName, {path: meta.path, content: observedChange.after,
-                      edits: [{oldText: meta.diffs[0].oldText ?? '', newText: meta.diffs[0].newText}]}) : undefined,
-                    meta,
                     result: { is_error: record.isError }, result_text: resultText,
                   }))
                 }
@@ -640,8 +629,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
                   })
                   if (started) {
                     projection.closeStep()
-                    // Evidence is durably retained before its turn closes and announces changes.
-                    await deps.changes?.recordTurn?.({ session, turn, records: observed })
                     let reason = { kind: 'completed' }
                     if (aborted) reason = { kind: 'aborted', reason: { kind: 'user' } }
                     else if (failure) reason = { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } }
