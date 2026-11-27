@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 
 /** Runs only inside the audited native-contract child. */
-export async function probeSiwcNodeLoop(harness, outcome = 'completed', admission, managed = false) {
+export async function probeSiwcNodeLoop(harness, outcome = 'completed', admission) {
   if (admission) assert.equal(harness, 'dsh')
   const access = 'fixture-siwc-access-only'
   const modelId = 'gpt-6.1-sol'
@@ -14,7 +14,6 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
   const requests = []
   let nativeRefreshCalls = 0
   let toolCalls = 0
-  let admissions = 0
   let settlements = 0
   let uncertain = false
   const forbid = async () => { nativeRefreshCalls++; throw new Error('native credential mutation forbidden') }
@@ -24,7 +23,6 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
     try { body = JSON.parse(headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(options.body).toString() : options.body) }
     catch { throw new Error('native synthetic request is not valid JSON') }
     const bearerMatches = admission ? await admission.matches(headers.get('authorization'))
-      : managed ? headers.get('authorization') === 'Bearer fixture-siwc-access-only'
       : headers.get('authorization') === 'Bearer ' + (toolCalls ? access + '-renewed' : access)
     requests.push({ url: String(url), bearerMatches, body })
     assert(requests.length <= 6, 'unexpected native retry/replay')
@@ -42,7 +40,7 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
     if (!failing) events.push({ type: 'response.completed', response })
     else if (outcome !== 'truncated') events.push({ type: 'response.' + outcome, response: {
       ...response, status: outcome, error: outcome === 'failed' ? { code: 'subscription_sharing_workplace_individual_usage_limit_exceeded',
-        message: managed ? 'Synthetic provider echoed ' + access : 'Synthetic usage limit' } : null, incomplete_details: outcome === 'incomplete' ? { reason: 'max_output_tokens' } : null,
+        message: 'Synthetic usage limit' } : null, incomplete_details: outcome === 'incomplete' ? { reason: 'max_output_tokens' } : null,
     } })
     const newline = outcome === 'completed-cr' ? '\r' : '\n'
     return new Response(new TextEncoder().encode(events.map(event => `event: ${event.type}${newline}data: ${JSON.stringify(event)}${newline}${newline}`).join('')),
@@ -105,19 +103,9 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
     ctx.on('session/event', (_session, event) => { events.push(event) })
     await mount({ name: 'siwc-native-provider', inject: ['llm'], apply(child) {
       provider.apply(child, provider.Config({ providers: { openai: {
-        apiKeyEnv: managed ? 'PSHERMES_CHATGPT_ACCESS' : 'SIWC_FIXTURE_ACCESS', models: [{ id: modelId }], reasoning: 'high',
+        apiKeyEnv: 'SIWC_FIXTURE_ACCESS', models: [{ id: modelId }], reasoning: 'high',
       } } }))
     } })
-    if (managed) {
-      const { installDshAuthentication } = await import('../src/dsh-auth.js')
-      await mount({ name: 'managed-dsh-auth', apply(child) {
-        installDshAuthentication(child, { models: [modelId], isAgentLoopRequest: llm.isAgentLoopRequest, authority: {
-          isConfigured: async () => true,
-          preflight: async () => ({ generation: 'fixture-generation', registrationId: 'fixture-registration' }),
-          admit: async () => { admissions++; return { accessToken: 'fixture-siwc-access-only' } },
-        } })
-      } })
-    }
     await mount({ name: 'siwc-local-tool', inject: ['tools'], apply(child) {
       child.tools.register({ name: 'fixture_tick', description: 'A local synthetic tool.', parameters: { type: 'object', properties: {} },
         output: { schema: { type: 'null' }, render: () => [{ type: 'text', text: 'fixture tool ran' }] },
@@ -139,7 +127,7 @@ export async function probeSiwcNodeLoop(harness, outcome = 'completed', admissio
       await agent.whenIdle()
     }
     const last = events.filter(event => event.type === 'assistant/message').at(-1)
-    return { requests, nativeRefreshCalls, toolCalls, admissions, settlements, uncertain, failures: events.filter(event => event.type === 'turn/end').map(event => event.data.reason), sessionId: agent.session.id, refusal,
+    return { requests, nativeRefreshCalls, toolCalls, settlements, uncertain, failures: events.filter(event => event.type === 'turn/end').map(event => event.data.reason), sessionId: agent.session.id, refusal,
       completed: events.filter(event => event.type === 'turn/end').at(-1)?.data.reason?.kind === 'completed',
       finalResponse: last?.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('') }
   } finally { for (const fork of forks.reverse()) await fork.dispose() }

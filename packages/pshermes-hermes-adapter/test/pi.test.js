@@ -1228,8 +1228,8 @@ test('a Pi model change that fails after the native switch still leaves the view
   } finally { h.runtime.dispose() }
 })
 
-test('a managed-route restart already holds a target-valid effort, never the replaced model’s', async () => {
-  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, rejectEffortFor: ['gpt-6.1-sol'] })
+test('a route restart already holds a target-valid effort, never the replaced model’s', async () => {
+  const h = host(undefined, { rejectEffortFor: ['gpt-6.1-sol'] })
   try {
     await h.runtime.start()
     const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai',
@@ -1242,8 +1242,8 @@ test('a managed-route restart already holds a target-valid effort, never the rep
   } finally { h.runtime.dispose() }
 })
 
-test('a managed-route restart accepts the history its own switch already changed', async () => {
-  const h = host(undefined, { pi: { centralAuthenticationProvider: 'openai' }, setModelAddsEntry: true })
+test('a route restart accepts the history its own switch already changed', async () => {
+  const h = host(undefined, { setModelAddsEntry: true })
   try {
     await h.runtime.start()
     const before = h.shared.mappings.get(h.id).fingerprint
@@ -1265,7 +1265,7 @@ test('a history mismatch is not repairable by only changing the route', async ()
   // The fake derives leafId from the entry count, so the new entry must be that leaf.
   shared.native.push({ type: 'custom', id: String(shared.native.length + 1),
     parentId: String(shared.native.length), customType: 'other', data: {} })
-  const restored = host(shared, { pi: { centralAuthenticationProvider: 'openai' } })
+  const restored = host(shared)
   try {
     // Both gates refuse the same edit; a start-time refusal is equally unrepairable by route.
     const blocked = await restored.runtime.start().catch(error => error)
