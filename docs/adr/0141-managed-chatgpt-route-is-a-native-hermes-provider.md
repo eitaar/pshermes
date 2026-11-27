@@ -1,7 +1,13 @@
 # ADR-0141 — The managed ChatGPT route is a native Hermes provider
 
-Status: accepted (2026-11-12). Supersedes the provider-plugin design described in the removed
-`hermes-siwc-provider.py`.
+Status: superseded by [ADR-0147](0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md)
+(2026-11-27). Accepted 2026-11-12, and it superseded the provider-plugin design described in the
+removed `hermes-siwc-provider.py`.
+
+ADR-0147 deleted the direct SIWC bridge, so Hermes no longer receives a per-request token through
+a native `key_cmd` or a dedicated managed home: it reaches the Local Provider through its loopback
+row and the shared inference key. The decision below is kept as the record of why that route
+existed and what it replaced.
 
 ## Context
 

@@ -4,6 +4,12 @@ status: accepted
 
 # ADR-0144: Online account operations through the management surface
 
+Amended by [ADR-0147](0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md):
+the fourth condition below — affected sessions held at the next admission until re-bound — no
+longer exists, because admissions and holds were removed with the apply state machine. A
+signed-out account now surfaces as the Local Provider's 401/503 after dispatch. The account
+commands, their serialization and the owner-authenticated consent condition stand.
+
 ## Context
 
 `docs/central-authentication.md` required exclusive stopped ownership for account

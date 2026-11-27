@@ -101,11 +101,13 @@ Two facts about the first start:
 - **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
   to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
   that happens anyway, the error names the session id and the directory to remove.
-- **The Hermes route adds one provider row to your own Hermes config.** pshermes writes
-  `providers.openai` (base URL `https://api.openai.com/v1`, `api_mode: codex_responses`) plus its
-  models, and sets `key_cmd` to the credential helper. Hermes' own `key_cmd` extension point mints
-  the token per request, so no provider plugin is installed and there is no second Hermes home.
-  Your `model.default` and every other provider stay yours; a pshermes session pins its model.
+- **Every harness gets one loopback row, and nothing per model.** pshermes writes
+  `providers.pshermes` pointing at the Local Provider (`http://127.0.0.1:<port>/v1`) plus the
+  harness default; Hermes additionally gets the `pshermes-chat` companion because it needs a Chat
+  Completions row beside the Responses one. Pi's row names its default model, because Pi's CLI drops
+  a provider row that declares none. No credential helper and no `key_cmd` are installed: the
+  harnesses hold one shared inference key and the upstream tokens stay inside the Local Provider
+  process (ADR-0147). Your `model.default` and every other provider stay yours.
 
 ## What pshermes does not do
 

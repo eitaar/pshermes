@@ -1,10 +1,19 @@
 # Managed ChatGPT authentication
 
+> Superseded: [ADR-0147](adr/0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md)
+> removed the direct SIWC bridge. Account operations and token renewal now live inside the Local
+> Provider process; the harnesses hold only the shared loopback inference key, no credential
+> helper, no `key_cmd` and no per-harness managed home. Statements below about
+> `hermes-auth-configuration.js`, a projected Hermes home or managed per-request tokens are the
+> historical record.
+
 This implementation is under offline integration verification, not deployed. It uses pshermes's own Sign in with ChatGPT registration and public OpenAI Responses endpoint. It does not import Codex CLI credentials or use `openai-codex` as the registry provider.
 
 ## Configuration
 
-> Drift: "ChatGPT Hermes uses `generated/hermes-chatgpt` inside the central directory" contradicts [ADR-0141](adr/0141-managed-chatgpt-route-is-a-native-hermes-provider.md). `hermes-auth-configuration.js` supplies a native `key_cmd`, and the Hermes route in `index.js` uses the existing native home and ambient environment, not a projected home. Correction of the retained claim below is deferred to a separate change.
+> Correction, then superseded: `hermes-auth-configuration.js` was deleted with the direct SIWC
+> bridge (ADR-0147), so Hermes has no `key_cmd` and no projected home any more; it reaches the
+> Local Provider through its loopback row. The paragraph below is kept as history.
 
 Declare `providers.openai` with `auth: chatgpt`, `api: openai-responses`, and `baseUrl: https://api.openai.com/v1`. Do not supply `apiKeyEnv`, authentication headers or native provider aliases. Model capabilities, defaults and Harness selection remain in the central registry.
 
@@ -59,7 +68,9 @@ Unknown inference outcomes are distinct from uncertain refresh. Under ADR-0140 t
 
 ## Runtime qualification caveats
 
-> Drift: "Managed Hermes disables background review, title generation/model upgrades and isolated turns" contradicts [ADR-0141](adr/0141-managed-chatgpt-route-is-a-native-hermes-provider.md). `hermes-auth-configuration.js` supplies `key_cmd`; `model-configuration.js` projects the native provider row, and the Hermes route in `index.js` uses the user's home without auxiliary-task overrides. Correction of the retained claim below is deferred to a separate change.
+> Correction, then superseded: `hermes-auth-configuration.js` was deleted with the direct SIWC
+> bridge (ADR-0147). Hermes now reads its own home, with no per-request credential helper and no
+> auxiliary-task overrides. The paragraph below is kept as history.
 >
 > Drift: "an automatic title request cannot obtain a central receipt" and "Dsh failure logs contain only the central request/session IDs" retain ledger terminology removed by ADR-0140. `central-request.js` (since deleted) recorded no requests; `dsh-auth.js` still checks the process-local agent-loop envelope and logs the session ID plus allowlisted facts, without a central request ID. Correction of these retained claims below is deferred to a separate change.
 

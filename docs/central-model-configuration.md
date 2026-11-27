@@ -6,6 +6,14 @@ ChatGPT authentication is a separate guarded integration; see [managed authentic
 
 ## Delivered boundary
 
+> Superseded: [ADR-0147](adr/0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md)
+> removed per-model distribution, the apply state machine and the direct SIWC bridge. What ships
+> now is one loopback provider row per harness (Pi's row naming its default, Hermes' plus the
+> `-chat` companion), one shared inference key, and publish-then-restart apply with write-side
+> exclusion only. Read every per-model, exclusion, eligibility, native-reasoning-map and
+> held-apply statement below as the historical record it is; `adr/0147` and
+> `docs/STATUS.md` describe the current behaviour.
+
 > Historical note: this page records the original Phase 1 stopped-runtime workflow.
 > Startup and account surface now follow [ADR-0145](adr/0145-dsh-web-only-startup.md)
 > (`dsh web` + dashboard Setup/publish/Apply); the validator-fail**closed** posture below is
@@ -67,7 +75,7 @@ Existing installations remain unchanged until they explicitly adopt central mode
 - Keys go only to runtimes with an eligible model using that provider, never into YAML, diagnostics or ownership manifests. During a launcher-mediated start, dsh received a scoped launch environment and a derived `generated/dsh.env` alongside the registry; with the CLI gone ([ADR-0145](adr/0145-dsh-web-only-startup.md)), a directly started dsh resolves those references through the plugin's `credentials.resolve` override from its adopted generation's projection, and Pi/Hermes still get managed runner-visible copies preserving unrelated dotenv entries. A value the owner stores in dsh's own native credential store outranks the projection; deleting it returns resolution to the central projection, never to an ambient shell value. Canonical provider key names are also unset for excluded Pi/Hermes child environments before eligible values are supplied.
 - `.pshermes-model-ownership.json` stores native target paths, owned field paths and managed environment key names **only**. It enables replacing/removing previously owned fields at a later stopped-runtime startup without deleting unrelated configuration. It is not an Active/Pending record, registry revision history or recovery snapshot. Do not delete it to bypass migration errors.
 - Managed fields that would overwrite native values are planned as conflicts, but the Setup publish does not yet surface them as refusal reasons; treat generated output as authoritative only after a publish succeeds. Backups are operator-managed. Outputs are fully prepared first; each is staged on the same filesystem, synced and atomically renamed. POSIX mode is `0600`; Windows staging ACLs are restricted to the current user's SID **before secret bytes are written**. Unmanaged directory ACLs are not rewritten.
-- Publication is **not a cross-file transaction**. If staging fails, no target is replaced; an OS failure during the rename sequence can leave some targets updated. A publish failure inside a running Host returns an HTTP error and the Host keeps serving the dashboard; the operator inspects native files and pending holds, manually reconciles and explicitly retries. No automatic restoration/fallback is claimed. External writers racing after preflight are not made transactional.
+- Publication is **not a cross-file transaction**. If staging fails, no target is replaced; an OS failure during the rename sequence can leave some targets updated. A publish failure inside a running Host returns an HTTP error and the Host keeps serving the dashboard; the operator inspects the native files and retries. There is no pending-hold state to inspect any more (ADR-0147), and no automatic restoration/fallback is claimed. External writers racing after preflight are not made transactional.
 
 ## One provider, independent model routing
 
