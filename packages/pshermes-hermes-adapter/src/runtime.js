@@ -1,4 +1,3 @@
-import { withRuntimeWork } from './apply-engine.js'
 import { existsSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createProjection } from './projection.js'
@@ -94,17 +93,6 @@ export function createServerRequestHandler({ client, sessionId, askClarify, askA
 /** A missing question service must refuse loudly: a fabricated answer would report a decision nobody made. */
 const unavailableQuestions = () => ({ ask() { throw new Error('dsh question service is unavailable') } })
 
-/** Pending holds refuse work before native hand-off, but never inspection or recovery. */
-export async function assertPendingAdmission(deps, harness) {
-  try {
-    const hold = await deps.holdGate?.(harness)
-    if (hold) throw new Error(hold.message)
-  } catch (error) {
-    error.notDispatched = true
-    throw error
-  }
-}
-
 /** One serialized Hermes conversation; native history, not the view, drives resume. */
 export function createRuntime(ctx, config, deps, emit) {
   const sessionId = config.sessionId
@@ -167,11 +155,7 @@ export function createRuntime(ctx, config, deps, emit) {
       if (warm === client && !warm.closed && !backend?.exited?.()) return warm
       return start(signal)
     }
-    if (deps.applyEngine?.applying) {
-      await deps.applyEngine.waitForApply()
-      return start(signal)
-    }
-    connecting = withRuntimeWork(deps.applyEngine, async () => {
+    connecting = (async () => {
       if (backend && !backend.owned && client?.closed && deps.discoverBackend) {
         const attached = await deps.discoverBackend()
         if (!attached) throw new Error('Externally owned Hermes backend is unavailable; waiting for its owner')
@@ -211,7 +195,7 @@ export function createRuntime(ctx, config, deps, emit) {
           deps.askQuestions?.() ?? unavailableQuestions(), deps.askAgent?.(), params, cancellation) })
       stopQuestions = client.onServerRequest(askHandler)
       return client
-    }).finally(() => { connecting = undefined })
+    })().finally(() => { connecting = undefined })
     return connecting
   }
   const verifyModel = info => {
@@ -333,7 +317,6 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const submit = async request => {
     if (request.signal?.aborted) return
-    await assertPendingAdmission(deps, 'hermes')
     if (running) throw refuse('Hermes turn is already running')
     const prepared = await prepareInput({ sessionId, content: request.content ?? [], signal: request.signal })
     const text = prepared.text
@@ -523,7 +506,7 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   monitor = setTimeout(supervise, 2000)
   monitor.unref?.()
-  return { start, submit: request => withRuntimeWork(deps.applyEngine, () => submit(request)), cancel,
+  return { start, submit, cancel,
     /** Hermes steers only when its own busy-input mode says steer; pshermes never rewrites that setting. */
     async steer() {
       throw new Error('Hermes steering requires display.busy_input_mode=steer; queued follow-ups are supported instead')
@@ -535,7 +518,6 @@ export function createRuntime(ctx, config, deps, emit) {
      * verified read afterwards. A refusal keeps the view needing reconciliation.
      */
     async compact() {
-      await assertPendingAdmission(deps, 'hermes')
       const saved = mappings?.get(sessionId)
       if (saved?.pending) throw new Error('Hermes has an unknown-outcome turn; recovery required before compaction')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -560,7 +542,7 @@ export function createRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */
-    discard: () => withRuntimeWork(deps.applyEngine, async () => {
+    discard: () => (async () => {
       const saved = mappings?.get(sessionId)
       if (!saved?.pending) throw new Error('No unknown-outcome Hermes turn to discard')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
@@ -589,10 +571,9 @@ export function createRuntime(ctx, config, deps, emit) {
         deps.inheritedPending?.delete(sessionId)
         return { discarded: true }
       } finally { running = false }
-    }, { wait: true }),
+    })(),
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
     async setModel(selection) {
-      await assertPendingAdmission(deps, 'hermes')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       const model = selection?.model
       const provider = selection?.provider
@@ -691,7 +672,6 @@ export function createRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async setReasoning(effort, levels) {
-      await assertPendingAdmission(deps, 'hermes')
       if (!config.modelRoute) throw new Error('Unsupported reasoning effort')
       if (disposed || running) throw new Error('Hermes is disposed or busy running a turn')
       running = true
@@ -721,8 +701,7 @@ export function createRuntime(ctx, config, deps, emit) {
       return hermesCommands(await gateway.request('commands.catalog', { session_id: nativeSessionId }))
     },
     /** Run one Hermes slash command on this conversation and return its text output. */
-    runCommand: (name, rawInput, signal) => withRuntimeWork(deps.applyEngine, async () => {
-      await assertPendingAdmission(deps, 'hermes')
+    runCommand: (name, rawInput, signal) => (async () => {
       if (disposed || running) throw new Error('Hermes is busy or disposed')
       running = true
       try {
@@ -739,7 +718,7 @@ export function createRuntime(ctx, config, deps, emit) {
         if (typeof reply === 'string') return reply
         throw new Error('Hermes returned no text; this command may require its native UI')
       } finally { running = false }
-    }),
+    })(),
     async readSettings() {
       const saved = mappings?.get(sessionId)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
@@ -751,7 +730,6 @@ export function createRuntime(ctx, config, deps, emit) {
         ...(config.modelRoute ? { selectedModel: config.modelRoute.model } : {}),
         ...(config.modelRoute?.reasoningEffort === undefined ? {} : { selectedReasoningEffort: config.modelRoute.reasoningEffort }),
       }
-      if (deps.applyEngine?.applying) return settings ? { ...settings, ...discarded } : { status: 'not-started', ...discarded }
       const gateway = await start()
       await prepare(gateway)
       if (config.modelRoute && settings && !settings.reasoningEffort) {

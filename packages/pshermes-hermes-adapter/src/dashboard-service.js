@@ -138,21 +138,9 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
       hostRestartRequired: true })
   }
   const publishSetup = async () => {
-    // F1: a stale mount also carries the engine, which is the one authority over publication while
-    // runtimes serve. Its busy surface is the apply route's own, so both routes refuse alike.
-    if (applyEngine && (applyEngine.busy || !(await applyEngine.isIdle()))) {
-      return respond({ error: applyEngine.applying ? applyRunningError : applyBusyError }, 409)
-    }
-    // R2-1: the entry gate alone only proves nothing was running a moment ago. Holding the engine's
-    // own lease makes this publication the reason a concurrent `/apply` refuses, and refuses here if
-    // one started first. An uninitialized mount has no engine: a fresh Host has no conversations and
-    // no apply route to contend with, and its first publish is the whole point of the route.
-    if (applyEngine) {
-      try { return await applyEngine.withPublication(publishSequence) } catch (error) {
-        if (!error?.notDispatched) throw error
-        return respond({ error: applyRunningError }, 409)
-      }
-    }
+    // Exclusion is on the write side only: a runtime serving a turn refuses a publication, because
+    // the publication would replace the files that runtime is reading.
+    if (applyEngine && !(await applyEngine.isIdle())) return respond({ error: applyBusyError }, 409)
     return publishSequence()
   }
   const apply = async () => {

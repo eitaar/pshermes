@@ -1,6 +1,6 @@
 import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
-import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
+import { applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -12,9 +12,6 @@ import { historyFingerprint } from '../src/mapping.js'
 
 const sessionId = 'hermes-formal-test'
 const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user', rpcId: 'rpc-' + text }, content: [{ type: 'text', text }] })
-// A hold is the gate's own answer; nothing persisted is read to produce it.
-const holdMessage = (holds, harness) => holds[harness] === 'credential'
-  ? { message: 'キー変更の適用待ちです。ダッシュボードで適用してください' } : undefined
 
 function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0,
   inbox: { 'next-turn': [], 'next-step': [] } } }
@@ -170,76 +167,6 @@ async function host(shared = state(), overrides = {}, config = {}) {
   }
 }
 const tick = () => new Promise(setImmediate)
-
-for (const label of ['Hermes', 'Pi']) test(`${label} next turn refuses a credential hold with the composer message`, async t => {
-  const consulted = []
-  let submitted = false
-  const h = await host(state(), { label, lazyStart: true,
-    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
-    holdGate: async harness => {
-      consulted.push(harness)
-      return holdMessage({ [label.toLowerCase()]: 'credential' }, harness)
-    },
-  })
-  t.after(h.dispose)
-  h.agent.followup(message('held turn'))
-  await h.agent.whenIdle()
-  assert.equal(submitted, false)
-  assert.deepEqual(consulted, [label.toLowerCase()])
-  const error = h.notifications.find(n => n.name === 'agent/error')?.error
-  assert.equal(error?.message, 'キー変更の適用待ちです。ダッシュボードで適用してください')
-  assert.equal(error.notDispatched, true)
-  assert.deepEqual(h.shared.events, [])
-})
-
-test('a Hermes hold leaves Pi next-turn dispatch unchanged', async t => {
-  let submitted = false
-  const h = await host(state(), { label: 'Pi', lazyStart: true,
-    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
-    holdGate: async harness => holdMessage({ hermes: 'credential' }, harness),
-  })
-  t.after(h.dispose)
-  h.agent.followup(message('unaffected turn'))
-  await h.agent.whenIdle()
-  assert.equal(submitted, true)
-  assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
-})
-
-test('a hold raised during a turn lets it finish and refuses only the queued next turn', async t => {
-  const finished = Promise.withResolvers()
-  const started = Promise.withResolvers()
-  let held = false
-  let consultations = 0
-  let submissions = 0
-  let signal
-  const h = await host(state(), { lazyStart: true,
-    createRuntime: () => ({ async submit(request) {
-      submissions++
-      signal = request.signal
-      started.resolve()
-      await finished.promise
-    }, dispose() {} }),
-    holdGate: async harness => {
-      consultations++
-      return holdMessage({ hermes: held ? 'credential' : 'none' }, harness)
-    },
-  })
-  t.after(async () => { finished.resolve(); await h.dispose() })
-  h.agent.followup(message('in flight'))
-  await started.promise
-  const firstIdle = h.agent.whenIdle()
-  held = true
-  h.agent.followup(message('queued'))
-  assert.equal(consultations, 1)
-  assert.equal(signal.aborted, false)
-  finished.resolve()
-  await firstIdle
-  await h.agent.whenIdle()
-  assert.equal(submissions, 1)
-  assert.equal(consultations, 2)
-  assert.equal(signal.aborted, false)
-  assert.deepEqual(h.shared.inbox['next-turn'], [message('queued')])
-})
 
 test('the gateway binary falls back to PATH when the packaged path does not exist', async () => {
   const saved = process.env.LOCALAPPDATA
@@ -1471,28 +1398,6 @@ test('each skill chip names the skill whose body it shows', async () => {
   } finally { await h.dispose() }
 })
 
-test('apply lease: Hermes admission during preparation cannot reach the native gateway', async t => {
-  const f = await applyFixture(t)
-  const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
-  t.after(h.dispose)
-  const apply = f.engine.requestApply()
-  await f.entered
-  h.agent.followup(message('during preparation'))
-  await tick()
-  const beforeRestart = [...h.shared.requests]
-  f.release()
-  assert.equal((await apply).ok, true)
-  const statusAtRestart = h.agent.status
-  // Let an incorrectly admitted baseline turn finish so the RED cannot hang.
-  if (beforeRestart.some(r => r.method === 'prompt.submit')) h.complete()
-  await h.agent.whenIdle()
-  assert.equal(statusAtRestart, 'idle', 'Hermes must not restart under a live turn')
-  assert.deepEqual(beforeRestart, [])
-  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
-  assert.equal(f.restarts(), 1)
-})
-
-
 test('post-dispatch checkpoint failure blocks preparation and publication until verified idle discard', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-native-pending-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -1578,26 +1483,4 @@ test('configured Hermes seat can discard its first unknown turn through the owne
   assert.equal(mappings.get(sessionId).pending, false)
   assert.equal((await engine.requestApply()).ok, true)
   assert.deepEqual([prepares, publishes], [1, 1])
-})
-
-test('apply lease: a setup publication blocks admission exactly as an apply does', async t => {
-  // Same seam as the apply case above, but the holder is now the setup publication: admission must
-  // refuse with the notDispatched busy copy rather than reach a native gateway that is mid-publish.
-  const f = await applyFixture(t)
-  const h = await host(state(), { applyEngine: f.engine, lazyStart: true })
-  t.after(h.dispose)
-  const entered = Promise.withResolvers(), release = Promise.withResolvers()
-  const publication = f.engine.withPublication(async () => { entered.resolve(); await release.promise })
-  await entered.promise
-  h.agent.followup(message('during setup publication'))
-  await tick()
-  const beforeRestart = [...h.shared.requests]
-  release.resolve()
-  await publication
-  // Let an incorrectly admitted turn finish so the RED fails fast instead of hanging.
-  if (beforeRestart.some(r => r.method === 'prompt.submit')) h.complete()
-  await h.agent.whenIdle()
-  assert.deepEqual(beforeRestart, [], 'nothing reached the native gateway mid-publication')
-  assert.match(h.notifications.find(n => n.name === 'agent/error').error.message, /wait for the apply to finish/i)
-  assert.equal(h.notifications.find(n => n.name === 'agent/error').error.notDispatched, true)
 })

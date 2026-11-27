@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { probeCodexContract } from '../fixtures/codex-native-contract.mjs'
-import { installDshHoldGate, installDshManagedKeys } from '../src/dsh-auth.js'
+import { installDshManagedKeys } from '../src/dsh-auth.js'
 import { createApplyEngine } from '../src/apply-engine.js'
 
 
@@ -24,68 +24,9 @@ const engagementEngine = async t => {
       restartHermesBackend: async () => ({ ok: true }) } })
 }
 
-test('an API-key-only dsh stream also holds the apply lease', async t => {
-  const engine = await engagementEngine(t)
-  let stream, dispose
-  const ctx = { get: () => undefined, on: (_event, callback) => { stream = callback; return () => {} },
-    effect: setup => { dispose = setup() } }
-  installDshHoldGate(ctx, async () => null, () => engine)
-  t.after(() => dispose())
-  const admitted = Promise.withResolvers()
-  const resume = Promise.withResolvers()
-  const turn = drain(stream({ provider: 'river', model: 'basic' }, async function* () {
-    admitted.resolve()
-    await resume.promise
-    yield { type: 'text', text: 'held' }
-  }))
-  await admitted.promise
-  assert.equal(engine.busy, true, 'an API-key stream is work an apply must not publish across')
-  assert.equal((await engine.requestApply()).ok, false)
-  resume.resolve()
-  await turn
-  assert.equal(engine.busy, false)
-  assert.equal(engine.admissionHold, undefined)
-})
-
 // C1 at the mount boundary: index.js exposes both listeners before the engine is constructed, so a
 // stream can begin while the getter still has nothing to hand out. Such a stream outlives the mount
 // and would never register against the engine that arrives, so it must not be admitted at all.
-test('an API-key dsh stream refuses admission while the supplied engine getter is not ready, then admits', async t => {
-  let engine, stream, dispose
-  const ctx = { get: () => undefined, on: (_event, callback) => { stream = callback; return () => {} },
-    effect: setup => { dispose = setup() } }
-  installDshHoldGate(ctx, async () => null, () => engine)
-  t.after(() => dispose())
-  let dispatched = false
-  await assert.rejects(drain(stream({ provider: 'river', model: 'basic' }, async function* () {
-    dispatched = true
-    yield { type: 'text', text: 'unleased' }
-  })), { code: 'auth/admission-required' })
-  assert.equal(dispatched, false, 'an unleased stream never reaches the native chain')
-  // Readiness arrives by construction; the same listener then admits under the real lease.
-  engine = await engagementEngine(t)
-  const admitted = Promise.withResolvers()
-  const resume = Promise.withResolvers()
-  const turn = drain(stream({ provider: 'river', model: 'basic' }, async function* () {
-    admitted.resolve()
-    await resume.promise
-    yield { type: 'text', text: 'held' }
-  }))
-  await admitted.promise
-  assert.equal(engine.busy, true, 'the retry holds the lease for the stream it admitted')
-  resume.resolve()
-  await turn
-  assert.equal(engine.busy, false)
-  // A legacy mount supplies no getter at all: it has no engine to be unready, so it keeps admitting.
-  let legacyStream, legacyDispose
-  installDshHoldGate({ get: () => undefined, on: (_event, callback) => { legacyStream = callback; return () => {} },
-    effect: setup => { legacyDispose = setup() } }, async () => null)
-  t.after(() => legacyDispose())
-  for await (const _ of legacyStream({ provider: 'river', model: 'basic' },
-    async function* () { yield { type: 'text', text: 'legacy' } })) { dispatched = true }
-  assert.equal(dispatched, true, 'an engine-less mount is still admitted')
-})
-
 const terminalBytes = new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","text":"雪☃"}}\n\n')
 
 for (const outcome of ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media', 'truncated', 'failed']) test(`managed dsh ${outcome} uses request-scoped access through the native tool loop`, {

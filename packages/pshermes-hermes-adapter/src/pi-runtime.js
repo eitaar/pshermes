@@ -1,4 +1,3 @@
-import { withRuntimeWork } from './apply-engine.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 import { startPi } from './pi-rpc.js'
@@ -9,7 +8,6 @@ import { appendSkillInvocations, withoutSkillGestures } from './skill-invocation
 import { appendReferences, omittedNotice } from './session-reference.js'
 import { changeMeta, nativeToolArgs } from './pi-change-evidence.js'
 import { prepareContent } from './attachments.js'
-import { assertPendingAdmission } from './runtime.js'
 
 export function piHistoryFingerprint(history, includeIdlePlanState = false) {
   if (!Array.isArray(history?.entries) || !('leafId' in history)) throw new Error('Incomplete Pi history')
@@ -129,7 +127,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
   const start = (recovering = false) => {
     if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
     if (opening && (status === 'starting' || !unresolvedCleanup)) return opening
-    if (deps.applyEngine?.applying) return deps.applyEngine.waitForApply().then(() => start(recovering))
     const previous = opening
     if (previous && (steerable || mappings.get(id)?.pending || recoveryRequired)) {
       return Promise.reject(refuse('Pi configuration changed; recovery is required before restarting'))
@@ -226,7 +223,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       return client
     }
     // Track the cached attempt through failure cleanup, not the lifetime of its child.
-    opening = withRuntimeWork(deps.applyEngine, () => open().catch(caught => {
+    opening = open().catch(caught => {
       let error = caught
       if (error.code === 'pi/cleanup-unconfirmed') {
         unresolvedCleanup = { confirmStopped: error.confirmStopped }
@@ -238,7 +235,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       startFailure = replyable(error)
       client?.close()
       throw error
-    }))
+    })
     return opening
   }
   // Settlement must keep the abandoned record; only the active checkpoint is retired.
@@ -270,11 +267,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!config.pi?.localModels || status !== 'ready' || disposed || mappings.deletion?.(id)) return
       const child = client
       const request = 'pshermes/pi-models'
-      if (!refresh || deps.applyEngine?.applying) return child.request(request)
-      return withRuntimeWork(deps.applyEngine, async () => {
-        const held = await deps.holdGate?.('pi')
-        return child.request(request, { refresh: !held && !running && !recoveryRequired && !mappings.get(id)?.pending })
-      })
+      if (!refresh) return child.request(request)
+      return child.request(request, { refresh: !running && !recoveryRequired && !mappings.get(id)?.pending })
     },
     async prepareDeletion() {
       if (running) throw new Error('Pi work must be inactive before deletion')
@@ -293,7 +287,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const saved = mappings.get(id)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
       if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
-      if (!deps.applyEngine?.applying && !disposed && !running && (!opening || (status !== 'starting' && unresolvedCleanup))) void start().catch(() => {})
+      if (!disposed && !running && (!opening || (status !== 'starting' && unresolvedCleanup))) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
         observedAt: Date.now(), ...discarded, ...(status === 'unavailable' && startFailure ? { startFailure } : {}),
@@ -312,7 +306,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
      * reconciliation instead of being rebaselined blind.
      */
     async compact() {
-      await assertPendingAdmission(deps, 'pi')
       const saved = mappings.get(id)
       if (saved?.pending || recoveryRequired) throw new Error('Pi has an unknown-outcome turn; recovery required before compaction')
       if (running || disposed) throw new Error('Pi is busy or disposed')
@@ -335,7 +328,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     /** Owner-declared abandonment; never proof that Pi did not run the turn. */
-    discard: () => withRuntimeWork(deps.applyEngine, async () => {
+    discard: () => (async () => {
       const saved = mappings.get(id)
       if (!saved?.pending && !recoveryRequired) throw new Error('No unknown-outcome Pi turn to discard')
       if (running || disposed) throw new Error('Pi is busy or disposed')
@@ -366,10 +359,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
         recoveryRequired = false
         return { discarded: true }
       } finally { running = false }
-    }, { wait: true }),
+    })(),
     /** Owner-chosen model change inside the same native session; verified before the view follows it. */
     async setModel(selection) {
-      await assertPendingAdmission(deps, 'pi')
       // A route the previous attempt could not open must not be refused by that attempt's flag.
       const retrying = admissionFailed && !mappings.get(id)?.pending && selection?.provider !== undefined
       if (running || disposed || (recoveryRequired && !retrying) || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
@@ -433,7 +425,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
       } finally { running = false }
     },
     async setReasoning(effort, levels = allowed()) {
-      await assertPendingAdmission(deps, 'pi')
       if (running || disposed || recoveryRequired || mappings.get(id)?.pending) throw new Error('Pi is busy or recovery is required')
       const level = effort ?? levels[0]
       if (!levels.includes(level)) throw new Error('Unsupported Pi thinking level')
@@ -460,9 +451,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
         return { reasoningEffort: level }
       } finally { running = false }
     },
-    submit: request => withRuntimeWork(deps.applyEngine, async () => {
+    submit: request => (async () => {
       if (request.signal?.aborted) return
-      await assertPendingAdmission(deps, 'pi')
       if (running || disposed) throw refuse('Pi is busy or disposed')
       if (recoveryRequired || mappings.get(id)?.pending) throw refuse('Previous Pi history or outcome is unknown; recovery required, no resend')
       running = true
@@ -721,9 +711,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
         try { await prepared?.cleanup().catch(() => {}) }
         finally { running = false }
       }
-    }),
+    })(),
     /** A correction injected into the live turn instead of waiting for the next one. */
-    steer: request => withRuntimeWork(deps.applyEngine, async () => {
+    steer: request => (async () => {
       if (!steerable || disposed) throw new Error('Pi has no admitted turn to steer')
       const content = request.content ?? []
       if (!content.length || content.some(part => part.type !== 'text')) throw new Error('Pi can only steer with text')
@@ -744,7 +734,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         if (index >= 0) acceptedSteers.splice(index, 1)
         throw new Error('Pi did not accept the steering input')
       }
-    }),
+    })(),
     /** Pi's own slash commands for this conversation; its skills stay in the skill menu. */
     async listCommands() {
       if (disposed) return []

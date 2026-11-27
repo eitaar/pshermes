@@ -1,44 +1,6 @@
 import { authError } from './central-auth-store.js'
 
 /**
- * Hold refusal for a dsh that needs no managed credential: an API-key-only install has no
- * authority to mount, but a pending hold must still refuse every turn.
- */
-export function installDshHoldGate(ctx, holdGate, applyEngine) {
-  if (typeof holdGate !== 'function') throw authError('arguments-invalid')
-  const stop = ctx.on('llm/stream', async function* (options, next) {
-    const release = holdApplyWork(applyEngine)
-    try {
-      const hold = await holdGate('dsh')
-      if (hold) throw Object.assign(authError('pending-hold'), { message: hold.message })
-      yield* next()
-    } finally { release?.() }
-  })
-  ctx.effect(() => () => stop(), 'pshermes-dsh.hold-gate')
-}
-
-/**
- * A stream is work the apply lease excludes: an apply either refuses it at admission or waits for
- * its whole duration, so nothing publishes under a stream reading the slice being replaced. Taken
- * synchronously, before the first await, so the stream's own decision and this registration cannot
- * be split by an apply starting between them.
- *
- * Fail closed while the engine is missing. These listeners mount before the engine is constructed,
- * and a stream admitted in that window outlives the mount: it never registers with the engine that
- * arrives, so an apply would publish under it. A Host that supplies no getter at all is the legacy
- * unleased mount and keeps its behavior.
- */
-function holdApplyWork(applyEngine) {
-  if (applyEngine === undefined) return undefined
-  const engine = applyEngine()
-  if (engine === undefined) throw authError('admission-required')
-  try { return engine.holdWork() } catch (error) {
-    // The same refusal a hold gives its callers, in the engine's own words.
-    throw Object.assign(authError('pending-hold'), { message: error.message })
-  }
-}
-
-/**
  * A pshermes-managed reference answers from the active projection, exactly as the launcher's
  * injected child environment did. Only a projected name is ours, and never the SIWC reference:
  * everything else keeps the runtime's own resolution untouched.

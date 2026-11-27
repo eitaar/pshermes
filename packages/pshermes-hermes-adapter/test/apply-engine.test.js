@@ -79,15 +79,6 @@ test('apply engine still swaps after a thrown Hermes restart failure', async t =
   assert.equal(f.snapshot.current, f.fresh)
 })
 
-test('apply engine refuses overlapping apply requests rather than queueing', async t => {
-  let release
-  const f = await fixture(t, { isIdle: () => new Promise(resolve => { release = resolve }) })
-  const first = f.engine.requestApply()
-  assert.equal((await f.engine.requestApply()).ok, false)
-  release(true)
-  assert.equal((await first).ok, true)
-})
-
 for (const changedAfterPreflight of [false, true]) {
   test(`apply engine real native publication ${changedAfterPreflight ? 'refuses changed input' : 'adopts rotated credentials'}`, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'pshermes-apply-native-'))

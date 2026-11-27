@@ -9,7 +9,7 @@ import * as engine from '../src/apply-engine.js'
 import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
-import { installDshHoldGate, installDshManagedKeys } from '../src/dsh-auth.js'
+import { installDshManagedKeys } from '../src/dsh-auth.js'
 import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
 import { fixture as dashboardAuth, routeMethods as dashboardRouteMethods } from '../fixtures/dashboard-auth.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
@@ -35,7 +35,6 @@ async function start(t, directory, overrides = {}, config = {}) {
     defaultModelRegistryDir: () => assert.fail('only an unset-directory start derives the default'),
     openStartupLock: async () => ({ acquire() {}, release() {} }),
     hostModule: async () => ({ isAgentLoopRequest: () => true }), openMappings: async () => mappings, createHermesLocalModels: () => ({ read: async () => undefined }),
-    installDshHoldGate,
     installDshManagedKeys,
     // The loopback route is reachable as soon as the registry declares it; its HTTP surface has its
     // own tests, so the installed-startup harness only has to let the mount continue.

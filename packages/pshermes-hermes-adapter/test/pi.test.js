@@ -6,8 +6,6 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { PassThrough, Writable } from 'node:stream'
 import { connectPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
@@ -15,9 +13,6 @@ import { createProjection } from '../src/projection.js'
 
 import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
-
-// A hold is the gate's own answer; nothing persisted is read to produce it.
-const holdCopy = { message: 'Model configuration is pending; apply it before continuing' }
 
 for (const uncertain of [false, true]) {
   test(`Pi retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
@@ -124,7 +119,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, pendingChildren, inheritedPending: options.inheritedPending, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
+    mappings, pendingChildren, inheritedPending: options.inheritedPending, askUI: options.askUI, onError: options.onError, applyEngine: options.applyEngine,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, pendingChildren, starts: () => starts,
@@ -1606,182 +1601,6 @@ for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-durin
 })
 
 // Direct runtime admissions must not depend on the Agent's composer gate.
-for (const warm of [false, true]) for (const operation of ['compact', 'runCommand', 'setModel', 'setReasoning']) {
-  test(`pi pending hold refuses ${operation} before native requests (${warm ? 'warm' : 'cold'})`, async t => {
-    const calls = []
-    const holdGate = async name => { calls.push(name); return holdCopy }
-    const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
-    t.after(() => h.runtime.dispose())
-    if (warm) { await h.runtime.start() }
-    const before = structuredClone(h.requests)
-    const result = await (operation === 'runCommand' ? h.runtime.runCommand('status', '')
-      : operation === 'setModel' ? h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'], reasoningEffort: 'off' })
-      : operation === 'setReasoning' ? h.runtime.setReasoning('off') : h.runtime.compact()).catch(error => error)
-    assert.deepEqual(h.requests, before, 'no inference, configuration write, or startup request while held')
-    assert.equal(result.message, holdCopy.message)
-    assert.deepEqual(calls, ['pi'])
-  })
-}
-
-for (const legacy of [false, true]) test(`pi auxiliary admissions work with ${legacy ? 'undefined holdGate' : 'no hold'}`, async t => {
-  const calls = []
-  const holdGate = legacy ? undefined : async name => { calls.push(name) }
-  const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
-  t.after(() => h.runtime.dispose())
-  assert.equal((await h.runtime.compact()).compacted, true)
-  await h.runtime.runCommand('status', '')
-  assert.equal((await h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'], reasoningEffort: 'off' })).model, 'other')
-  assert.deepEqual(await h.runtime.setReasoning('off'), { reasoningEffort: 'off' })
-  const methods = h.requests.map(([type]) => type)
-  for (const method of Object.values({ compact: 'compact', runCommand: 'prompt', setModel: 'set_model', setReasoning: 'set_thinking_level' })) assert.ok(methods.includes(method), method)
-  assert.deepEqual(calls, legacy ? [] : Array(4).fill('pi'))
-})
-
-test('pi pending hold leaves settings, command catalog and discard available', async t => {
-  const calls = []
-  const holdGate = async name => { calls.push(name); return holdCopy }
-  const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
-  t.after(() => h.runtime.dispose())
-  await h.runtime.start()
-  assert.equal((await h.runtime.readSettings()).status, 'ready')
-  assert.ok((await h.runtime.listCommands()).length > 0)
-  h.pendingChildren.set(h.mappings.get(h.id).storedId, h.client.closeAndWait.bind(h.client))
-  await h.mappings.update(h.id, current => ({ ...current, pending: true }))
-  assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
-  assert.deepEqual(await h.runtime.discard(), { discarded: true })
-  assert.equal((await h.runtime.readSettings()).status, 'ready')
-  assert.deepEqual(calls, [], 'inspection and recovery must not consult the pending hold')
-  const methods = h.requests.map(([type]) => type)
-  assert.equal(methods.some(method => ['compact', 'prompt'].includes(method)), false)
-})
-
-for (const unreadable of [false, true]) test(`pi direct submit refuses ${unreadable ? 'unreadable pending state' : 'a credential hold'} as not dispatched`, async t => {
-  const calls = []
-  const hold = holdCopy
-  const failure = new Error('Pending state is unavailable')
-  const holdGate = async name => { calls.push(name); if (unreadable) throw failure; return hold }
-  const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
-  t.after(() => h.runtime.dispose())
-  await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'hello' }] }), error => {
-    assert.equal(error.message, unreadable ? failure.message : hold.message)
-    assert.equal(error.notDispatched, true)
-    return true
-  })
-  assert.deepEqual(h.requests, [])
-  assert.deepEqual(calls, ['pi'])
-})
-
-test('apply lease: a previously admitted turn finishes before any restart', async t => {
-  const f = await applyFixture(t)
-  f.release()
-  const h = host(undefined, { applyEngine: f.engine })
-  t.after(() => h.runtime.dispose())
-  const turn = h.submit()
-  await admitted(h)
-  const result = await f.engine.requestApply()
-  h.end(); await turn
-  assert.equal(result.ok, false)
-  assert.equal(f.restarts(), 0)
-  assert.equal((await f.engine.requestApply()).ok, true)
-})
-
-for (const phase of ['prepare', 'publish', 'restart', 'idle', 'second apply']) {
-  test(`apply lease: ${phase} exit leaves admission usable`, async t => {
-    const f = await applyFixture(t, phase === 'second apply' ? 'prepare' : phase, phase !== 'second apply')
-    const h = host(undefined, { applyEngine: f.engine, command: () => ({ disposition: 'handled' }) })
-    t.after(() => h.runtime.dispose())
-    const first = f.engine.requestApply()
-    await f.entered
-    if (phase === 'second apply') assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'Configuration apply is already running' })
-    const outcome = await h.submit().then(() => undefined, e => e)
-    let released = false
-    const waiting = f.engine.waitForApply().then(() => { released = true })
-    await tick()
-    assert.equal(released, false, 'waiter cannot proceed while the owner is still applying')
-    f.release()
-    const result = await first
-    await waiting
-    if (phase === 'restart') assert.equal(result.perRuntime.hermes, 'failed')
-    else assert.equal(result.ok, phase === 'second apply')
-    assert.equal(outcome?.notDispatched, true)
-    assert.match(outcome.message, /wait for the apply to finish/i)
-    assert.deepEqual(h.requests, [])
-    await h.submit()
-    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
-    await f.engine.waitForApply()
-  })
-}
-
-test('apply lease: legacy admission and warm inspection work while managed turn refusal precedes the hold', async t => {
-  const f = await applyFixture(t)
-  const h = host(undefined, { applyEngine: f.engine, holdGate: () => ({ message: 'apply configuration' }) })
-  const legacy = host(undefined, { command: () => ({ disposition: 'handled' }) })
-  t.after(() => { h.runtime.dispose(); legacy.runtime.dispose() })
-  await h.runtime.start()
-  const apply = f.engine.requestApply(); await f.entered
-  await legacy.submit()
-  assert.equal((await h.runtime.readSettings()).status, 'ready')
-  assert.ok((await h.runtime.listCommands()).length)
-  const before = [...h.requests]
-  const error = await h.submit().catch(e => e)
-  f.release(); await apply
-  assert.match(error.message, /wait for the apply to finish/i)
-  assert.deepEqual(h.requests, before)
-  await assert.rejects(h.submit(), /apply configuration/)
-})
-
-test('apply lease: cold settings return immediately without scheduling a Pi spawn', async t => {
-  const f = await applyFixture(t)
-  const h = host(undefined, { applyEngine: f.engine })
-  t.after(() => h.runtime.dispose())
-  const apply = f.engine.requestApply(); await f.entered
-  const status = await h.runtime.readSettings()
-  f.release(); await apply; await tick()
-  assert.equal(status.status, 'not-started')
-  assert.equal(h.starts(), 0)
-})
-
-test('apply lease: Pi discard waits even through failed apply then recovers', async t => {
-  const f = await applyFixture(t, 'publish', true)
-  const h = host(undefined, { applyEngine: f.engine })
-  t.after(() => h.runtime.dispose())
-  await h.runtime.start()
-  h.pendingChildren.set(h.mappings.get(h.id).storedId, h.client.closeAndWait.bind(h.client))
-  await h.mappings.update(h.id, current => ({ ...current, pending: true }))
-  const apply = f.engine.requestApply(); await f.entered
-  const discard = h.runtime.discard(); await tick()
-  const beforeRelease = h.starts()
-  f.release(); assert.equal((await apply).ok, false)
-  assert.deepEqual(await discard, { discarded: true })
-  assert.equal(beforeRelease, 1); assert.equal(h.starts(), 2)
-})
-
-for (const failure of [false, true]) test(`apply lease: startup blocks apply and releases on ${failure ? 'pre-client throw' : 'verification'}`, async t => {
-  const f = await applyFixture(t); f.release()
-  const h = host(undefined, { applyEngine: f.engine, startFailure: failure && new Error('start failed') })
-  t.after(() => h.runtime.dispose())
-  const start = h.runtime.start().then(() => 'ready', () => 'failed')
-  const apply = f.engine.requestApply()
-  assert.equal(await start, failure ? 'failed' : 'ready')
-  assert.equal((await apply).ok, false)
-  assert.equal(f.restarts(), 0)
-  assert.equal((await f.engine.requestApply()).ok, true)
-})
-
-for (const op of ['setModel', 'setReasoning', 'compact']) test(`direct Pi ${op} does not lease the async hold check`, async t => {
-  const f = await applyFixture(t); f.release()
-  const gate = Promise.withResolvers()
-  const h = host(undefined, { applyEngine: f.engine, holdGate: () => gate.promise })
-  t.after(() => h.runtime.dispose())
-  await h.runtime.start()
-  const operation = h.runtime[op](op === 'setModel' ? { model: 'other', provider: 'river', efforts: ['off'] } : 'off')
-  const apply = await f.engine.requestApply()
-  gate.resolve(); await operation
-  assert.equal(apply.ok, true)
-  assert.equal(f.restarts(), 1)
-})
-
-
 test('Pi discard keeps unknown outcome if original process evidence is missing or unverified', async () => {
   const first = host(undefined, { promptFailure: true, closeAndWait: async () => { throw new Error('not confirmed') } })
   await assert.rejects(first.submit(), /lost prompt response/)

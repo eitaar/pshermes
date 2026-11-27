@@ -27,7 +27,7 @@ const grouped = (entry, native) => {
 }
 import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
 export { allowedEfforts } from './configuration-snapshot.js'
-import { installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
+import { installDshManagedKeys } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { openStartupLock } from './startup-lock.js'
 import { defaultModelRegistryDir, readinessOf, orUndefined,
@@ -85,10 +85,6 @@ export async function apply(ctx, initialConfig = {}) {
   // Declared before any listener consults it: a stream or apply arriving mid-mount must read
   // `undefined` (no lease yet), not hit an uninitialized binding. Assigned where the engine mounts.
   let applyEngine
-  // Every admission shares one gate, dsh's included: an apply in flight refuses new work instead of
-  // letting it read the slice it is about to replace. Resolved late, because the engine needs the
-  // snapshot and the snapshot needs this mount.
-  const holdGate = () => applyEngine?.admissionHold
   const central = prepared
   const snapshot = createConfigurationSnapshot(central)
   // A harness never talks to a managed provider itself, so the only secret dsh is answered is the
@@ -97,7 +93,6 @@ export async function apply(ctx, initialConfig = {}) {
   const dshEnvironment = () => snapshot.current.dshEnvironment
   const dshKeysProjected = Object.keys(snapshot.current.dshEnvironment).length > 0
   if (readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
-  installDshHoldGate(ctx, holdGate, () => applyEngine)
   if (localDsh) await installProviderHostRoutes(ctx, localDsh.directory, localDsh, dshEntry)
   const piConfig = initialConfig.pi
   const config = { ...initialConfig, get pi() {
@@ -142,7 +137,7 @@ export async function apply(ctx, initialConfig = {}) {
   ctx.provide('pshermesApplyEngine', applyEngine)
   installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, dshEntry, liveLocations, localProviderDirectory: config.localProviderDirectory })
   // The managed route uses a native provider row in the user's own home and ambient environment.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
     const route = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
@@ -174,7 +169,7 @@ export async function apply(ctx, initialConfig = {}) {
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
-  await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.current.catalogFor('hermes'),
+  await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),
     isLocal: () => snapshot.current.local,
     // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
     // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
@@ -212,7 +207,7 @@ export async function apply(ctx, initialConfig = {}) {
   // The official observer is isolated by the layer patch; root stays free for us.
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
+  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
     isLocal: () => snapshot.current.local,
     getCatalog: () => snapshot.current.catalogFor('pi'),
     async getSessionCatalog(id, refresh) {
@@ -233,7 +228,7 @@ export async function apply(ctx, initialConfig = {}) {
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren, inheritedPending: inheritedPi })
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, applyEngine, pendingChildren, inheritedPending: inheritedPi })
       piHandles.set(options.sessionId, handle)
       return handle
     },

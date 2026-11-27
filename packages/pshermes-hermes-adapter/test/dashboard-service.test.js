@@ -296,8 +296,6 @@ async function assertUnwritten(f, label) {
 const setupPerRuntime = { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }
 const setupSignIn = 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。'
 const setupBusy = 'Managed runtimes must be idle before applying configuration'
-const setupRunning = 'Configuration apply is already running'
-const setupPublication = 'Configuration publication did not complete; inspect the native files before retrying.'
 const setupForeignProfile = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
 const setupForeignHermesHome = 'The Hermes directory is not this machine\'s Hermes home; no second installation may be configured.'
 
@@ -369,13 +367,9 @@ test('dashboard setup publish is reachable from the stale mount too', async t =>
 // F1: a stale mount also carries the engine, and the engine is the authority over publication while
 // runtimes serve. The setup route must refuse exactly where /apply refuses — time-based, not content.
 test('dashboard setup publish honours the engine exclusivity while runtimes are live', async t => {
+  // Exclusion is on the write side: a runtime serving a turn refuses the publication.
   const cases = [
-    // An admitted agent holds work in flight; the engine would refuse /apply.
-    { engine: { busy: true, applying: false, isIdle: async () => true }, error: setupBusy },
-    // A running (non-idle) runtime; nothing is in flight but the engine still refuses.
-    { engine: { busy: false, applying: false, isIdle: async () => false }, error: setupBusy },
-    // An apply already running.
-    { engine: { busy: true, applying: true, isIdle: async () => true }, error: setupRunning },
+    { engine: { isIdle: async () => false }, error: setupBusy },
   ]
   for (const { engine, error } of cases) {
     const f = await setupFixture(t, { ready: { state: 'stale' }, applyEngine: engine })
@@ -389,31 +383,6 @@ test('dashboard setup publish honours the engine exclusivity while runtimes are 
 
 // R2-1: passing the entry gate only proves nothing was running a moment earlier. A `/apply` that
 // arrives while setup is mid-publication must still refuse, or both write the same native files.
-test('dashboard setup publish claims the engine lease before its first await', async t => {
-  const engine = createApplyEngine({ directory: '/registry',
-    snapshot: { current: {}, swap() {}, activate() {} },
-    deps: { isIdle: async () => true, prepare: async () => ({ writes: [] }), publish: async () => {},
-      restartHermesBackend: async () => ({ ok: true }) } })
-  let midflight
-  const f = await setupFixture(t, { ready: { state: 'stale' }, applyEngine: engine,
-    deps: { validateNative: async () => {
-      // The gate has passed and the publication is in flight: exactly the window an entry-only
-      // check leaves open.
-      midflight = { busy: engine.busy, apply: await engine.requestApply() }
-    } } })
-  const published = await f.request('setup/publish')
-  assert.deepEqual(published.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
-  assert.deepEqual(midflight.apply, { ok: false, error: setupBusy }, 'the apply refuses mid-publication')
-  assert.equal(engine.busy, false, 'the publication released the lease it took')
-  // The same lease, held by a verification, refuses setup at the gate without disturbing the holder.
-  const gate = Promise.withResolvers()
-  const work = engine.withWork(() => gate.promise)
-  assert.deepEqual((await f.request('setup/publish', {}, 409)).body, { error: setupBusy })
-  gate.resolve()
-  await work
-  assert.equal(engine.busy, false)
-})
-
 // F2: publication succeeds but the final pending write fails. The intent must already be durable, or
 // the retry's identical-bytes no-op would leave an unverified publication with no hold at all.
 // F3: ownership is the projected target set. A valid registry may nest Pi inside the Hermes home, and
