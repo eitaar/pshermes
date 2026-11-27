@@ -38,5 +38,8 @@ On startup the plugin registers the same provider ID. The Host reads the current
 | `node probes/run.mjs dsh` or `dsh-siwc` (dummy registration) | `PSHERMES_DSH_ENTRY` (dsh 0.2.2-rc.3 `lib/bin.js`) |
 | `node probes/run.mjs dsh-picker` or `dsh-picker-siwc` (dummy registration) | `PSHERMES_DSH_ENTRY`, `PSHERMES_AGENT_BROWSER_BIN` (native CLI), `AGENT_BROWSER_EXECUTABLE_PATH` (Chromium); absolute paths |
 | `node probes/run.mjs hermes` | `PSHERMES_HERMES_PYTHON`, `PSHERMES_HERMES_SOURCE` |
+| `node probes/pi-zero-models.mjs <pi-cli>` | installed Pi CLI; serves a turn on a row that declares only the default |
+| `node probes/hermes-zero-models.mjs <hermes.exe>` | installed Hermes; same acceptance for its rows |
+| `node probes/pi-loopback-inference.mjs <pi-cli>` | installed Pi CLI; real Pi → published `models.json` → real Local Provider → fixture upstream, with the inference key never leaving the loopback |
 
 Each probe owns its temporary home and passes no upstream secret to the harness. It reads the picker data from the provider, switches the same session from A to B, and checks three actual upstream POSTs (A/B/B), one matching tool return, retained history, and the final native answer. The `dsh-picker` lanes use the stock WebUI of an isolated real Host; the other lanes test native harness behavior, not their pickers. Both `-siwc` lanes redirect the provider's pinned public requests to a loopback fixture and reject unsupported request shapes. Real SIWC compatibility, entitlement and migration of an installed profile remain separate gates. Keep the current Apply path.
