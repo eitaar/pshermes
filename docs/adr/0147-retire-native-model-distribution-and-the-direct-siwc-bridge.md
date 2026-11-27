@@ -11,11 +11,11 @@ central-registry concepts — canonical identity, per-provider reasoning semanti
 cross-provider fallback — carry over unchanged; what retires is the projection and
 distribution machinery built on them.
 
-Implementation status: **items 1, 2 and 4 are shipped; 3 and 5 are not.** `0e5f156` moved the
+Implementation status: **items 1-5 are shipped.** `0e5f156` moved the
 native write to the loopback provider row, `8d55ee4` deleted per-model distribution, `key_cmd`
-and the live dsh settings seam, and `fc243b9` deleted the bridge below. The apply state
-machine (item 3) and the work lease (item 5) still run: holds, generations, activation evidence
-and the four-state readiness classification survive until they are removed together.
+and the live dsh settings seam, and `fc243b9` deleted the bridge below. `9fb09b4` deleted the apply state machine (holds, generations, activation evidence, the drift
+gate and the YAML-meaning comparison) and `e4c328c` deleted the work lease, leaving one refusal on
+the write side and a single readiness axis.
 
 ## Context
 
