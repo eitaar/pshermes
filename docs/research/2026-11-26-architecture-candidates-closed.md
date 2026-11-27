@@ -1,7 +1,7 @@
 # Architecture candidates closed by measurement (2026-11-26)
 
-Five consolidation candidates survived the ADR-0147 retirement and the provider
-inversion. Each was measured before any code changed; all five are closed, and
+Seven consolidation candidates survived the ADR-0147 retirement and the provider
+inversion. Each was measured before any code changed; all seven are closed, and
 this note records the evidence so they are not re-proposed.
 
 ## 1. One shared runtime for Pi and Hermes — closed
@@ -79,6 +79,21 @@ and 1,254 belonged to the upstream plugin's Client-shaped HTTP routes, which no
 pshermes code called. Removing them left `host.js` at 192 lines and its test at
 166, with the archive hook as the whole interface.
 
+## 6. One local-catalog module, three shapers — closed
+
+Five modules read the loopback catalog and shape it: `dsh-local-models.js` (114),
+`pi-local-models.js` (68), `hermes-local-models.js` (29), `model-discovery.js`
+(53) and `local-model-capabilities.js` (41). Together they hold **176** meaningful
+lines, and the only line any two of them share is
+`const provider = 'pshermes'`.
+
+Each shapes a different consumer: dsh's `llm` adapter registration, Pi's
+`refreshModels` extension hook, Hermes' picker projection, the discovery request
+itself, and the capability/effort mapping all three reuse. The shared *concept*
+already lives in one place — `local-model-capabilities.js` — so a merged module
+would collect the three registrations, which fail independently and are loaded by
+three different processes. Verdict: no.
+
 ## What remains, and why it stays
 
 | Surface | Lines | Why it is not removable |
@@ -88,6 +103,7 @@ pshermes code called. Removing them left `host.js` at 192 lines and its test at
 | `gateway.js` + `backend.js` | 398 | Hermes' gateway contract and backend lifecycle; Hermes exposes no pshermes-facing equivalent |
 | `runtime.js` / `pi-runtime.js` | 1,507 | Two protocols, one interface; measured above |
 | `skill-invocation.js` / `session-reference.js` / `attachments.js` | 372 | Three jobs at one seam; measured above |
+| `dsh/pi/hermes-local-models.js` + `model-discovery.js` + `local-model-capabilities.js` | 305 | Three consumers, one concept already extracted; measured above |
 | `model-configuration.js` / `projection.js` / `model-registry.js` | 874 | The published native record itself (ADR-0147) |
 
 A dead-module sweep over the 42 remaining adapter modules finds none: every file
