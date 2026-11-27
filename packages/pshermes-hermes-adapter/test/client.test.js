@@ -584,7 +584,7 @@ test('composer model selection surfaces the server reason behind a 503', async (
 })
 
 const overview = () => ({ registryValid: true, incomplete: [{ providerId: 'new', secretEnv: 'NEW_KEY' }],
-  auth: { state: 'signed-out', active: null, registrations: [] }, pending: { hermes: 'model', pi: 'credential', dsh: 'model' },
+  auth: { state: 'signed-out', active: null, registrations: [] }, ready: { state: 'stale' },
   usesChatgpt: false })
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)]
 const textOf = tree => {
@@ -648,9 +648,8 @@ test('dashboard registers a sized brand icon and keyed main, polls overview with
   const text = textOf(h.render())
   assert.match(text, /レジストリ 有効/)
   assert.match(text, /new: NEW_KEY/)
-  assert.match(text, /hermes 適用待ち 保留: モデル構成/)
-  assert.match(text, /pi 適用待ち 保留: キー変更/)
-  assert.match(text, /dsh 適用待ち 保留: モデル構成/)
+  // Nothing has been applied in this view yet, so every runtime row is simply unconfirmed.
+  for (const harness of ['hermes', 'pi', 'dsh']) assert.match(text, new RegExp(`${harness} 未確認`))
   assert.equal(h.timers[0].delay, 5000)
   await h.timers[0].fn(); await h.flush()
   assert.equal(h.calls.length, 2)
@@ -672,15 +671,14 @@ test('dashboard login shows browser progress, posts consent once, and conflicts 
   assert.equal(h.calls.filter(call => call.url.endsWith('/auth/login')).length, 1)
 })
 
-test('dashboard apply distinguishes hold-remains, failed, pending Host restart and active', async t => {
-  let hermes = 'applied-hold-remains'
+test('dashboard apply distinguishes failed, pending Host restart and applied', async t => {
+  let hermes = 'applied'
   const h = await dashboardHarness(t, async url => Response.json(url.endsWith('/apply')
     ? { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
-    : { ...overview(), pending: { hermes: hermes === 'applied' ? 'none' : 'model', pi: 'model', dsh: 'none' } }))
+    : overview()))
   await h.click('適用')
-  assert.match(textOf(h.render()), /適用は完了しましたが保留が残っています。次回の適用で解消されます/)
   assert.match(textOf(h.render()), /次回Host再起動時に適用されます/)
-  assert.doesNotMatch(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /^hermes 適用済み |失敗/)
+  assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /^hermes 適用済み/)
   hermes = 'failed'; await h.click('適用')
   assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /失敗/)
   assert.match(textOf(h.render()), /失敗.*この画面.*再読み込み/s)
@@ -693,17 +691,15 @@ test('dashboard apply distinguishes hold-remains, failed, pending Host restart a
 test('dashboard renders live-applied and failed dsh outcomes without restart wording', async t => {
   let dsh = 'applied'
   // A live apply clears dsh's hold; a failed one keeps it; the raw fallback stages a restart marker.
-  const holds = { applied: 'none', failed: 'model', 'pending-host-restart': 'model' }
   const h = await dashboardHarness(t, async url => Response.json(url.endsWith('/apply')
     ? { ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh } }
-    : { ...overview(), pending: { hermes: 'none', pi: 'model', dsh: holds[dsh] } }))
+    : overview()))
   const dshLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'dsh'))
   await h.click('適用')
   assert.match(dshLine(), /適用済み/)
   assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
   dsh = 'failed'; await h.click('適用')
   assert.match(dshLine(), /失敗/)
-  assert.match(dshLine(), /保留: モデル構成/)
   assert.doesNotMatch(dshLine(), /次回Host再起動時に適用されます/)
   dsh = 'pending-host-restart'; await h.click('適用')
   assert.match(dshLine(), /次回Host再起動時に適用されます/)
@@ -983,14 +979,16 @@ test('dashboard Setup publishes configuration, reads the overview once and words
   const outcome = nodes(h.render()).find(n => n.props && Object.hasOwn(n.props, 'data-pshermes-setup-outcome'))
   assert.ok(outcome, 'the per-runtime outcome is rendered')
   const text = textOf(outcome)
-  assert.match(text, /hermes 適用待ち 保留: モデル構成/)
+  assert.match(text, /hermes 適用済み/)
   assert.match(text, /次回Host再起動時に適用されます/)
   assert.match(text, /次回の子プロセス起動時に適用されます/)
   assert.equal(nodes(outcome).some(n => n.props?.['data-runtime'] === 'dsh'), true)
-  for (const harness of ['hermes', 'pi', 'dsh']) {
-    assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === harness)), /適用待ち/, harness)
+  // Hermes adopts on its own restart, Pi at the next child, and only dsh waits for the Host.
+  for (const harness of ['hermes', 'pi']) {
+    assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === harness)), /適用済み/, harness)
   }
-  // A refresh that clears Hermes' hold reports it as applied, not as still waiting.
+  assert.match(textOf(nodes(outcome).find(n => n.props?.['data-runtime'] === 'dsh')), /適用待ち/)
+  // A later refresh keeps the same outcome.
   settled = true
   await h.timers.at(-1).fn(); await h.flush()
   assert.match(textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes')), /適用済み/)
@@ -1028,19 +1026,18 @@ test('dashboard Setup never renders a published-but-unrestarted Hermes as Active
   // A publish only writes Hermes' files, so its result must stay Pending whatever hold the refresh
   // reports — including the pre-publish 'none' hold paired with the new result. The real-apply step
   // tail runs on a stale overview: an uninitialized mount has no engine and its Apply is disabled.
-  for (const hold of ['none', 'model']) {
+  {
     const h = await dashboardHarness(t, async (url, options) => {
       if (options?.method === 'POST' && url.endsWith('/apply')) return Response.json({ ok: true,
-        perRuntime: { hermes: hold === 'none' ? 'applied' : 'applied-hold-remains', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } })
-      return Response.json({ ...setupOverview('stale'), pending: { hermes: hold, pi: 'model', dsh: 'none' } })
+        perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } })
+      return Response.json(setupOverview('stale'))
     })
     const hermesLine = () => textOf(nodes(h.render()).find(n => n.props?.['data-runtime'] === 'hermes'))
     await h.click('適用')
-    const expected = hold === 'none' ? /^hermes 適用済み/ : /^hermes 適用済み（保留が残っています）/
-    assert.match(hermesLine(), expected, `hold ${hold} after apply`)
-    // A later refresh reports the same hold; only an apply that clears it promotes Hermes.
+    assert.match(hermesLine(), /^hermes 適用済み/, 'applied after apply')
+    // A later refresh keeps the same outcome: nothing promotes a runtime except another apply.
     await h.timers.at(-1).fn(); await h.flush()
-    assert.match(hermesLine(), expected, `hold ${hold} after refresh`)
+    assert.match(hermesLine(), /^hermes 適用済み/, 'applied after refresh')
     h.dispose()
   }
 })

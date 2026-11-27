@@ -466,33 +466,25 @@ window.__ModuleLoader__.load({
         } finally { submitting.current = false; setBusy('') }
       }
       const action = (label, onClick, disabled) => jsx('button', { type: 'button', className: 'primary', disabled: !!busy || !!loadError || !!disabled, onClick, children: label })
-      const holdName = hold => hold === 'credential' ? 'キー変更' : hold === 'model' ? 'モデル構成' : hold
       const rows = loadError ? [] : ['hermes', 'pi', 'dsh'].map(harness => {
-        const hold = state?.pending?.[harness]
         const applied = results[harness]
         let status = ['未確認', 'muted']
-        if (applied === 'applied-hold-remains') status = ['適用済み（保留が残っています）', 'warn']
-        else if (applied === 'failed') status = ['失敗', 'bad']
+        if (applied === 'failed') status = ['失敗', 'bad']
         // A setup publish only writes Hermes' files; it does not restart the runtime.
-        else if (applied === 'pending-host-restart' || (hold && hold !== 'none')
+        else if (applied === 'pending-host-restart'
           || (harness === 'hermes' && applied === 'applied' && resultOperation === 'setup/publish')) status = ['適用待ち', 'warn']
-        else if (hold === 'none' && ['applied', 'applied-at-next-spawn'].includes(applied)) status = ['適用済み', 'ok']
-        const note = applied === 'applied-hold-remains' ? '適用は完了しましたが保留が残っています。次回の適用で解消されます'
-          : applied === 'applied-at-next-spawn' ? '次回の子プロセス起動時に適用されます'
-          // Only the raw fallback outcome awaits a restart: a live 'applied' cleared the hold.
+        else if (['applied', 'applied-at-next-spawn'].includes(applied)) status = ['適用済み', 'ok']
+        const note = applied === 'applied-at-next-spawn' ? '次回の子プロセス起動時に適用されます'
           : harness === 'dsh' && applied === 'pending-host-restart' ? '次回Host再起動時に適用されます'
-          : ['credential', 'model'].includes(hold) ? `${holdName(hold)}の適用待ちです` : ''
-        return { harness, status: status[0], tone: status[1], note, hold,
-          holdLabel: !hold ? '保留: 未確認' : hold === 'none' ? '保留なし' : `保留: ${holdName(hold)}` }
+          : ''
+        return { harness, status: status[0], tone: status[1], note }
       })
-      const waiting = rows.filter(row => row.hold && row.hold !== 'none').map(row => row.harness)
       const chooseAccount = state?.auth?.state === 'signed-out' && state.auth.registrations.length > 1
       // index.js mounts the dashboard without an applyEngine unless readiness is active/stale, so
       // Apply on such a mount is a guaranteed 500 until the restart that recomputes readiness.
       const noApplyEngine = state?.ready?.state === 'uninitialized' || state?.ready?.state === 'validation'
       const publishedBeforeRestart = noApplyEngine && resultOperation === 'setup/publish' && Object.keys(results).length > 0
-      const needsApply = !noApplyEngine && !loadError && (state?.ready?.state === 'stale'
-        || Object.values(state?.pending ?? {}).some(hold => hold && hold !== 'none'))
+      const needsApply = !noApplyEngine && !loadError && state?.ready?.state === 'stale'
       let registryStatus = '確認中…'
       if (loadError) registryStatus = '未確認'
       else if (state) registryStatus = state.registryValid ? '有効' : '要修正 — models.yml と .env を確認してください'
@@ -517,7 +509,7 @@ window.__ModuleLoader__.load({
           action: ['適用', () => mutate('apply', {})] })
       } else if (needsApply) {
         actionCards.push({ title: '保留中の変更があります',
-          body: `${waiting.length ? `${waiting.join('・')} の` : ''}設定を適用します。`, action: ['適用', () => mutate('apply', {})] })
+          body: '設定を適用します。', action: ['適用', () => mutate('apply', {})] })
       }
       if (signedOut && state?.usesChatgpt) {
         actionCards.push({ title: 'ChatGPT にログインしてください',
@@ -563,7 +555,6 @@ window.__ModuleLoader__.load({
                 : jsx('div', { className: 'rows', ...(Object.keys(results).length ? { 'data-pshermes-setup-outcome': '' } : {}),
                   children: rows.map(row => jsxs('div', { className: 'line', 'data-runtime': row.harness, children: [
                     jsx('strong', { children: row.harness }), badge(row.status, row.tone),
-                    jsx('span', { className: 'note', children: row.holdLabel }),
                     row.note && jsx('span', { className: 'note', children: row.note }),
                   ] }, row.harness)) }),
             ] }),
