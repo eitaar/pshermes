@@ -11,16 +11,18 @@ by 陆知辰 (Lzcdebear), used and modified under the MIT License in `LICENSE`.
 ## What was taken
 
 `host.js`, `cordis.patch.yml` and `icon.svg`, plus the Host test suite, are
-derived from that commit. The Host file operations (session artifact removal,
-workspace accounting, projection checkpoints, descendant lineage walk and
-`api-session/removed`) are still substantially upstream code.
+derived from that commit. The one remaining operation (session artifact removal,
+workspace accounting and projection checkpoint cleanup) is still substantially
+upstream code.
 
 ## What was changed or removed
 
 - The Client half (delete menu, confirmation dialog, bulk-delete button) was
   removed; dsh's own Archive action is the only trigger.
-- Routes moved behind the Host's authenticated `connection.fetch`, under
-  `/api/pshermes/session-deletion/`.
+- Upstream's Client-shaped routes (`/delete`, `/inspect`, `/catalog`,
+  `/delete-batch`) and the descendant walk behind them were removed too: nothing
+  in pshermes calls them, so `host.js` publishes no HTTP surface and 1,316 of its
+  1,508 lines are gone.
 - Managed Pi conversations are delegated to this repository's awaited deletion
   coordinator before any native dsh cleanup.
 - Additional refusal and retry handling, and Pi-specific regression coverage.

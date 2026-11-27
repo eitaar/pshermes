@@ -37,10 +37,11 @@ if (mode === 'seed') {
   await mappings.rememberView(id, { cwd: root })
 } else if (await host.sessionPersistence.stat(id)) publication = await host.sessionPersistence.open(id, 'write')
 
-const routes = new Map()
 const events = []
 const registry = {
-  archivedSessionIds: mode === 'finish' ? [] : [id],
+  // dsh archives the conversation first; that call is the only deletion trigger.
+  archivedSessionIds: [],
+  async archiveSession(sessionId) { registry.archivedSessionIds.push(sessionId); return { archived: true } },
   list: () => [{ id: 'scratch', path: root, title: 'scratch', sessionIds: [id], detachSession: async () => {} }],
   async unarchiveSession() {}, async unpinSession() {},
 }
@@ -54,7 +55,6 @@ const services = { sessionPersistence: host.sessionPersistence, workspaceRegistr
 }
 const ctx = { get: key => services[key], sessionPersistence: host.sessionPersistence, workspaceRegistry: registry,
   waterfall: async () => [], emit: (...event) => events.push(event), effect: setup => setup(),
-  connection: { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } },
 }
 services.pshermesSessionDeletion = createPiDeletion(ctx, { mappings, handles: new Map(),
   release: async () => { await publication?.close(); publication = undefined },
@@ -70,31 +70,20 @@ if (mode === 'finish') {
 `)
   process.exit(0)
 }
-const route = routes.get('/api/pshermes/session-deletion/delete')
-const response = await route.fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/delete', {
-  method: 'POST', headers: { 'content-type': 'application/json', host: '127.0.0.1' },
-  body: JSON.stringify({ sessionId: id, descendants: [] }),
-}))
-const result = await response.json()
+await registry.archiveSession(id, {})
 if (mode === 'seed') {
-  assert.equal(response.status, 200, JSON.stringify(result))
   assert.equal(mappings.deletion(id), undefined, 'the whole deletion settles in one pass now')
   assert.equal(await host.sessionPersistence.stat(id), undefined)
   await assert.rejects(access(nativeFile), { code: 'ENOENT' })
-  const catalog = await routes.get('/api/pshermes/session-deletion/catalog').fetch(new Request('http://127.0.0.1/api/pshermes/session-deletion/catalog', { headers: { host: '127.0.0.1' } }))
-  assert.equal(catalog.status, 200)
-  assert.equal((await catalog.json()).workspaces.some(workspace => workspace.sessions.some(row => row.id === id)), false,
-    'a settled deletion leaves no row behind in the bulk catalog')
 } else {
-  assert.equal(response.status, 200, JSON.stringify(result))
   assert.equal(mappings.get(id), undefined)
   assert.deepEqual(mappings.views(), [])
   assert.equal(mappings.deletion(id), undefined)
   assert.equal(await host.sessionPersistence.stat(id), undefined)
-  assert.deepEqual(events, [['api-session/removed', id]])
+  assert.deepEqual(events, [], 'the archive hook announces nothing of its own')
 }
 assert.equal(await readFile(join(root, 'unrelated.txt'), 'utf8'), 'keep me')
 await publication?.close()
 await mappings.close(); await backend.close(); await fiber.dispose()
-process.stdout.write(`${JSON.stringify({ mode, status: response.status, unrelatedPreserved: true })}
+process.stdout.write(`${JSON.stringify({ mode, status: 200, unrelatedPreserved: true })}
 `)

@@ -48,12 +48,10 @@ installed from one frozen copy of this repository in the `pshermes-poc` profile;
 do not mix repository and installed copies, and never load the upstream plugin
 with the same bundle at the same time.
 
-Routes run behind the Host's owner-authenticated `connection.fetch` fence:
-
-- `GET /api/pshermes/session-deletion/inspect`
-- `GET /api/pshermes/session-deletion/catalog`
-- `POST /api/pshermes/session-deletion/delete`
-- `POST /api/pshermes/session-deletion/delete-batch`
+The plugin publishes no HTTP surface. The archive hook is the whole interface:
+upstream's Client-shaped routes (`/delete`, `/inspect`, `/catalog`,
+`/delete-batch`) served a browser half pshermes does not ship, so they and their
+helpers are gone.
 
 ## Tests
 
@@ -64,6 +62,3 @@ PSHERMES_DSH_ENTRY=<installed dsh>/lib/bin.js \
   node --test ../pshermes-hermes-adapter/test/pi-deletion.test.js \
             ../pshermes-hermes-adapter/test/pi-deletion-persistence.test.js
 ```
-
-`test/fixtures/pi-deletion-web.mjs` seeds a synthetic archived Pi session for a
-disposable Host; it refuses any other target and never touches user histories.

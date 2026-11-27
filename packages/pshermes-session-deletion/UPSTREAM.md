@@ -10,10 +10,8 @@ upstream issue or PR was opened for these changes.
 
 ## What this copy keeps
 
-- `host.js`: session artifact removal, workspace accounting, projection
-  checkpoint cleanup, descendant lineage walk and the `api-session/removed`
-  announcement, reached through the Host's owner-authenticated
-  `connection.fetch` instead of raw web server routes.
+- `host.js`: session artifact removal, workspace accounting and projection
+  checkpoint cleanup, reached from dsh's own Archive action.
 - `cordis.patch.yml`, `icon.svg` and the Host test suite.
 
 ## What this copy changes
@@ -26,10 +24,12 @@ upstream issue or PR was opened for these changes.
   archive when cleanup is refused.
 - A managed Pi target is delegated to this repository's awaited
   `pshermesSessionDeletion.remove(id, removeDisplay)` coordinator before any
-  native dsh cleanup. It fails closed without that coordinator, for mixed
-  Pi/descendant selections, and for unsupported Hermes ownership.
-- Pi display cleanup is strict and completion is announced by the coordinator.
-- Routes use the `/api/pshermes/session-deletion/` prefix.
+  native dsh cleanup. It fails closed without that coordinator and for
+  unsupported Hermes ownership.
+- Pi display cleanup is strict: the transcript stays until the display, mapping
+  and workspace writes settle, and completion is announced by the coordinator.
+- No HTTP surface: the Client-shaped routes and the descendant/selection walk
+  behind them are gone, because pshermes ships no browser half that calls them.
 
 Native dsh deletion otherwise retains upstream behaviour and its limits. A
 future upstream update must recheck the handler adaptation, archive-hook
