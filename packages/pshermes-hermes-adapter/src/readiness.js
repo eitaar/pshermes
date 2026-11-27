@@ -1,8 +1,6 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
-import { parseDocument, isMap, isSeq } from 'yaml'
 import { createCentralAuth } from './central-auth.js'
 import { prepareModelConfiguration } from './model-configuration.js'
 import { defect } from './model-registry.js'
@@ -23,36 +21,6 @@ export const defaultModelRegistryDir = (env = process.env) => process.platform =
 
 function defectText(location, message) {
   try { defect(location, message) } catch (sanitized) { return sanitized.message }
-}
-
-/**
- * Equal meaning in different bytes: a live Apply lets dsh serialize its own profile, so its formatting,
- * quoting and key order are not drift. A tag IS the meaning — a literal and a same-text `!!js`
- * expression are different rows — so every node's tag travels with its value instead of being dropped
- * by `toJS`. A parse the reader itself calls malformed is not meaning: yaml records those errors and
- * the recovered nodes would still convert, letting truncated bytes compare equal to a whole profile.
- */
-const sameYamlMeaning = (left, right) => {
-  const comparable = source => {
-    const document = parseDocument(source)
-    // Malformed is never a meaning, and a sentinel would compare equal to itself for two bad inputs.
-    if (document.errors.length) throw document.errors[0]
-    return comparableNode(document.contents)
-  }
-  try { return isDeepStrictEqual(comparable(left), comparable(right)) } catch { return false }
-}
-
-/** Tag, then value, then key order-independent children; an alias compares as the name it repeats. */
-function comparableNode(node) {
-  if (isSeq(node)) return ['seq', node.tag ?? null, node.items.map(comparableNode)]
-  if (isMap(node)) {
-    const pairs = node.items.map(pair => [comparableNode(pair.key), comparableNode(pair.value)])
-    return ['map', node.tag ?? null, pairs.sort(([left], [right]) => {
-      const a = JSON.stringify(left), b = JSON.stringify(right)
-      return a === b ? 0 : a < b ? -1 : 1
-    })]
-  }
-  return ['scalar', node?.tag ?? null, node?.toJSON?.() ?? null]
 }
 
 /** Only the defect channel's own text reaches the dashboard; raw parser errors never do. */
@@ -126,9 +94,7 @@ export async function readinessOf(config = {}, { prepare = prepareModelConfigura
   const status = authStatus ?? (async () => (await createCentralAuth({ directory: join(directory, '.pshermes-auth') })).status())
   // Missing sign-in is not drift: nothing has been published against the account yet.
   if (await requiresSignIn(plan, status)) return { state: 'uninitialized' }
-  const changed = plan.writes.filter(({ content, before }) => content !== before)
-  if (!changed.length) return { state: 'active' }
-  // The one write dsh may serialize itself is its own profile; any other drift is a real hold.
-  return { state: changed.every(({ file, content, before }) => file === plan.targets?.dsh
-    && sameYamlMeaning(content, before)) ? 'active' : 'stale' }
+  // One axis: does every managed file still hold the bytes this configuration publishes? Nothing is
+  // applied live any more, so a difference is the only thing that can separate published from active.
+  return { state: plan.writes.every(({ content, before }) => content === before) ? 'active' : 'stale' }
 }

@@ -1,24 +1,17 @@
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createCentralAuth } from './central-auth.js'
 import { authError } from './central-auth-store.js'
 import { openOsBrowser } from './open-browser.js'
 import { discoverBackend } from './backend.js'
-import { publishedConfigurationIdentity, applyRunningError, applyBusyError } from './apply-engine.js'
-import { prepareModelConfiguration, publishModelConfiguration, runtimeTargets, inspectRegistry } from './model-configuration.js'
+import { applyRunningError, applyBusyError } from './apply-engine.js'
+import { prepareModelConfiguration, publishModelConfiguration, inspectRegistry } from './model-configuration.js'
 import { validateNativeConfiguration } from './native-model-validation.js'
-import { publishWithHolds, readPending } from './pending-holds.js'
 import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders, foreignProfileRefusal,
   sameLocation } from './readiness.js'
 
 const shape = (input, keys) => input !== null && typeof input === 'object' && !Array.isArray(input)
   && Object.keys(input).every(key => keys.includes(key))
 const text = value => typeof value === 'string' && value.trim().length > 0
-// F3: ownership is the projected target set, not a directory prefix — a valid registry may nest one
-// runtime's directory inside another's, and a prefix match would hold the wrong runtime.
-const changedOwnFiles = (plan, harness) => {
-  const owned = new Set(runtimeTargets(plan.targets)[harness].map(file => resolve(file).toLowerCase()))
-  return plan.writes.some(({ file, content, before }) => content !== before && owned.has(resolve(file).toLowerCase()))
-}
 // The first publication is only offered where nothing is published yet or the projection drifted.
 const setupStates = ['uninitialized', 'stale']
 
@@ -30,7 +23,7 @@ const setupCopies = {
   // Refused by the live apply too, so both routes name the same condition with the same words.
   foreignProfile: foreignProfileRefusal,
   foreignHermesHome: 'The Hermes directory is not this machine\'s Hermes home; no second installation may be configured.',
-  publication: 'Configuration publication did not complete; inspect the native files and pending state before retrying.',
+  publication: 'Configuration publication did not complete; inspect the native files before retrying.',
 }
 // Only the defect channel's own text is rendered; raw parser/native payloads never are.
 const defectCopy = error => typeof error?.message === 'string' && error.message.startsWith('Model configuration: ')
@@ -140,21 +133,7 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     }
     if (await discover()) return respond({ error: setupCopies.hermesRunning }, 409)
     try { await validateNativeConfigurationOrFail(plan) } catch (error) { return respond({ error: defectCopy(error) }, 409) }
-    // dsh adopts through the marker on the next Host start, so it gets no hold of its own.
-    const holds = Object.fromEntries(['pi', 'hermes'].filter(harness => changedOwnFiles(plan, harness))
-      .map(harness => [harness, 'model']))
-    try {
-      // F2: intent first. A publication that lands without a hold is the state an apply never
-      // produces, and the retry's `content === before` no-op would never raise one. Staging the
-      // change-intent before the rename makes the retry safe: the evidence is already standing.
-      // A crash before the publication leaves holds for a change that never landed — conservative,
-      // and a later apply clears them (raise-only); the reverse loss is unrecoverable.
-      await publishWithHolds(directory, holds, async () => {
-        await publishModelConfiguration(plan)
-        return publishedConfigurationIdentity(plan.writes)
-      })
-    } catch { return respond({ error: setupCopies.publication }, 500) }
-    // Nothing here restarts a runtime, so hermes keeps its hold until the engine's apply verifies one.
+    try { await publishModelConfiguration(plan) } catch { return respond({ error: setupCopies.publication }, 500) }
     return respond({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' },
       hostRestartRequired: true })
   }
@@ -190,10 +169,9 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
   }
   const routes = [
     ['overview', 'GET', null, async () => {
-      const pending = await readPending(directory)
       const status = await inspectRegistry(directory)
       const auth = await createAuth({ directory: join(directory, '.pshermes-auth') })
-      return respond({ ...status, ...(localProviderDirectory ? { canAddProvider: true } : {}), auth: display(await auth.status()), pending: pending.holds, ready })
+      return respond({ ...status, ...(localProviderDirectory ? { canAddProvider: true } : {}), auth: display(await auth.status()), ready })
     }],
     ['apply', 'POST', input => shape(input, []), apply],
     ...(setupStates.includes(ready.state) ? [['setup/publish', 'POST', input => shape(input, []), publishSetup]] : []),

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
-import { createApplyEngine, publishedConfigurationIdentity } from './apply-engine.js'
+import { createApplyEngine } from './apply-engine.js'
 import { installProviderHostRoutes } from './local-provider-host.js'
 import { createHermesLocalModels } from './hermes-local-models.js'
 import { installDashboardService } from './dashboard-service.js'
@@ -12,7 +12,6 @@ import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
-import { verifyPiSpawn } from './pi-verification.js'
 import { openChangeStore } from './pi-changes-store.js'
 import { createPiChanges } from './pi-changes-service.js'
 import { createPiDeletion } from './pi-deletion.js'
@@ -31,7 +30,6 @@ export { allowedEfforts } from './configuration-snapshot.js'
 import { installDshHoldGate, installDshManagedKeys } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { openStartupLock } from './startup-lock.js'
-import { readPending, clearPending, admissionHoldMessage, raiseStartupDrift } from './pending-holds.js'
 import { defaultModelRegistryDir, readinessOf, orUndefined,
   sameLocation } from './readiness.js'
 
@@ -84,34 +82,20 @@ export async function apply(ctx, initialConfig = {}) {
     installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations, localProviderDirectory })
     return
   }
-  // Native drift is a Host-wide fact, and its persisted hold is what refuses work until an apply.
-  if (readiness.state === 'stale') await raiseStartupDrift(registryDirectory)
-  const pendingHold = harness => readPending(registryDirectory).then(p => admissionHoldMessage(p.holds, harness))
   // Declared before any listener consults it: a stream or apply arriving mid-mount must read
   // `undefined` (no lease yet), not hit an uninitialized binding. Assigned where the engine mounts.
   let applyEngine
   // Every admission shares one gate, dsh's included: an apply in flight refuses new work instead of
   // letting it read the slice it is about to replace. Resolved late, because the engine needs the
   // snapshot and the snapshot needs this mount.
-  const holdGate = async harness => {
-    if (applyEngine?.admissionHold) return applyEngine.admissionHold
-    const hold = await pendingHold(harness)
-    return applyEngine?.admissionHold ?? hold
-  }
-  const dshActivation = (await readPending(registryDirectory)).dshActivation
-  let dshActivationVerified = false
+  const holdGate = () => applyEngine?.admissionHold
   const central = prepared
   const snapshot = createConfigurationSnapshot(central)
-  // These on-disk bytes also produced the snapshot's construction-frozen dsh model list.
-  dshActivationVerified = dshActivation !== undefined && dshActivation.fingerprint === publishedConfigurationIdentity(
-    central.writes.map(({ file, before }) => ({ file, content: before })))
-  // Publication alone does not change the active slice — adoption happens at activate() — so dsh's
-  // own credential answers come from the slice it actually activated, not from the latest publish.
-  const dshEnvironment = () => snapshot.activeFor('dsh').dshEnvironment
   // A harness never talks to a managed provider itself, so the only secret dsh is answered is the
   // loopback's inference key; an API-key mount still needs it because dsh cannot see generated/dsh.env.
-  // A stale mount is mid-drift and its hold refuses every turn, so only the active slice gets it.
-  const dshKeysProjected = Object.keys(snapshot.activeFor('dsh').dshEnvironment).length > 0
+  // Read through the gate so a swapped slice answers for the configuration actually in force.
+  const dshEnvironment = () => snapshot.current.dshEnvironment
+  const dshKeysProjected = Object.keys(snapshot.current.dshEnvironment).length > 0
   if (readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
   installDshHoldGate(ctx, holdGate, () => applyEngine)
   if (localDsh) await installProviderHostRoutes(ctx, localDsh.directory, localDsh, dshEntry)
@@ -146,16 +130,7 @@ export async function apply(ctx, initialConfig = {}) {
   const inheritedHermes = pendingAtStartup(mappings)
   const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
   applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
-    deps: { restartHermesBackend, verifyPiSpawn: route => {
-      // The route is the plan this apply published, supplied by the engine: reading the snapshot
-      // here would verify a default the apply just replaced.
-      if (!route) return false
-      // The same installation resolution a real Pi conversation child uses, so an install whose
-      // only valid Pi lives at an explicit cliPath verifies instead of failing.
-      return verifyPiSpawn({ cwd: config.cwd ?? process.cwd(), modelRoute: route,
-        environment: { ...snapshot.current.unsetEnv, ...snapshot.current.piEnvironment },
-        agentDir: snapshot.current.piAgentDir, cliPath: config.pi?.cliPath, managedRoot: config.pi?.managedRoot })
-    }, isIdle: async () => {
+    deps: { restartHermesBackend, isIdle: async () => {
       const agents = ctx.get('agents')
       if (typeof agents?.list !== 'function' || !agents.list().every(agent => agent.status === 'idle')) return false
       // A lost adapter promise (or a disposed view) does not establish native settlement.
@@ -170,8 +145,8 @@ export async function apply(ctx, initialConfig = {}) {
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, holdGate, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
-    const route = options.modelRoute ? options.modelRoute : snapshot.activeFor('hermes').defaultEntryFor('hermes')
-    const selected = snapshot.activeFor('hermes').entriesFor('hermes')?.find(entry =>
+    const route = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
+    const selected = snapshot.current.entriesFor('hermes')?.find(entry =>
       entry.provider === route?.provider && entry.model === route?.model)
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
@@ -191,7 +166,7 @@ export async function apply(ctx, initialConfig = {}) {
     // An explicit route on the plugin row wins, then the conversation's own durable mapping,
     // then the registry default; with none of those it keeps whatever Hermes defaults to.
     const seat = config.modelRoute ?? storedSeat?.modelRoute
-      ?? snapshot.activeFor('hermes').defaultEntryFor('hermes')
+      ?? snapshot.current.defaultEntryFor('hermes')
     const handle = await mount({ ...config, modelRoute: seat })
     // Direct mounts need the same durable ownership row as published conversations for recovery.
     if (!storedSeat) await mappings.rememberView(config.sessionId, { cwd: handle.agent.session.header.cwd,
@@ -199,18 +174,18 @@ export async function apply(ctx, initialConfig = {}) {
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
-  await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.activeFor('hermes').catalogFor('hermes'),
-    isLocal: () => snapshot.activeFor('hermes').local,
+  await installConversations(ctx, config, { mappings, mount, holdGate, getCatalog: () => snapshot.current.catalogFor('hermes'),
+    isLocal: () => snapshot.current.local,
     // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
     // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
     // bare registry id. An unverified listing leaves the applied rows unchanged.
     async getSessionCatalog(_id, refresh) {
-      const catalog = snapshot.activeFor('hermes').catalogFor('hermes')
+      const catalog = snapshot.current.catalogFor('hermes')
       const ids = await hermesLocal.read(refresh)
       if (ids === undefined) return catalog
-      const namespace = snapshot.activeFor('hermes').entriesFor('hermes')
+      const namespace = snapshot.current.entriesFor('hermes')
         ?.find(entry => entry.providerId === 'pshermes')?.provider
-        ?? (snapshot.activeFor('hermes').local ? localNativeProvider('hermes') : undefined)
+        ?? (snapshot.current.local ? localNativeProvider('hermes') : undefined)
       if (!namespace) return catalog
       const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== namespace),
@@ -222,7 +197,7 @@ export async function apply(ctx, initialConfig = {}) {
           return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }), native)
         })]
     },
-    getDefaultEntry: () => snapshot.activeFor('hermes').defaultEntryFor('hermes'),
+    getDefaultEntry: () => snapshot.current.defaultEntryFor('hermes'),
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
@@ -238,11 +213,11 @@ export async function apply(ctx, initialConfig = {}) {
   if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
   const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings, holdGate,
-    isLocal: () => snapshot.activeFor('pi').local,
-    getCatalog: () => snapshot.activeFor('pi').catalogFor('pi'),
+    isLocal: () => snapshot.current.local,
+    getCatalog: () => snapshot.current.catalogFor('pi'),
     async getSessionCatalog(id, refresh) {
       const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined
-      const catalog = snapshot.activeFor('pi').catalogFor('pi')
+      const catalog = snapshot.current.catalogFor('pi')
       if (!ids) return catalog.map(entry => entry.provider === 'pshermes' ? grouped(localPickerEntry(entry.model, entry), 'pshermes') : entry)
       const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(row => {
@@ -250,16 +225,15 @@ export async function apply(ctx, initialConfig = {}) {
         return grouped(localPickerEntry(row, local.get(model) ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }), 'pshermes')
       })]
     },
-    getDefaultEntry: () => snapshot.activeFor('pi').defaultEntryFor('pi'),
+    getDefaultEntry: () => snapshot.current.defaultEntryFor('pi'),
     mount: async options => {
-      const selected = snapshot.activeFor('pi').entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
+      const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
         && entry.provider === options.modelRoute?.provider)
       const piOptions = { ...options, efforts: allowedEfforts(selected, 'pi'),
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren, inheritedPending: inheritedPi,
-          piSpawnGeneration: () => applyEngine?.piGeneration, piSpawnVerified: generation => applyEngine?.piSpawnVerified(generation) })
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes, holdGate, applyEngine, pendingChildren, inheritedPending: inheritedPi })
       piHandles.set(options.sessionId, handle)
       return handle
     },
@@ -278,11 +252,6 @@ export async function apply(ctx, initialConfig = {}) {
   ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
     mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
   }))
-  if (dshActivationVerified) {
-    // Installation succeeded; a later edit still wins inside the serialized conditional clear.
-    try { await clearPending(registryDirectory, 'dsh', dshActivation.generation) }
-    catch { throw new Error('Model configuration: pending: could not clear dsh activation') }
-  }
 }
 
 /**

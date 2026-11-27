@@ -12,9 +12,12 @@ import { PassThrough, Writable } from 'node:stream'
 import { connectPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
+
 import { installConversations } from '../src/conversations.js'
 import { createApplyEngine } from '../src/apply-engine.js'
-import { admissionHoldMessage, readPending, setPending } from '../src/pending-holds.js'
+
+// A hold is the gate's own answer; nothing persisted is read to produce it.
+const holdCopy = { message: 'Model configuration is pending; apply it before continuing' }
 
 for (const uncertain of [false, true]) {
   test(`Pi retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
@@ -122,7 +125,6 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
     mappings, pendingChildren, inheritedPending: options.inheritedPending, askUI: options.askUI, onError: options.onError, holdGate: options.holdGate, applyEngine: options.applyEngine,
-    piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified,
     changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
   return { runtime, shared, frames, requests, mappings, id, emit, client, pendingChildren, starts: () => starts,
@@ -1545,119 +1547,11 @@ test('the recorded system prompt sits inside an open step, not between turn and 
   } finally { h.runtime.dispose() }
 })
 
-test('Pi reports successful spawn verification with the generation captured before spawning', async () => {
-  let generation = 1
-  const verified = []
-  const h = host(undefined, { piSpawnGeneration: () => generation,
-    captureStart: () => { generation = 2 }, piSpawnVerified: async value => { verified.push(value) } })
-  try {
-    await h.runtime.start()
-    assert.deepEqual(verified, [1], 'activation uses the generation captured at spawn, not a later edit')
-    await h.runtime.start()
-    assert.deepEqual(verified, [1, 2], 'a stale child must re-verify on the current generation')
-    await h.runtime.start()
-    assert.deepEqual(verified, [1, 2], 'reusing the same current child is not another activation')
-    assert.ok(h.requests.some(([type]) => type === 'get_entries'))
-  } finally { h.runtime.dispose() }
-})
-
-for (const recovery of ['turn-after-fresh-child', 'settings']) test(`Pi restarts a stale child after credential apply via ${recovery}`, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'pshermes-pi-generation-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const pi = { environment: { KEY: 'old-credential' } }
-  const engine = createApplyEngine({ directory, snapshot: { activate() {}, swap(fresh) { pi.environment = fresh.environments.pi } }, deps: {
-    isIdle: async () => true,
-    prepare: async () => ({ environments: { hermes: {}, pi: { KEY: 'new-credential' } },
-      writes: [{ file: join(directory, 'dsh.yml'), content: 'staged configuration' }] }),
-    publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
-  } })
-  const spawned = [], used = [], verified = []
-  let activeKey, closed = 0
-  const options = { pi, piSpawnGeneration: () => engine.piGeneration,
-    piSpawnVerified: async generation => { verified.push(generation); await engine.piSpawnVerified(generation) },
-    captureStart: args => { activeKey = args.environment.KEY; spawned.push(activeKey) },
-    closeAndWait: async () => { closed++ },
-    command: () => { used.push(activeKey); return { disposition: 'handled' } },
-  }
-  const a = host(undefined, options)
-  const b = host(undefined, { pi, piSpawnGeneration: options.piSpawnGeneration, piSpawnVerified: options.piSpawnVerified })
-  try {
-    await a.submit()
-    await setPending(directory, 'pi', 'credential')
-    assert.equal((await engine.requestApply()).ok, true)
-    assert.equal((await readPending(directory)).holds.pi, 'credential')
-    if (recovery === 'turn-after-fresh-child') {
-      await b.runtime.start()
-      assert.equal((await readPending(directory)).holds.pi, 'none')
-    } else {
-      assert.equal((await a.runtime.readSettings()).status, 'starting')
-      await a.runtime.start()
-      assert.equal((await readPending(directory)).holds.pi, 'none', 'settings can release the hold without a turn')
-      assert.equal(used.length, 1, 'settings never dispatches work')
-    }
-    await a.submit()
-    assert.deepEqual(used, ['old-credential', 'new-credential'])
-    assert.deepEqual(spawned, ['old-credential', 'new-credential'])
-    assert.equal(closed, 1, 'old child exit verified before replacement')
-    assert.equal(verified.at(-1), engine.piGeneration)
-    await a.submit()
-    assert.equal(a.starts(), 2, 'unchanged-generation warm turn does not restart')
-  } finally { a.runtime.dispose(); b.runtime.dispose() }
-})
-
-test('Pi stale restart waits for the old process exit before spawning or admitting', async () => {
-  let generation = 1
-  const entered = Promise.withResolvers(), release = Promise.withResolvers()
-  const h = host(undefined, { piSpawnGeneration: () => generation,
-    closeAndWait: async () => { entered.resolve(); await release.promise }, command: () => ({ disposition: 'handled' }) })
-  let turn
-  try {
-    await h.runtime.start()
-    generation++
-    turn = h.submit()
-    await tick()
-    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
-    await entered.promise
-    assert.equal(h.starts(), 1)
-    assert.equal((await h.runtime.readSettings()).status, 'starting')
-    const sameOpening = h.runtime.start()
-    release.resolve()
-    await Promise.all([turn, sameOpening])
-    assert.equal(h.starts(), 2)
-    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
-  } finally { release.resolve(); await turn?.catch(() => {}); h.runtime.dispose() }
-})
-
-test('Pi refuses a generation change during admission without leaving a pending turn', async () => {
-  let generation = 1
-  const h = host(undefined, { piSpawnGeneration: () => generation,
-    captureStart: () => { generation = 2 }, command: () => ({ disposition: 'handled' }) })
-  try {
-    await assert.rejects(h.submit(), error => {
-      assert.equal(error.notDispatched, true)
-      assert.match(error.message, /configuration changed before admission/)
-      return true
-    })
-    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
-    assert.equal(h.mappings.get(h.id).pending, false)
-    await h.submit()
-    assert.equal(h.starts(), 2)
-    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1)
-  } finally { h.runtime.dispose() }
-})
-
 test('Pi refuses replacement after unconfirmed startup cleanup until process termination is verified', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pshermes-pi-cleanup-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   let terminated = false, confirmations = 0
-  const verified = []
-  const engine = createApplyEngine({ directory, snapshot: { activate() {}, swap() {} }, deps: {
-    isIdle: async () => true, prepare: async () => ({ environments: { hermes: {} },
-      writes: [{ file: join(directory, 'dsh.yml'), content: 'staged configuration' }] }),
-    publish: async () => {}, restartHermesBackend: async () => ({ ok: true }),
-  } })
-  const options = { piSpawnGeneration: () => engine.piGeneration,
-    piSpawnVerified: async generation => { verified.push(generation); await engine.piSpawnVerified(generation) },
+  const options = {
     startFailure: Object.assign(new AggregateError([new Error('private admission'), new Error('private cleanup')],
       'Pi admission and child cleanup failed'), { code: 'pi/cleanup-unconfirmed', confirmStopped: async () => {
       confirmations++
@@ -1673,8 +1567,6 @@ test('Pi refuses replacement after unconfirmed startup cleanup until process ter
       return true
     })
     options.startFailure = undefined
-    await setPending(directory, 'pi', 'credential')
-    assert.equal((await engine.requestApply()).ok, true)
     await h.runtime.readSettings()
     await assert.rejects(h.runtime.start(), error => {
       assert.equal(error.message, 'The previous Pi child could not be confirmed stopped; no prompt sent')
@@ -1682,59 +1574,12 @@ test('Pi refuses replacement after unconfirmed startup cleanup until process ter
       return true
     })
     assert.equal(h.starts(), 1, 'missing returned client is not proof of child exit')
-    assert.deepEqual(verified, [])
-    assert.equal((await readPending(directory)).holds.pi, 'credential')
     terminated = true
     await h.runtime.readSettings()
     await h.runtime.start()
     assert.ok(confirmations >= 2)
     assert.equal(h.starts(), 2)
-    assert.deepEqual(verified, [engine.piGeneration])
-    assert.equal((await readPending(directory)).holds.pi, 'none')
   } finally { h.runtime.dispose() }
-})
-
-test('Pi keeps an unchanged-generation warm child for ordinary turns', async () => {
-  const verified = []
-  const h = host(undefined, { piSpawnGeneration: () => 1,
-    piSpawnVerified: async generation => verified.push(generation), command: () => ({ disposition: 'handled' }) })
-  try {
-    await h.submit()
-    await h.submit()
-    assert.equal(h.starts(), 1)
-    assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 2)
-    assert.deepEqual(verified, [1])
-  } finally { h.runtime.dispose() }
-})
-
-for (const failure of ['exit', 'history']) test(`Pi stale restart refuses on unverifiable ${failure}`, async () => {
-  let generation = 1
-  const verified = []
-  const h = host(undefined, { piSpawnGeneration: () => generation,
-    piSpawnVerified: async value => verified.push(value),
-    closeAndWait: async () => { if (failure === 'exit') throw new Error('private unsafe child diagnostics') },
-    command: () => ({ disposition: 'handled' }) })
-  try {
-    await h.runtime.start()
-    generation++
-    if (failure === 'history') h.shared.native.push({ id: '1', parentId: null, type: 'message', content: 'external mutation' })
-    await assert.rejects(h.submit(), error => {
-      assert.equal(error.notDispatched, true)
-      assert.match(error.message, failure === 'exit' ? /Pi child exit could not be verified; no prompt sent/ : /history changed/)
-      assert.equal(error.message.includes('private'), false)
-      return true
-    })
-    assert.deepEqual(verified, [1], 'failed restart cannot release a hold')
-    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
-    assert.equal(h.starts(), failure === 'exit' ? 1 : 2)
-  } finally { h.runtime.dispose() }
-})
-
-test('Pi never reports activation when spawn identity verification fails', async () => {
-  const h = host(undefined, { wrongModel: true, piSpawnGeneration: () => 1,
-    piSpawnVerified: async () => assert.fail('unverified child must not clear a hold') })
-  try { await assert.rejects(h.runtime.start(), /identity/) }
-  finally { h.runtime.dispose() }
 })
 
 for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-during-image']) test(`Pi releases submission ownership after ${failure}`, async () => {
@@ -1764,7 +1609,7 @@ for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-durin
 for (const warm of [false, true]) for (const operation of ['compact', 'runCommand', 'setModel', 'setReasoning']) {
   test(`pi pending hold refuses ${operation} before native requests (${warm ? 'warm' : 'cold'})`, async t => {
     const calls = []
-    const holdGate = async name => { calls.push(name); return admissionHoldMessage({ pi: 'credential' }, name) }
+    const holdGate = async name => { calls.push(name); return holdCopy }
     const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
     t.after(() => h.runtime.dispose())
     if (warm) { await h.runtime.start() }
@@ -1773,7 +1618,7 @@ for (const warm of [false, true]) for (const operation of ['compact', 'runComman
       : operation === 'setModel' ? h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'], reasoningEffort: 'off' })
       : operation === 'setReasoning' ? h.runtime.setReasoning('off') : h.runtime.compact()).catch(error => error)
     assert.deepEqual(h.requests, before, 'no inference, configuration write, or startup request while held')
-    assert.equal(result.message, admissionHoldMessage({ pi: 'credential' }, 'pi').message)
+    assert.equal(result.message, holdCopy.message)
     assert.deepEqual(calls, ['pi'])
   })
 }
@@ -1794,7 +1639,7 @@ for (const legacy of [false, true]) test(`pi auxiliary admissions work with ${le
 
 test('pi pending hold leaves settings, command catalog and discard available', async t => {
   const calls = []
-  const holdGate = async name => { calls.push(name); return admissionHoldMessage({ pi: 'credential' }, name) }
+  const holdGate = async name => { calls.push(name); return holdCopy }
   const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
   t.after(() => h.runtime.dispose())
   await h.runtime.start()
@@ -1812,7 +1657,7 @@ test('pi pending hold leaves settings, command catalog and discard available', a
 
 for (const unreadable of [false, true]) test(`pi direct submit refuses ${unreadable ? 'unreadable pending state' : 'a credential hold'} as not dispatched`, async t => {
   const calls = []
-  const hold = admissionHoldMessage({ pi: 'credential' }, 'pi')
+  const hold = holdCopy
   const failure = new Error('Pending state is unavailable')
   const holdGate = async name => { calls.push(name); if (unreadable) throw failure; return hold }
   const h = host(undefined, { holdGate, command: () => ({ disposition: 'handled' }) })
@@ -1896,25 +1741,6 @@ test('apply lease: cold settings return immediately without scheduling a Pi spaw
   assert.equal(h.starts(), 0)
 })
 
-test('apply lease: deferred cold catalog verifies the published Pi generation and clears its hold', async t => {
-  const f = await applyFixture(t)
-  await setPending(f.directory, 'pi', 'model')
-  const h = host(undefined, { applyEngine: f.engine, piSpawnGeneration: () => f.engine.piGeneration,
-    piSpawnVerified: generation => f.engine.piSpawnVerified(generation) })
-  t.after(() => h.runtime.dispose())
-  const apply = f.engine.requestApply(); await f.entered
-  const catalog = h.runtime.listCommands()
-  await tick()
-  const startsBeforeRelease = h.starts()
-  f.release()
-  assert.equal((await apply).perRuntime.pi, 'applied-at-next-spawn')
-  assert.ok((await catalog).length)
-  assert.equal((await readPending(f.directory)).holds.pi, 'none')
-  assert.deepEqual(f.activated, ['hermes', 'pi'])
-  assert.equal(startsBeforeRelease, 0)
-  assert.equal(h.starts(), 1)
-})
-
 test('apply lease: Pi discard waits even through failed apply then recovers', async t => {
   const f = await applyFixture(t, 'publish', true)
   const h = host(undefined, { applyEngine: f.engine })
@@ -1955,38 +1781,6 @@ for (const op of ['setModel', 'setReasoning', 'compact']) test(`direct Pi ${op} 
   assert.equal(f.restarts(), 1)
 })
 
-
-for (const remount of [false, true]) test(`Pi discard waits for original process retirement (${remount ? 'remount' : 'same mount'})`, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'pi-exit-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  let prepares = 0, publishes = 0
-  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
-  const { deps: { isIdle } } = applyWiring({ agents: { list: () => [] }, piMappings: { entries: () => [...shared.mappings] } })
-  const engine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
-    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
-    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
-  } })
-  const exit = Promise.withResolvers()
-  let waits = 0
-  const first = host(shared, { applyEngine: engine, promptFailure: true, closeAndWait: () => { waits++; return exit.promise } })
-  await assert.rejects(first.submit(), /lost prompt response/)
-  assert.equal(first.client.closed, true)
-  if (remount) first.runtime.dispose()
-  const h = remount ? host(first.shared, { applyEngine: engine, pendingChildren: first.pendingChildren }) : first
-  t.after(() => h.runtime.dispose())
-  const starts = h.starts()
-  const discard = h.runtime.discard()
-  await tick()
-  try {
-    assert.equal(h.starts(), starts, 'must not spawn a replacement on a closed pipe')
-    assert.equal(waits, 1)
-    assert.equal(h.mappings.get(h.id).pending, true)
-    assert.equal((await engine.requestApply()).ok, false)
-    assert.deepEqual([prepares, publishes], [0, 0])
-  } finally { exit.resolve(); await discard }
-  assert.equal((await engine.requestApply()).ok, true)
-  assert.deepEqual([prepares, publishes], [1, 1])
-})
 
 test('Pi discard keeps unknown outcome if original process evidence is missing or unverified', async () => {
   const first = host(undefined, { promptFailure: true, closeAndWait: async () => { throw new Error('not confirmed') } })

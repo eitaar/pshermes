@@ -6,13 +6,15 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
-import { admissionHoldMessage, readPending } from '../src/pending-holds.js'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { mountAgent } from '../src/agent.js'
 import { historyFingerprint } from '../src/mapping.js'
 
 const sessionId = 'hermes-formal-test'
 const message = text => ({ id: 'm-' + text, role: 'user', source: { kind: 'user', rpcId: 'rpc-' + text }, content: [{ type: 'text', text }] })
+// A hold is the gate's own answer; nothing persisted is read to produce it.
+const holdMessage = (holds, harness) => holds[harness] === 'credential'
+  ? { message: 'キー変更の適用待ちです。ダッシュボードで適用してください' } : undefined
 
 function state() { return { events: [], rows: [], mapping: new Map(), requests: [], serial: 0,
   inbox: { 'next-turn': [], 'next-step': [] } } }
@@ -176,7 +178,7 @@ for (const label of ['Hermes', 'Pi']) test(`${label} next turn refuses a credent
     createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
     holdGate: async harness => {
       consulted.push(harness)
-      return admissionHoldMessage({ [label.toLowerCase()]: 'credential' }, harness)
+      return holdMessage({ [label.toLowerCase()]: 'credential' }, harness)
     },
   })
   t.after(h.dispose)
@@ -194,36 +196,13 @@ test('a Hermes hold leaves Pi next-turn dispatch unchanged', async t => {
   let submitted = false
   const h = await host(state(), { label: 'Pi', lazyStart: true,
     createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
-    holdGate: async harness => admissionHoldMessage({ hermes: 'credential' }, harness),
+    holdGate: async harness => holdMessage({ hermes: 'credential' }, harness),
   })
   t.after(h.dispose)
   h.agent.followup(message('unaffected turn'))
   await h.agent.whenIdle()
   assert.equal(submitted, true)
   assert.equal(h.notifications.some(n => n.name === 'agent/error'), false)
-})
-
-test('corrupt pending state refuses a claimed next turn and preserves its queued input', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'pshermes-agent-hold-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  await writeFile(join(directory, '.pshermes-pending.json'), '{')
-  const shared = state()
-  const queued = message('queued turn')
-  shared.inbox['next-turn'].push(queued)
-  let submitted = false
-  const h = await host(shared, { lazyStart: true,
-    createRuntime: () => ({ submit: async () => { submitted = true }, dispose() {} }),
-    holdGate: harness => readPending(directory).then(p => admissionHoldMessage(p.holds, harness)),
-  })
-  t.after(h.dispose)
-  const fresh = message('new turn')
-  h.agent.followup(fresh)
-  await h.agent.whenIdle()
-  assert.equal(submitted, false)
-  assert.deepEqual(shared.inbox['next-turn'], [queued, fresh])
-  const error = h.notifications.find(n => n.name === 'agent/error')?.error
-  assert.match(error?.message, /pending.*invalid JSON/)
-  assert.equal(error.notDispatched, true)
 })
 
 test('a hold raised during a turn lets it finish and refuses only the queued next turn', async t => {
@@ -242,7 +221,7 @@ test('a hold raised during a turn lets it finish and refuses only the queued nex
     }, dispose() {} }),
     holdGate: async harness => {
       consultations++
-      return admissionHoldMessage({ hermes: held ? 'credential' : 'none' }, harness)
+      return holdMessage({ hermes: held ? 'credential' : 'none' }, harness)
     },
   })
   t.after(async () => { finished.resolve(); await h.dispose() })
@@ -1600,14 +1579,6 @@ test('configured Hermes seat can discard its first unknown turn through the owne
   assert.equal((await engine.requestApply()).ok, true)
   assert.deepEqual([prepares, publishes], [1, 1])
 })
-
-async function waitForDispatchOrRefusal(h, previous = 0) {
-  const deadline = Date.now() + 5000
-  while (h.shared.requests.filter(r => r.method === 'prompt.submit').length === previous
-    && !h.notifications.some(n => n.name === 'agent/error') && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
-}
 
 test('apply lease: a setup publication blocks admission exactly as an apply does', async t => {
   // Same seam as the apply case above, but the holder is now the setup publication: admission must

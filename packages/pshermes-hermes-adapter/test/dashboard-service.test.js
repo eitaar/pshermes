@@ -7,9 +7,8 @@ import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { authError } from '../src/central-auth-store.js'
 import { installDashboardService } from '../src/dashboard-service.js'
-import { publishedConfigurationIdentity, createApplyEngine, firstPublishError } from '../src/apply-engine.js'
+import { createApplyEngine, firstPublishError } from '../src/apply-engine.js'
 import { prepareModelConfiguration, runtimeTargets } from '../src/model-configuration.js'
-import { readPending } from '../src/pending-holds.js'
 import { openOsBrowser } from '../src/open-browser.js'
 import { dashboard, routeMethods, routes, fixture } from '../fixtures/dashboard-auth.mjs'
 
@@ -298,7 +297,7 @@ const setupPerRuntime = { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: '
 const setupSignIn = 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。'
 const setupBusy = 'Managed runtimes must be idle before applying configuration'
 const setupRunning = 'Configuration apply is already running'
-const setupPublication = 'Configuration publication did not complete; inspect the native files and pending state before retrying.'
+const setupPublication = 'Configuration publication did not complete; inspect the native files before retrying.'
 const setupForeignProfile = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
 const setupForeignHermesHome = 'The Hermes directory is not this machine\'s Hermes home; no second installation may be configured.'
 
@@ -310,16 +309,10 @@ test('dashboard setup publish writes the first configuration inside one serializ
   const first = await f.request('setup/publish')
   assert.deepEqual(first.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
   for (const { file, content } of plan.writes) assert.equal(await fs.readFile(file, 'utf8'), content, file)
-  const pending = await readPending(f.directory)
-  assert.deepEqual(pending.holds, { pi: 'model', hermes: 'model', dsh: 'none' },
-    'only the runtimes whose own files changed are held; dsh adopts through its marker')
-  assert.deepEqual(pending.dshActivation, { generation: 0, fingerprint: publishedConfigurationIdentity(plan.writes) },
-    'the marker names the generation captured before the publish')
-  // An unchanged republish prepares identical writes, so it raises no hold and stages the same evidence.
+  // An unchanged republish prepares identical writes, so it writes identical bytes.
   const published = await nativeBytes(f.directory)
   const second = await f.request('setup/publish')
   assert.deepEqual(second.body, first.body)
-  assert.deepEqual(await readPending(f.directory), pending, 'a no-op republish changes no generation')
   assert.deepEqual(await nativeBytes(f.directory), published, 'the published bytes are stable')
 })
 
@@ -423,74 +416,8 @@ test('dashboard setup publish claims the engine lease before its first await', a
 
 // F2: publication succeeds but the final pending write fails. The intent must already be durable, or
 // the retry's identical-bytes no-op would leave an unverified publication with no hold at all.
-test('dashboard setup publish keeps its holds when the final pending write fails', async t => {
-  const f = await setupFixture(t)
-  const pendingFile = join(f.directory, '.pshermes-pending.json')
-  let renames = 0
-  // The publication renames native files; the pending store renames its temp file. Fail only the
-  // second pending rename, which is the final write, and let the intent write through.
-  // `syncBuiltinESMExports` pushes the stub onto the live bindings the source modules imported.
-  const fsModule = require('node:fs/promises')
-  const rename = fsModule.rename
-  fsModule.rename = async (...args) => {
-    if (args[1] === pendingFile) {
-      renames++
-      if (renames === 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
-    }
-    return rename(...args)
-  }
-  syncBuiltinESMExports()
-  let failed
-  try { failed = await f.request('setup/publish', {}, 500) } finally { fsModule.rename = rename; syncBuiltinESMExports() }
-  assert.deepEqual(failed.body, { error: setupPublication })
-  // The intent is durable: holds for every runtime whose own files were about to change.
-  assert.deepEqual((await readPending(f.directory)).holds, { pi: 'model', hermes: 'model', dsh: 'none' },
-    'the intent holds survive the failed final write')
-  assert.equal((await readPending(f.directory)).dshActivation, undefined, 'no marker without the final write')
-  // The retry now prepares identical bytes, so it raises nothing new — but the holds already stand.
-  const retry = await f.request('setup/publish')
-  assert.deepEqual(retry.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
-  const after = await readPending(f.directory)
-  assert.deepEqual(after.holds, { pi: 'model', hermes: 'model', dsh: 'none' }, 'the retry neither drops nor duplicates the evidence')
-  assert.equal(after.generations.pi, 1, 'one publication raises one generation, not two')
-  assert.equal(after.generations.hermes, 1)
-  assert.deepEqual(after.dshActivation, { generation: 0, fingerprint: publishedConfigurationIdentity(
-    (await prepareModelConfiguration(f.directory)).writes) }, 'the retry stages the marker it can now write')
-})
-
 // F3: ownership is the projected target set. A valid registry may nest Pi inside the Hermes home, and
 // a directory-prefix match would then hold Hermes for a Pi-only change.
-for (const [label, changed] of [
-  ['pi-only change', 'pi'],
-  ['hermes-only change', 'hermes'],
-]) test(`dashboard setup publish holds only the runtime that owns the changed files: ${label}`, async t => {
-  // Pi projects into <dir>/hermes/nested and Hermes into <dir>/hermes, which is exactly the
-  // containment a directory prefix cannot tell apart.
-  const f = await setupFixture(t, { registry: base => {
-    const value = setupRegistry(base)
-    return { ...value, runtimes: { ...value.runtimes, pi: { directory: join(base, 'hermes', 'nested') } } }
-  } })
-  // Pre-project every runtime EXCEPT the one under test, so only its own files drift.
-  const plan = await prepareModelConfiguration(f.directory)
-  const owned = runtimeTargets(plan.targets)
-  const settled = new Set(Object.entries(owned).filter(([harness]) => harness !== changed)
-    .flatMap(([, files]) => files.map(file => resolve(file).toLowerCase())))
-  for (const { file, content } of plan.writes) {
-    if (settled.has(resolve(file).toLowerCase())) {
-      await fs.mkdir(dirname(file), { recursive: true })
-      // mode 0600 uniformly, which is what publication writes: prepare mode-checks the `.env`
-      // targets, so the ambient umask would break these cases on POSIX before the holds are read.
-      await fs.writeFile(file, content, { mode: 0o600 })
-    }
-  }
-  const published = await f.request('setup/publish')
-  assert.deepEqual(published.body, { ok: true, perRuntime: setupPerRuntime, hostRestartRequired: true })
-  const holds = (await readPending(f.directory)).holds
-  const other = changed === 'pi' ? 'hermes' : 'pi'
-  assert.equal(holds[changed], 'model', `${changed} holds because its own projected files changed`)
-  assert.equal(holds[other], 'none', `${other} does not hold for a change it does not serve`)
-})
-
 // F4: the CLI startup refused a projection aimed at another profile or another Hermes home. The route
 // is where the first publication now happens, so it must refuse the same two mistakes.
 test('dashboard setup publish refuses a target that is not this running profile or Hermes home', async t => {
@@ -553,13 +480,12 @@ test('dashboard overview reports the readiness state and only a validation defec
   }
 })
 
-test('dashboard overview reads current registry, incomplete credentials, holds and redacted auth', async t => {
+test('dashboard overview reads current registry, incomplete credentials and redacted auth', async t => {
   const f = await dataFixture(t)
   const first = await f.request('overview')
   assert.equal(first.registryValid, true)
   assert.equal(first.usesChatgpt, false, 'an unreferenced ChatGPT provider needs no login')
   assert.equal(first.auth.state, 'stored')
-  assert.deepEqual(first.pending, { hermes: 'none', pi: 'none', dsh: 'none' })
   const draft = dataRegistry()
   draft.providers.second = { ...draft.providers.example, apiKeyEnv: 'SECOND_KEY' }
   draft.models['openai/sol'] = { ...modelDefinition, provider: 'openai' }
@@ -612,8 +538,6 @@ test('dashboard every mutation rejects non-JSON, malformed JSON, non-objects and
   }
   await f.request('auth/login', { consent: true })
   await f.request('auth/logout')
-  await fs.writeFile(join(f.directory, '.pshermes-pending.json'), plantedKey)
-  await f.request('overview', {}, 500)
 })
 
 test('dashboard reuses a pending registration left by a failed concurrent sign-in instead of creating a duplicate', async t => {

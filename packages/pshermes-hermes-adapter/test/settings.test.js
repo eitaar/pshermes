@@ -2,9 +2,11 @@ import { applyFixture } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+
+// A held configuration refuses work; the copy is the gate's own, not a persisted pending state.
+const holdCopy = { message: 'Model configuration is pending; apply it before continuing' }
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
-import { admissionHoldMessage } from '../src/pending-holds.js'
 
 function host({ saved = true, info = {}, savedMapping,
   modelRoute, onHistory, beforeCommit, onWriteQueued, holdGate, applyEngine, inheritedPending, efforts } = {}) {
@@ -98,7 +100,7 @@ test('native info updates are session-scoped, unknown permission is not reported
 for (const warm of [false, true]) for (const operation of ['compact', 'runCommand', 'setModel', 'setReasoning']) {
   test(`hermes pending hold refuses ${operation} before native requests (${warm ? 'warm' : 'cold'})`, async t => {
     const calls = []
-    const holdGate = async name => { calls.push(name); return admissionHoldMessage({ hermes: 'credential' }, name) }
+    const holdGate = async name => { calls.push(name); return holdCopy }
     const h = host({ holdGate, efforts: ['off'], modelRoute: { model: 'original', provider: 'p', reasoningEffort: 'off' },
       info: { model: 'original', provider: 'p', reasoning_effort: 'off' } })
     t.after(() => h.runtime.dispose())
@@ -109,7 +111,7 @@ for (const warm of [false, true]) for (const operation of ['compact', 'runComman
       setReasoning: () => h.runtime.setReasoning('off'), compact: () => h.runtime.compact() }
     const result = await call[operation]().catch(caught => caught)
     assert.deepEqual(h.requests, before, 'no inference, configuration write, or startup request while held')
-    assert.equal(result.message, admissionHoldMessage({ hermes: 'credential' }, 'hermes').message)
+    assert.equal(result.message, holdCopy.message)
     assert.deepEqual(calls, ['hermes'])
   })
 }
@@ -131,7 +133,7 @@ for (const legacy of [false, true]) test(`hermes auxiliary admissions work with 
 
 test('hermes pending hold leaves settings, command catalog and discard available', async t => {
   const calls = []
-  const holdGate = async name => { calls.push(name); return admissionHoldMessage({ hermes: 'credential' }, name) }
+  const holdGate = async name => { calls.push(name); return holdCopy }
   const h = host({ holdGate, efforts: ['off'], modelRoute: { model: 'original', provider: 'p', reasoningEffort: 'off' },
     info: { model: 'original', provider: 'p', reasoning_effort: 'off' } })
   t.after(() => h.runtime.dispose())
@@ -149,7 +151,7 @@ test('hermes pending hold leaves settings, command catalog and discard available
 
 for (const unreadable of [false, true]) test(`hermes direct submit refuses ${unreadable ? 'unreadable pending state' : 'a credential hold'} as not dispatched`, async t => {
   const calls = []
-  const hold = admissionHoldMessage({ hermes: 'credential' }, 'hermes')
+  const hold = holdCopy
   const failure = new Error('Pending state is unavailable')
   const holdGate = async name => { calls.push(name); if (unreadable) throw failure; return hold }
   const h = host({ holdGate })

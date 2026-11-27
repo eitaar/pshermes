@@ -1,12 +1,5 @@
-import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { ownershipManifestName, prepareModelConfiguration, publishModelConfiguration } from './model-configuration.js'
-import { clearPending, readPending, stageDshActivation } from './pending-holds.js'
-
-/** Hash exact publication bytes and their targets, not a second model projection. */
-export function publishedConfigurationIdentity(writes) {
-  return createHash('sha256').update(JSON.stringify(writes.map(({ file, content }) => [file, content]))).digest('hex')
-}
 
 /** What the Host's settings service throws when a namespace moved since it was read. */
 export const settingsConflictCode = 'SETTINGS_CONFLICT'
@@ -36,40 +29,17 @@ export function withRuntimeWork(engine, operation, options) {
   return engine ? engine.withWork(operation, options) : operation()
 }
 
-/** Publish once; only verified runtime activation earns release of its captured hold. */
+/**
+ * Publish once. With no per-model rows there is nothing a runtime must verify afterwards: a publish
+ * changes only the loopback pointer row and each harness's default, so activation is the next spawn
+ * (Pi), the restarted backend (Hermes) or the next Host start (dsh).
+ */
 export function createApplyEngine({ directory, snapshot, deps }) {
   let applying // completion signal, independent of the result of publication
   // Whoever holds `applying` names the copy a concurrent request refuses with, so an arriving
   // request describes the operation actually in flight rather than guessing.
   const claim = refusal => Object.assign(Promise.withResolvers(), { refusal })
   let activeWork = 0
-  let piGeneration = 0
-  let piPendingGeneration
-  // The post-release verification has no caller to await it, so tests observe it through here.
-  let verifyAfterRelease = Promise.resolve()
-  // Every path that clears Pi's hold passes the same fence: current generation, no apply running.
-  const spawnVerified = async generation => {
-    if (applying || !piGeneration || generation !== piGeneration) return
-    const verified = snapshot.current
-    const result = await clearPending(directory, 'pi', piPendingGeneration)
-    if (result.cleared && !applying && generation === piGeneration) {
-      snapshot.activate('pi', verified)
-      await deps.piSpawnVerified?.()
-    }
-  }
-  /**
-   * Verification counts as work: a second apply waits for it rather than racing it, and two
-   * verification children never overlap. Queued behind the previous one so nothing is overwritten.
-   * The caller has already taken the lease synchronously, so the refusal is not a microtask late.
-   */
-  const verifyReleased = (generation, route) => {
-    const run = async () => {
-      try { if (await deps.verifyPiSpawn?.(route)) await spawnVerified(generation) }
-      finally { activeWork-- }
-    }
-    verifyAfterRelease = verifyAfterRelease.then(run, run)
-    return verifyAfterRelease
-  }
   return {
     get applying() { return Boolean(applying) },
     get admissionHold() { return applying ? { message: waitMessage } : undefined },
@@ -116,64 +86,27 @@ export function createApplyEngine({ directory, snapshot, deps }) {
         activeWork--
       }
     },
-    get piGeneration() { return piGeneration },
-    get verifyAfterRelease() { return verifyAfterRelease },
-    piSpawnVerified: spawnVerified,
     async requestApply() {
       if (applying) return { ok: false, error: applying.refusal }
       if (activeWork) return { ok: false, error: busyError }
       applying = claim(applyRunningError)
       let committed = false
-      let verifyGeneration, verifyRoute, thisGeneration
       try {
         if (!await deps.isIdle()) return { ok: false, error: busyError }
-        // One capture for holds and generations: a re-read could observe an edit mid-apply and
-        // decide on a state this apply never published against.
-        const captured = await readPending(directory)
         const fresh = await (deps.prepare ?? prepareModelConfiguration)(directory)
         // Refused before publishing. A first publication has no live identity to check, so Setup must
         // publish it; an already-published configuration keeps this route as its recovery path.
         if (isFirstPublication(fresh)) return { ok: false, error: firstPublishError }
-        // dsh's volatile namespaces can be written live through the Host's settings seam; a row-level
-        // difference cannot, and then the whole plan publishes raw and waits for the next restart.
-        // A raw publication this Host has not adopted yet owns that restart: a live edit would clear
-        // the marker the owner is still waiting on, so dsh stays on the raw semantics until adoption.
-        // Nothing volatile is projected any more, so every apply publishes raw bytes and the
-        // restart is what adopts them: dsh has no live path to take.
-        const dsh = 'pending-host-restart'
-        const seamOwnsDsh = false
-        await (deps.publish ?? publishModelConfiguration)(seamOwnsDsh
-          ? { ...fresh, writes: fresh.writes.filter(write => write.file !== fresh.targets.dsh) } : fresh)
+        await (deps.publish ?? publishModelConfiguration)(fresh)
         committed = true
-        // Only an untouched profile waits for a restart; a failed live write is no evidence of adoption.
-        if (!seamOwnsDsh) await stageDshActivation(directory, captured.generations.dsh, publishedConfigurationIdentity(fresh.writes))
-        // Gated on the hold alone: without one a live conversation clears natively, so a
-        // verification child would be a wasted spawn.
-        if (captured.holds.pi !== 'none') {
-          verifyGeneration = captured.generations.pi
-          // From the plan just published, not the pre-activation snapshot: a default change would
-          // otherwise be verified against the model this apply replaced.
-          verifyRoute = publishedPiDefault(fresh)
-        }
+        // Hermes reads its config at backend start, so a changed file only applies to a fresh backend.
         let hermes = 'failed'
         try {
           const result = await deps.restartHermesBackend(fresh.environments.hermes)
-          if (result.ok) {
-            const { cleared } = await clearPending(directory, 'hermes', captured.generations.hermes)
-            hermes = cleared ? 'applied' : 'applied-hold-remains'
-          }
-        } catch { /* Failed activation keeps its hold; published Pi files remain usable. */ }
+          if (result.ok) hermes = 'applied'
+        } catch { /* Published Pi files remain usable; Hermes keeps serving its old backend. */ }
         snapshot.swap(fresh)
-        if (hermes === 'applied') snapshot.activate('hermes', snapshot.current)
-        // A live-applied dsh needs no restart, so its captured hold is its activation fence: cleared
-        // only beside the activation, so no window exists where the old slice answers unheld.
-        if (dsh === 'applied' && (await clearPending(directory, 'dsh', captured.generations.dsh)).cleared) {
-          snapshot.activate('dsh', snapshot.current)
-        }
-        piPendingGeneration = captured.generations.pi
-        piGeneration++
-        thisGeneration = piGeneration
-        return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh } }
+        return { ok: true, perRuntime: { hermes, pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
       } catch (error) {
         const partial = committed
         return { ok: false, error: error.message, ...(partial ? { committed: true } : {}),
@@ -183,27 +116,7 @@ export function createApplyEngine({ directory, snapshot, deps }) {
       } finally {
         applying.resolve()
         applying = undefined
-        // Released before spawning: start() waits for this transaction, so spawning inside deadlocks.
-        // This apply's own generation, not the disk one: spawnVerified compares in-host counters.
-        if (verifyGeneration !== undefined && thisGeneration !== undefined) {
-          const generation = thisGeneration
-          const route = verifyRoute
-          // Leased here, not inside the queued job: an apply issued next must refuse at once.
-          activeWork++
-          verifyReleased(generation, route).catch(() => {})
-        }
       }
     },
   }
-}
-
-/**
- * The dsh sections this apply can write live, or undefined when it cannot: a row-level difference has
- * no live path, and unparsable before bytes are a defect state with no apply path at all.
- */
-
-/** The published plan's own Pi default entry, which is the claim this apply verifies. */
-function publishedPiDefault(fresh) {
-  const entry = fresh.entries?.pi?.find(entry => entry.id === fresh.registry?.defaults?.pi)
-  return entry === undefined ? undefined : { model: entry.model, provider: entry.provider }
 }

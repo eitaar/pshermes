@@ -74,8 +74,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
   if (deps.inheritedPending?.has(id)) deps.inheritedPending.set(id, () => Boolean(client))
   let opening
   let unresolvedCleanup
-  let childGeneration
-  const staleChild = () => childGeneration !== deps.piSpawnGeneration?.()
   let status = 'not-started'
   let running = false
   // Steering is legal only while an admitted native prompt is actually live.
@@ -130,14 +128,13 @@ export function createPiRuntime(ctx, config, deps, emit) {
   }
   const start = (recovering = false) => {
     if (disposed || mappings.deletion?.(id)) return Promise.reject(new Error('Pi adapter disposed or deletion is pending'))
-    if (opening && (status === 'starting' || (!staleChild() && !unresolvedCleanup))) return opening
+    if (opening && (status === 'starting' || !unresolvedCleanup)) return opening
     if (deps.applyEngine?.applying) return deps.applyEngine.waitForApply().then(() => start(recovering))
     const previous = opening
     if (previous && (steerable || mappings.get(id)?.pending || recoveryRequired)) {
       return Promise.reject(refuse('Pi configuration changed; recovery is required before restarting'))
     }
     status = 'starting'
-    let configurationChanged = false
     const open = async () => {
       // A failed spawn may still own a live child even though it never returned a client.
       if (unresolvedCleanup) {
@@ -157,7 +154,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!route()) throw new Error('Choose a configured Pi model')
       let saved = mappings.get(id)
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
-      const spawnGeneration = deps.piSpawnGeneration?.()
       const pi = config.pi
       const environment = { ...pi?.environment }
       if (!saved) {
@@ -166,11 +162,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
         saved = { storedId: randomUUID(), fingerprint: '', pending: false }
         await mappings.put(id, saved)
       }
-      if (spawnGeneration !== deps.piSpawnGeneration?.()) {
-        configurationChanged = true
-        throw refuse('Pi configuration changed during startup; retry on the current configuration')
-      }
-      childGeneration = spawnGeneration
       client = await (deps.startPi ?? startPi)({ cwd: session.header.cwd, sessionId: saved.storedId,
         modelRoute: route(), ...pi,
         environment: { ...environment,
@@ -230,7 +221,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const sessionFile = state.sessionFile
       await mappings.update(id, current => ({ ...current, fingerprint,
         ...(typeof sessionFile === 'string' && sessionFile ? { sessionFile } : {}) }))
-      await deps.piSpawnVerified?.(spawnGeneration)
       status = 'ready'
       admissionFailed = false
       return client
@@ -244,7 +234,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
         if (recovering && saved?.pending) pendingChildren.set(saved.storedId, error.confirmStopped)
         error = refuse('The previous Pi child could not be confirmed stopped; no prompt sent')
       }
-      if (configurationChanged) opening = undefined
       status = 'unavailable'
       startFailure = replyable(error)
       client?.close()
@@ -278,7 +267,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     start: () => start(), respondUI,
     async readLocalModels(refresh) {
       // Inspect only the current child. Opening a picker must not start or recover a conversation.
-      if (!config.pi?.localModels || status !== 'ready' || disposed || staleChild() || mappings.deletion?.(id)) return
+      if (!config.pi?.localModels || status !== 'ready' || disposed || mappings.deletion?.(id)) return
       const child = client
       const request = 'pshermes/pi-models'
       if (!refresh || deps.applyEngine?.applying) return child.request(request)
@@ -304,7 +293,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       const saved = mappings.get(id)
       const discarded = saved?.abandoned ? { discarded: saved.abandoned } : {}
       if ((saved?.pending || recoveryRequired) && !running) return { status: 'unavailable', recoveryRequired: true, ...discarded, checkpoint: saved?.checkpoint }
-      if (!deps.applyEngine?.applying && !disposed && !running && (!opening || (status !== 'starting' && (staleChild() || unresolvedCleanup)))) void start().catch(() => {})
+      if (!deps.applyEngine?.applying && !disposed && !running && (!opening || (status !== 'starting' && unresolvedCleanup))) void start().catch(() => {})
       return { status, model: state?.model?.id, provider: state?.model?.provider, reasoningEffort: state?.thinkingLevel,
         selectedModel: route()?.model, selectedReasoningEffort: route()?.reasoningEffort ?? allowed()[0],
         observedAt: Date.now(), ...discarded, ...(status === 'unavailable' && startFailure ? { startFailure } : {}),
@@ -684,10 +673,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
               if (request.signal?.aborted || stopRequested) {
                 await mappings.update(id, current => ({ ...current, pending: false })); resolve(); return
               }
-              if (staleChild()) {
-                await mappings.update(id, current => ({ ...current, pending: false }))
-                throw refuse('Pi configuration changed before admission; retry on the current configuration')
-              }
               awaitingPrompt = true
               dispatched = true
               const reply = await client.request('prompt', { message: prompt,
@@ -740,7 +725,6 @@ export function createPiRuntime(ctx, config, deps, emit) {
     /** A correction injected into the live turn instead of waiting for the next one. */
     steer: request => withRuntimeWork(deps.applyEngine, async () => {
       if (!steerable || disposed) throw new Error('Pi has no admitted turn to steer')
-      if (staleChild()) throw refuse('Pi configuration changed; no steering input sent')
       const content = request.content ?? []
       if (!content.length || content.some(part => part.type !== 'text')) throw new Error('Pi can only steer with text')
       const text = content.map(part => part.text).join('')

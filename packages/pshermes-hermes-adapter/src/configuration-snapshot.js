@@ -1,8 +1,8 @@
 import { localNativeProvider } from './model-configuration.js'
 
 export function createConfigurationSnapshot(initial) {
-  // Each built slice carries the list it owns: publication alone does not change the active slice
-  // (adoption happens at activate()), and the Active slice decides the admission gate.
+  // Each built slice carries the list it owns; a publish swaps the whole slice, because nothing a
+  // harness reads is staged for a later activation any more.
   const build = prepared => ({
     // The loopback route is a property of the provider declaration, so it survives an install that
     // declares no models at all; the live catalog supplies every model name.
@@ -26,17 +26,9 @@ export function createConfigurationSnapshot(initial) {
     piAgentDir: prepared?.registry.runtimes.pi.directory,
   })
   let current = build(initial)
-  const active = new Map(['hermes', 'pi', 'dsh'].map(harness => [harness, current]))
   return {
     get current() { return current },
     swap(fresh) { current = build(fresh) },
-    activeFor: harness => active.get(harness),
-    // Publication alone is not activation; callers must verify and clear this runtime's hold.
-    activate(harness, verified) {
-      if (initial === undefined) return
-      if (verified !== current) throw new Error('Activation requires the currently published snapshot')
-      active.set(harness, verified)
-    },
   }
 }
 
