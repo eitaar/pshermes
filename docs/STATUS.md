@@ -38,10 +38,21 @@ Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zer
 drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
 starts real Hermes on the loopback-only projection. With the four native binaries
 (`PSHERMES_DSH_ENTRY`, `PSHERMES_PI_CLI`, `PSHERMES_HERMES_SOURCE`, `PSHERMES_HERMES_PYTHON`)
-configured the adapter suite is 666 tests, 657 passing, no failures and 9 skips, and
+configured the adapter suite is 668 tests, 659 passing, no failures and 9 skips, and
 `packages/pshermes` is 51/51. The enabled run also exposed a real defect: Pi refuses to start
 on a provider row that declares no model, so its native row now names the harness default
 (amendment in ADR-0147).
+
+The three layers are now exercised together rather than only against fakes:
+`probes/pi-loopback-inference.mjs` runs real Pi from the published `models.json` through the
+real Local Provider to a fixture upstream, and `probes/pi-host-composition.mjs` boots a
+disposable dsh web profile, trades its printed token for the owner cookie, creates a
+Pi-owned conversation through the adapter's own route and prompts it. That composition found
+a second defect: a conversation started from a model declared on an upstream provider was
+routed to that provider, so Pi was launched with `--provider <upstream>` and refused it
+(`34a98c4`). A headless profile cannot host the adapter at all — its plugin requires the
+`connection` service, which only the web app provides — so this is the one path that
+verifies the layer, and it needs no browser.
 
 Two whole coverage lanes were retired once that environment was finally available, because
 both described mechanisms ADR-0147 removed. The three-harness browser composition required
