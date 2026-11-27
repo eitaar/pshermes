@@ -36,9 +36,12 @@ What that leaves:
 
 Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zero-models.mjs`
 drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
-starts real Hermes on the loopback-only projection. The adapter suite is 628 passing with no
-failures and 125 environment-gated skips; `packages/pshermes` is 51/51. With all four binaries
-present the adapter suite is 657 passing with no failures.
+starts real Hermes on the loopback-only projection. With the four native binaries
+(`PSHERMES_DSH_ENTRY`, `PSHERMES_PI_CLI`, `PSHERMES_HERMES_SOURCE`, `PSHERMES_HERMES_PYTHON`)
+configured the adapter suite is 666 tests, 657 passing, no failures and 9 skips, and
+`packages/pshermes` is 51/51. The enabled run also exposed a real defect: Pi refuses to start
+on a provider row that declares no model, so its native row now names the harness default
+(amendment in ADR-0147).
 
 Two whole coverage lanes were retired once that environment was finally available, because
 both described mechanisms ADR-0147 removed. The three-harness browser composition required
