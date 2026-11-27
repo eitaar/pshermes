@@ -37,10 +37,12 @@ What that leaves:
 Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zero-models.mjs`
 drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
 starts real Hermes on the loopback-only projection. The adapter suite is 628 passing with no
-failures and 125 environment-gated skips; `packages/pshermes` is 51/51. The dsh browser
-composition test in `guarded-startup.test.js` remains environment-gated on
-`PSHERMES_DSH_ENTRY` / `PSHERMES_PI_CLI` / `PSHERMES_HERMES_SOURCE` / `PSHERMES_HERMES_PYTHON`
-and was not run, so the three-harness browser composition is historical evidence only.
+failures and 125 environment-gated skips; `packages/pshermes` is 51/51. With all four binaries
+present the adapter suite is 656 passing, 0 failing and 79 environment-gated skips. The
+three-harness browser composition test that asserted the removed managed-access route was
+deleted once that environment was finally available: it required the harnesses to reach
+ChatGPT themselves, which ADR-0147 retired, and the loopback route is covered by the probes
+and by the real-Pi and real-dsh cases that do run.
 
 ### Superseded by ADR-0147
 

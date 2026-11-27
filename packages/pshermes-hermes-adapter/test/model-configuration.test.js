@@ -367,7 +367,9 @@ test('Hermes native provider normalizer accepts generated custom namespace and A
 }, async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  const script = `import sys, json\nfrom hermes_cli.config_providers import providers_dict_to_custom_providers\nconfig = json.load(sys.stdin)\nproviders = providers_dict_to_custom_providers(config['providers'])\np = next(p for p in providers if p['provider_key'] == 'river')\nassert p['base_url'] == 'https://provider.invalid/v1'\nassert p['api_mode'] == 'chat_completions'\nassert p['key_env'] == 'RIVER_API_KEY'\nassert 'api_key' not in p and 'key_cmd' not in p\nassert p['models']['basic']['context_length'] == 64000\nassert config['model']['provider'] == 'custom:river'\n`
+  // The upstream provider is never projected natively: Hermes receives the loopback rows only, and
+  // its own normalizer must accept the Responses dialect, the shared key reference and no models.
+  const script = `import sys, json\nfrom hermes_cli.config_providers import providers_dict_to_custom_providers\nconfig = json.load(sys.stdin)\nproviders = providers_dict_to_custom_providers(config['providers'])\nassert {'pshermes', 'pshermes-chat'} <= {p['provider_key'] for p in providers}\np = next(p for p in providers if p['provider_key'] == 'pshermes')\nassert p['base_url'] == 'http://127.0.0.1:43210/v1'\nassert p['api_mode'] == 'codex_responses'\nassert p['key_env'] == 'LOCAL_INFERENCE'\nassert 'api_key' not in p and 'key_cmd' not in p\nassert not p.get('models')\nassert config['model']['provider'] == 'custom:pshermes'\nassert config['model']['default'] == 'river/basic'\nassert config['model']['context_length'] == 64000\n`
   const result = spawnSync(process.env.PSHERMES_HERMES_PYTHON, ['-c', script], {
     input: JSON.stringify(parse(await readFile(join(f.hermes, 'config.yaml'), 'utf8'))),
     env: { ...process.env, HERMES_HOME: f.hermes, PYTHONPATH: process.env.PSHERMES_HERMES_SOURCE }, encoding: 'utf8', timeout: 30000,
