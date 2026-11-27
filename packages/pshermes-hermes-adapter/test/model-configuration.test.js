@@ -58,10 +58,11 @@ test('complete preflight prepares valid native files without publishing or leaki
   const f = await fixture(t)
   const plan = await prepareModelConfiguration(f.directory)
   const pi = JSON.parse(output(plan, 'models.json'))
-  // One loopback row, no per-model children: the catalog supplies the models (ADR-0147).
+  // One loopback row: Pi can only resolve its default from a model its own file declares, so the
+  // row carries that one default and the catalog supplies the rest (ADR-0147).
   assert.equal(pi.providers.pshermes.baseUrl, 'http://127.0.0.1:43210/v1')
   assert.equal(pi.providers.pshermes.apiKey, '$LOCAL_INFERENCE')
-  assert.equal(Object.hasOwn(pi.providers.pshermes, 'models'), false)
+  assert.deepEqual(pi.providers.pshermes.models, [{ id: 'river/basic' }])
   assert.equal(pi.providers.river, undefined)
   assert.deepEqual(pi.providers.local, { baseUrl: 'http://localhost:1234/v1', api: 'openai-completions', models: [{ id: 'local-model' }] })
   const settings = JSON.parse(output(plan, 'settings.json'))
@@ -139,7 +140,7 @@ test('exact provider reasoning maps omit unmapped efforts instead of inventing a
   // No per-model reasoning row exists to invent a scale for; only the default's own level is set,
   // and it names a declared provider value.
   const pi = JSON.parse(output(plan, 'models.json'))
-  assert.equal(pi.providers.pshermes.models, undefined)
+  assert.deepEqual(pi.providers.pshermes.models, [{ id: 'river/basic' }])
   assert.equal(JSON.parse(output(plan, 'settings.json')).defaultThinkingLevel, 'low')
   assert.equal(parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers.river, undefined)
 })
@@ -317,18 +318,21 @@ test('native YAML expressions and comments survive updates in managed rows', asy
   assert.equal((await prepareModelConfiguration(f.directory)).writes.every(write => write.content === write.before), true)
 })
 
-test('real Pi loads the projected model/default and scoped credential environment without inference', {
+test('real Pi starts on the projected loopback row and default without inference', {
   skip: !process.env.PSHERMES_PI_CLI, timeout: 60000,
 }, async t => {
   const f = await fixture(t)
   const plan = await prepareModelConfiguration(f.directory)
   await publishModelConfiguration(plan)
-  const pi = await startPi({ cwd: f.root, sessionId: randomUUID(), modelRoute: { provider: 'river', model: 'basic' },
+  // A provider row that declares no model is dropped by Pi, which refuses --provider; the default
+  // row is what makes the one native write resolvable at startup.
+  const pi = await startPi({ cwd: f.root, sessionId: randomUUID(), localModels: true,
+    modelRoute: { provider: 'pshermes', model: 'river/basic' },
     agentDir: f.pi, environment: plan.environments.pi, cliPath: process.env.PSHERMES_PI_CLI })
   try {
     const state = await pi.request('get_state')
-    assert.equal(state.model.id, 'basic')
-    assert.equal(state.model.provider, 'river')
+    assert.equal(state.model.id, 'river/basic')
+    assert.equal(state.model.provider, 'pshermes')
     assert.equal(state.thinkingLevel, 'off')
     assert.equal(state.isStreaming, false)
   } finally { await pi.closeAndWait() }

@@ -64,8 +64,19 @@ each one's trigger is another one's output:
    companion, dsh `llm-pi-ai.providers.pshermes` (whose `profile` schema requires
    `apiKeyEnv`, `displayName`, `api`, `baseURL`, `models`, `modelOverrides`; an empty
    `models: []` is valid) — plus each harness's default model, plus **one shared inference
-   key**. No per-model rows, no per-upstream `apiKeyEnv` written into harness env files, no
-   `modelOverrides`, no ownership of native keys beyond that one key.
+   key**. No per-upstream `apiKeyEnv` written into harness env files, no `modelOverrides`, no
+   ownership of native keys beyond that one key.
+
+   **Amendment (2026-11-27, measured against Pi 1.6.1).** Pi's row cannot be model-free: its
+   CLI resolves `--provider` and the configured default only from models some provider
+   declares, and drops a provider row that declares none, so a Pi child started as
+   `--provider pshermes --model <id>` exits at startup with `Unknown provider "pshermes"`.
+   Neither a warm `models-store.json` nor `registerProvider` from an extension factory
+   changes that when the registered list is empty (a factory-time registration with one
+   declared model does resolve, so extension load is early enough; the catalog is not known
+   that early). Pi's row therefore carries exactly one model row, the harness default, while
+   every other model still arrives from the live catalog. Hermes and dsh keep the empty list,
+   both measured on the real binaries.
 3. **The apply state machine.** Generations, activation evidence, pending holds, drift
    checks, the revision-checked live dsh settings apply, and startup gating on drift are all
    removed. `readiness` reduces to one axis: is the loopback pointer row present for each

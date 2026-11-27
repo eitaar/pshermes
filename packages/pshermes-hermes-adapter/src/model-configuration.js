@@ -188,20 +188,24 @@ function configOf(entry) {
  * The native provider row, which is the whole native write.
  *
  * A model the registry declares is a capability override the live catalog already serves, so no
- * per-model child and no per-upstream credential reaches a harness: one shared inference key is the
- * only secret written.
+ * per-upstream credential reaches a harness: one shared inference key is the only secret written.
  * @param provider - the native provider name for this harness.
  * @param definition - the canonical provider definition.
  * @param harness - `pi` or `hermes`; dsh reaches the loopback through a registered adapter instead.
+ * @param defaultModel - the qualified model id of the harness default.
  * @returns `[path, value]` pairs for the provider row, including Hermes' protocol companion.
  */
-function providerRowFields(provider, definition, harness) {
+function providerRowFields(provider, definition, harness, defaultModel) {
   const fields = []
   const add = (path, value) => fields.push([path, value])
   const prefix = ['providers', harness === 'hermes' ? provider.slice('custom:'.length) : provider]
   const url = definition.baseUrl
   if (harness === 'pi') {
     for (const [key, value] of Object.entries({ baseUrl: url, api: definition.api, apiKey: `$${definition.apiKeyEnv}` })) add([...prefix, key], value)
+    // Pi resolves --provider and its default only from models its own file declares, and drops a
+    // row that declares none (measured: 'Unknown provider "pshermes"'). The catalog supplies the
+    // rest once the extension refreshes, so the one native model is the default.
+    add([...prefix, 'models', defaultModel], { id: defaultModel })
   } else {
     for (const [key, value] of Object.entries({ name: provider.slice('custom:'.length), api: url, base_url: url,
       transport: protocols[definition.api], api_mode: protocols[definition.api], key_env: definition.apiKeyEnv ?? '',
@@ -355,7 +359,7 @@ export async function prepareModelConfiguration(requested) {
     // one native write. dsh needs none: registerLocalSender registers the adapter instead, which is
     // why the cutover withdraws the previously projected pshermes row rather than rewriting it.
     const generated = harness === 'dsh' || localDsh === undefined ? []
-      : providerRowFields(localNativeProvider(harness), localProvider, harness)
+      : providerRowFields(localNativeProvider(harness), localProvider, harness, registry.defaults[harness])
     paths[harness] = projection(tree, generated, ownedPaths(previous.paths[harness] ?? []), `native.${harness}`, conflicts)
   }
   if (localDsh) {

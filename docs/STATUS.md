@@ -12,8 +12,11 @@ What that leaves:
 
 - **One native write per wire protocol per harness.** Pi gets `providers.pshermes` and
   Hermes gets its loopback row plus the `-chat` companion; dsh keeps only
-  `agent-default-model {provider: pshermes, model}`. Nothing is written per model, so a
-  registry edit changes native bytes only when the provider declaration or a default changes.
+  `agent-default-model {provider: pshermes, model}`. Pi's row also names the current default
+  model, because its CLI refuses `--provider pshermes` for a provider row that declares no
+  model (amendment in ADR-0147, measured against Pi 1.6.1). Nothing else is written per
+  model, so a registry edit changes native bytes only when the provider declaration or a
+  default changes.
 - **Addresses are stable.** The Local Provider binds the port declared in
   `providers.pshermes.baseUrl`, so a native row never points at a dead port after a provider
   restart (`34cd165`, `packages/pshermes/test/port.test.js`).

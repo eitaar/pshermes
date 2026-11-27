@@ -1,15 +1,16 @@
-// Opt-in acceptance: does real Pi accept a models.json provider row that declares NO models?
+// Opt-in acceptance: does real Pi accept a loopback provider row whose only model is the default?
 //
-// ADR-0147/P1 promises that a harness on the loopback needs one provider row and nothing
-// per-model. `pi.mjs` cannot show that: it publishes the provider programmatically and passes
-// `modelsPath: null`. This probe prepares a real zero-model registry through the projection,
-// launches real Pi against the generated models.json, and requires the live upstream catalog to
-// appear and to serve a turn.
+// ADR-0147/P1 promised one provider row and nothing per-model. Measured against the real CLI, that
+// is not possible: Pi drops a provider row that declares no models and refuses `--provider pshermes`
+// with `Unknown provider`, so the row now carries exactly the harness default. `pi.mjs` cannot show
+// any of it: it publishes the provider programmatically and passes `modelsPath: null`. This probe
+// prepares a real registry through the projection, launches real Pi against the generated
+// models.json, and requires the live upstream catalog to appear and serve a turn.
 //
 // Verified 2026-11-26 against Pi 1.6.1: the row is accepted, Pi resolves the `$LOCAL_INFERENCE`
 // reference from the environment, `pi-local-models.js` fetches the live catalog on Pi's network
 // refresh pass (`modelRuntime.refresh({ allowNetwork: true })` — `getAvailable` alone is cache-only),
-// and the undeclared model serves a turn.
+// and a model the row never declared serves a turn.
 //
 // Everything is disposable: temp roots, one temp fixture server, no existing Host or Pi profile.
 // Usage: node probes/pi-zero-models.mjs <path-to-pi-cli.js>
@@ -95,14 +96,14 @@ assert.deepEqual(plan.entries.pi, [], 'a zero-model registry must project no Pi 
 const modelsPath = join(pi, 'models.json')
 await publishModelConfiguration(plan)
 
-// The one native write Pi receives: a provider row, and no model rows.
+// The one native write Pi receives: a provider row whose only model is the default.
 const written = JSON.parse(await readFile(modelsPath, 'utf8'))
 const row = written.providers.pshermes
 assert.ok(row, 'Pi received no pshermes provider row')
 assert.equal(row.baseUrl, baseUrl)
 assert.equal(row.api, 'openai-responses')
 assert.equal(row.apiKey, '$LOCAL_INFERENCE')
-assert.deepEqual(row.models ?? [], [], 'Pi must receive no per-model rows')
+assert.deepEqual(row.models, [{ id: MODEL }], 'Pi must receive only the default row: its CLI drops a provider that declares none')
 const piSettings = JSON.parse(await readFile(join(pi, 'settings.json'), 'utf8'))
 assert.equal(piSettings.defaultProvider, 'pshermes')
 assert.equal(piSettings.defaultModel, MODEL)
