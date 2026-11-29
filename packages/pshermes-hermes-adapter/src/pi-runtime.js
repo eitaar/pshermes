@@ -216,7 +216,15 @@ export function createPiRuntime(ctx, config, deps, emit) {
         if (levels) config.efforts = levels
       }
       if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
-      await bindEffortModel(effort)
+      // The child starts on the published row, which names one protocol for every model; the
+      // refresh replaces the provider's descriptor, not the model this session already holds. So a
+      // model that speaks another protocol keeps the wrong one until it is rebound here, whatever
+      // its thinking level is.
+      if (localModel()) {
+        await client.request('set_model', { provider: route().provider, modelId: route().model })
+        state = await client.request('get_state')
+        verifyState(state)
+      }
       await client.request('set_thinking_level', { level: effort })
       state = await client.request('get_state')
       if (state.thinkingLevel !== effort) throw new Error('Pi did not preserve the thinking level')

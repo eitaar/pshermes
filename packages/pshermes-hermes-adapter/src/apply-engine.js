@@ -38,6 +38,9 @@ export function createApplyEngine({ directory, snapshot, deps }) {
     isIdle: () => deps.isIdle(),
     isApplying: () => applying,
     async requestApply() {
+      // A second apply would publish over the first and clear its admission window while that one
+      // is still restarting the backend, re-admitting a prompt the restart would then kill.
+      if (applying) return { ok: false, error: applyRunningError }
       applying = true
       let committed = false
       try {

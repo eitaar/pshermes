@@ -64,6 +64,21 @@ test('an apply is in progress for every step that could restart the backend', as
   assert.equal(engine.isApplying(), false, 'the window closes with the apply')
 })
 
+test('a second apply is refused while the first still owns the window', async t => {
+  let release
+  const gate = new Promise(done => { release = done })
+  const f = await fixture(t, { publish: async () => { await gate } })
+  const first = f.engine.requestApply()
+  await new Promise(done => setImmediate(done))
+  // Without the guard both would publish, and whichever finished first would reopen admission
+  // while the other still restarts the backend.
+  assert.deepEqual(await f.engine.requestApply(), { ok: false, error: 'Configuration apply is already running' })
+  assert.equal(f.engine.isApplying(), true)
+  release()
+  assert.equal((await first).ok, true)
+  assert.equal(f.engine.isApplying(), false)
+})
+
 test('a refused apply leaves no in-progress window behind', async t => {
   let engine
   const f = await fixture(t, { isIdle: async () => { engine.isApplying(); return false } })
