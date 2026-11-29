@@ -41,13 +41,15 @@ export async function registerLocalSender(ctx, { entries, inferenceKey }, readLi
   ])
   const protocols = { 'openai-responses': responses.openAIResponsesApi(), 'openai-completions': completions.openAICompletionsApi() }
   const defaults = Config({ providers: { pshermes: {} } }).providers.get().pshermes
-  const known = new Map(entries.map(entry => [entry.model, entry]))
+  // Keyed by the catalog id the listing uses: a declaration names its wire model separately, and
+  // matching on that name left every override unused.
+  const known = new Map(entries.map(entry => [entry.id, entry]))
   // One sender per picker group; every group shares this loopback endpoint and key.
   const profilesFor = new Map()
   const fixedFor = id => {
     if (profilesFor.has(id)) return profilesFor.get(id)
     const fixed = { ...defaults, provider: id, displayName: id === provider ? 'openai' : localProviderName(id), modelErrors: new Map(),
-      configuredMaxTokens: new Map(id === provider ? entries.map(entry => [entry.model, entry.capabilities.maxTokens]) : []),
+      configuredMaxTokens: new Map(id === provider ? entries.map(entry => [entry.id, entry.capabilities.maxTokens]) : []),
       imageOffloadCountQuantum: Math.min(10, defaults.maxRequestImages),
       retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, id),
     }

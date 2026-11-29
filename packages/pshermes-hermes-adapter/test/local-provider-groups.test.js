@@ -33,6 +33,26 @@ test('the native dsh adapter exposes all six declared Chat Completions efforts',
   assert.equal((await adapter.resolveModel('pshermes-cmdc', 'cmdc/plain')).reasoning, undefined)
 })
 
+test('a declared capability override reaches dsh under its catalog id', { skip: !process.env.PSHERMES_DSH_ENTRY }, async t => {
+  const cleanup = []
+  t.after(() => cleanup.reverse().forEach(dispose => dispose()))
+  let adapter
+  const ctx = {
+    llm: { registerAdapter(_ids, value) { adapter = value; return Object.assign(() => {}, { replace() {} }) } },
+    effect(fn) { cleanup.push(fn()) }, emit() {},
+  }
+  // The declaration names the wire model separately; the listing only ever uses the catalog id.
+  const entries = [{ id: 'cmdc/large', model: 'large', capabilities: { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 },
+    reasoning: { off: null }, definition: { api: 'openai-completions' } }]
+  const refresh = await registerLocalSender(ctx, { entries, inferenceKey: 'fixture-key' }, async () => ({
+    baseURL: 'http://127.0.0.1:1/v1', data: [{ id: 'cmdc/large', supported_endpoints: ['/v1/chat/completions'] }],
+  }), process.env.PSHERMES_DSH_ENTRY)
+  await refresh()
+  const resolved = await adapter.resolveModel('pshermes-cmdc', 'cmdc/large')
+  assert.deepEqual(resolved.inputModalities, ['text', 'image'])
+  assert.equal(resolved.context.contextWindow, 200000)
+})
+
 test('owned Pi/Hermes catalogs group by connection while the harness keeps its native provider', () => {
   assert.equal(ownedGroup('pshermes', 'cmdc/gpt-5'), 'pshermes-cmdc')
   assert.equal(ownedGroup('pshermes', 'plan@reg1/org/m'), 'pshermes')

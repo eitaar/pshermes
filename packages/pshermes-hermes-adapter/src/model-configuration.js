@@ -311,7 +311,10 @@ export async function prepareModelConfiguration(requested) {
   // The loopback route is declared by the provider, not by any of its models: an install on the
   // local provider lists connections and lets the live catalog supply the rest.
   const localProvider = registry.providers[LOOPBACK_PROVIDER]
-  const localEntries = entries.dsh.filter(entry => entry.provider === LOOPBACK_PROVIDER)
+  // A declared capability override never names the loopback row itself: it is declared on the
+  // upstream provider while the catalog serves it under its own id, so every entry travels and the
+  // sender matches them by that id.
+  const localEntries = entries.dsh
   let localDsh
   if (adapterConfig.localProviderDirectory !== undefined && localProvider !== undefined) {
     if (!LOCAL.test(localProvider.baseUrl)

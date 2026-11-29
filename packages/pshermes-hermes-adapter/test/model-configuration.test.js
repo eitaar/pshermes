@@ -490,4 +490,8 @@ test('a declared ChatGPT route projects no native reference to the managed acces
   assert.deepEqual(Object.keys(parse(output(plan, 'config.yaml')).providers).sort(), ['local', 'pshermes', 'pshermes-chat'])
   assert.deepEqual(parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'agent-default-model').config,
     { provider: 'pshermes', model: 'openai/sol' })
+  // The declaration is what carries capabilities into dsh's live catalog, so it must travel even
+  // though it names the upstream provider rather than the loopback row.
+  assert.ok(plan.localDsh.entries.some(entry => entry.id === 'openai/sol'),
+    'the declared override reaches the dsh catalog under its id')
 })
