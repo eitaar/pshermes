@@ -36,7 +36,7 @@ export async function startPi({ cwd, sessionId, sessionFile, modelRoute, onUI, o
   // which used to be discarded. Keep a bounded, redacted tail for the refusal.
   let stderrTail = ''
   child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4000) })
-  const client = connectPi(child, { onUI, onExit, onContext })
+  const client = connectPi(child, { onUI, onExit, onContext, exitReason: () => stderrTail })
   try {
     await Promise.resolve()
     return client
@@ -93,7 +93,16 @@ export async function resolvePiCli({ cliPath, roots }) {
   throw new Error('Pi adapter requires an installed Pi RPC release of 1.4.0 or newer')
 }
 
-export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext = () => {}, timeoutMs = 90_000 } = {}) {
+/** A bounded, credential-free excerpt of a dying child's stderr for its own refusal. */
+export function exitExcerpt(stderr) {
+  const lines = String(stderr ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-3)
+  if (lines.length === 0) return ''
+  const masked = [...new Set(lines)].join(' / ').replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '<redacted>')
+  return `: ${masked.slice(0, 400)}`
+}
+
+export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext = () => {}, timeoutMs = 90_000,
+  exitReason = () => '' } = {}) {
   const pending = new Map()
   const listeners = new Set()
   let fragments = []
@@ -135,7 +144,9 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
       && row.levels.every(level => ['minimal','low','medium','high','xhigh','max'].includes(level))))) request.resolve(message.models)
     else request.reject(new Error('Pi local catalog unavailable'))
   })
-  child.on('exit', () => fail(new Error('Pi process exited; outcome may be unknown, no resend')))
+  // The child's own last words are the only explanation of an unexplained exit, so the refusal
+  // carries them; they never reach a log, and anything key-shaped is masked first.
+  child.on('exit', () => fail(new Error(`Pi process exited; outcome may be unknown, no resend${exitExcerpt(exitReason())}`)))
   // Drain without logging: extension/provider diagnostics can contain secrets.
   child.stderr.resume()
   child.stdout.setEncoding('utf8')

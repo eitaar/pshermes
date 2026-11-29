@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
-import { connectPi } from '../src/pi-rpc.js'
+import { connectPi, exitExcerpt } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
 
@@ -1649,4 +1649,23 @@ test('inherited Pi recovery blocks apply when the live-client getter throws', as
   await checkApply(false)
   await assert.rejects(h.runtime.discard(), /previous Pi child exit cannot be verified/)
   assert.equal(h.starts(), 0)
+})
+
+test('an unexplained Pi exit carries the last words of the child, never a credential', async () => {
+  assert.equal(exitExcerpt(''), '')
+  assert.equal(exitExcerpt('  \n\n'), '')
+  assert.equal(exitExcerpt('Error: Unknown provider "work".\n'), ': Error: Unknown provider "work".')
+  // Only the last three lines, so a long stack cannot bury the cause.
+  assert.equal(exitExcerpt('one\ntwo\nthree\nfour'), ': two / three / four')
+  const key = 'sk-' + 'a'.repeat(40)
+  assert.equal(exitExcerpt(`auth ${key}`), ': auth <redacted>')
+
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  child.stdin = new Writable({ write(_data, _encoding, callback) { callback() } })
+  child.kill = () => child.emit('exit', 1)
+  const client = connectPi(child, { exitReason: () => 'Error: Unknown provider "work".' })
+  const pending = client.request('get_state')
+  child.emit('exit', 1)
+  await assert.rejects(pending, /no resend: Error: Unknown provider "work"\./)
 })
