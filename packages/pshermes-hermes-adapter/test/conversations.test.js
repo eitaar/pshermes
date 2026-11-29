@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../src/conversations.js'
 
-async function host({ saved = [], failMount = false, missing = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
+async function host({ saved = [], failMount = false, missing = [], unreadable = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
   harness = 'hermes', defaultEntry, beforePublish, deleting = [], getCatalog, getSessionCatalog, getDefaultEntry,
   isLocal = () => false } = {}) {
   const routes = new Map()
@@ -20,7 +20,10 @@ async function host({ saved = [], failMount = false, missing = [], readSettings 
       await beforePublish?.(options)
       return { dispose: async () => released.push(options.sessionId) }
     } },
-    sessionPersistence: { stat: async id => !missing.includes(id) },
+    sessionPersistence: { stat: async id => {
+      if (unreadable.includes(id)) throw new Error(`stored log is corrupt: ${id}`)
+      return !missing.includes(id)
+    } },
     workspaceRegistry: { get: id => id === 'workspace-a' ? { path: '/workspace-a' } : undefined },
     connection: { fetch: { register(route) { routes.set(route.path, route); return async () => { routes.delete(route.path) } } } },
     effect: setup => { disposers.push(setup()) },
@@ -53,6 +56,13 @@ test('a loopback Hermes view keeps the custom namespace the harness itself reads
   const h = await host({ catalog, isLocal: () => true })
   assert.equal((await h.post({ model: 'solar' })).status, 201)
   assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'solar', provider: 'custom:pshermes' })
+})
+
+test('one unreadable view is reported and skipped instead of blocking the whole harness', async () => {
+  const h = await host({ saved: [['corrupt', { cwd: '/work' }], ['good', { cwd: '/work' }]], unreadable: ['corrupt'] })
+  assert.deepEqual(h.mounted, ['good'])
+  assert.equal(h.warnings[0]?.[0], 'Could not read %s view %s: %s')
+  assert.equal(h.warnings[0]?.[2], 'corrupt')
 })
 
 test('pending Pi deletion is not restored and its publication can be released exactly once', async () => {

@@ -46,7 +46,17 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     }
   }
   for (const [sessionId, view] of mappings.views()) {
-    if (sessionId === config.sessionId || mappings.deletion?.(sessionId) || !await ctx.sessionPersistence.stat(sessionId)) continue
+    if (sessionId === config.sessionId || mappings.deletion?.(sessionId)) continue
+    // A log the Host cannot read back — truncated by a crash, a rejected record — must not keep
+    // the whole harness from mounting. The view keeps its stored history and the owner can still
+    // discard it, so this is reported and skipped; a failure to mount is still the caller's.
+    let present
+    try { present = await ctx.sessionPersistence.stat(sessionId) }
+    catch (error) {
+      ctx.logger('pshermes').warn('Could not read %s view %s: %s', harness, sessionId, error?.message ?? error)
+      continue
+    }
+    if (!present) continue
     try { await attach(sessionId, view.cwd, view.modelRoute) }
     catch (error) {
       if (error.code !== 'ENOENT' || error.syscall !== 'realpath') throw error
