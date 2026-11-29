@@ -692,13 +692,26 @@ window.__ModuleLoader__.load({
               return { ok: true, value: { selected: current } }
             }
             // A different model changes this owned view in place; a refusal keeps its native session.
-            const response = await fetch(`/api/pshermes/${harness}/model`, {
+            const send = confirmExpensive => fetch(`/api/pshermes/${harness}/model`, {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ sessionId, model: entry.model, provider: entry.provider,
-                ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }),
+                ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+                ...(confirmExpensive ? { confirmExpensive: true } : {}) }),
               signal: AbortSignal.timeout(30_000),
             })
-            const result = await response.json()
+            let response = await send(false)
+            let result = await response.json()
+            // Hermes asks before it will run an expensive model. The answer is the owner's, so the
+            // refusal becomes a question and only an approval is resubmitted as a confirmation.
+            if (response.status === 409 && result.confirmRequired === true) {
+              const approved = typeof window.confirm === 'function'
+                && window.confirm(`${result.error ?? ''}
+
+${entry.model} に切り替えますか？`)
+              if (!approved) throw new Error(result.error ?? 'モデルを変更できませんでした')
+              response = await send(true)
+              result = await response.json()
+            }
             // 503 carries `reason` for diagnosis; the owner cannot act on a refusal it cannot read.
             if (!response.ok) throw new Error(result.error === undefined ? 'モデルを変更できませんでした'
               : [result.error, result.reason].filter(part => typeof part === 'string' && part).join(' — '))

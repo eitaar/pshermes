@@ -28,7 +28,7 @@ async function load(harness = {}, fetch) {
   let refreshes = 0
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
-    window: { __ModuleLoader__: { load: value => { entry = value } } },
+    window: { __ModuleLoader__: { load: value => { entry = value } }, ...(harness.confirm === undefined ? {} : { confirm: harness.confirm }) },
     fetch, AbortSignal, AbortController, setTimeout: harness.setTimeout ?? setTimeout, clearTimeout, console, CSS: { escape: value => value },
     document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { append() {} } },
   })
@@ -580,6 +580,49 @@ test('composer model selection surfaces the server reason behind a 503', async (
   // Both halves reach the owner: the fixed copy, and the reason this one failed.
   assert.match(result.error.message, /Could not confirm the hermes model/)
   assert.match(result.error.message, /Hermes model change was not confirmed/)
+  h.dispose()
+})
+
+// Hermes refuses an expensive model until the owner says so, and the client is the only place that
+// can ask: without this the picker offered a model that could never be selected.
+for (const [approve, expected, ok] of [[true, 2, true], [false, 1, false]]) test(`composer model selection ${approve ? 'resubmits an expensive model once approved' : 'stops at the owners refusal'}`, async () => {
+  const id = 'session-pshermes-hermes-owned'
+  const calls = []
+  const asked = []
+  const directory = {
+    catalog: { load: async () => {}, reasoningFor: () => undefined,
+      store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
+    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    store: { update() {} }, async load() { await this.catalog.load() },
+  }
+  const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
+    directories: { [id]: directory }, workspaces: [{ workspaceId: 'work', sessionIds: [id] }],
+    confirm: message => { asked.push(message); return approve } },
+  async (url, options) => {
+    calls.push({ url, body: options?.body && JSON.parse(options.body) })
+    if (url.split('?')[0] === '/api/pshermes/hermes/models') return Response.json({ models: [
+      { model: 'solar', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+      { model: 'luna', harness: 'hermes', provider: 'nous', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+    ] })
+    if (url.includes('/settings?')) return Response.json({ status: 'ready', model: 'solar', reasoningEffort: 'high' })
+    if (url === '/api/pshermes/hermes/model') {
+      const body = JSON.parse(options.body)
+      if (body.confirmExpensive !== true) {
+        return Response.json({ error: 'This model is expensive', confirmRequired: true }, { status: 409 })
+      }
+      return Response.json({ selected: { model: 'luna', provider: 'nous' } })
+    }
+    throw new Error(`Unexpected request ${url}`)
+  })
+  h.modelDirectories.directoryFor(id)
+  await directory.catalog.load()
+  const result = await directory.sessions.selectModel({ sessionId: id, model: 'luna', provider: 'nous' })
+  assert.equal(result.ok, ok)
+  const posted = calls.filter(entry => entry.url === '/api/pshermes/hermes/model')
+  assert.equal(posted.length, expected)
+  assert.equal(asked.length, 1, 'the owner is asked exactly once')
+  assert.match(asked[0], /expensive/)
+  assert.equal(posted.at(-1).body.confirmExpensive, approve ? true : undefined)
   h.dispose()
 })
 
