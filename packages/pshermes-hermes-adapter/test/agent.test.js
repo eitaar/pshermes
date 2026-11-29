@@ -50,6 +50,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
       if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id,
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
       if (method === 'session.compress') {
+        overrides.onCompress?.()
         if (overrides.rejectCompress) throw new Error('compression refused')
         shared.compressed = (shared.compressed ?? 0) + 1
         return { compressed: true }
@@ -1322,6 +1323,32 @@ test('compaction on a fresh view compresses the owned conversation, not an undef
     assert.equal(compressed.length, 1)
     assert.equal(typeof compressed[0].params.session_id, 'string')
     assert.ok(compressed[0].params.session_id, 'the live native id, not undefined')
+  } finally { await h.dispose() }
+})
+
+test('compaction marks the view unknown-outcome until the new fingerprint is committed', async () => {
+  // A Host that dies between the rewrite and the saved fingerprint leaves a view that can neither
+  // send nor be discarded, so the marker has to exist before the native rewrite starts.
+  let during
+  const h = await host(undefined, { onCompress: () => { during = structuredClone(h?.shared.mapping.get(sessionId)) } })
+  try {
+    await h.agent.followup(message('first'))
+    await tick()
+    h.complete('done')
+    await h.agent.whenIdle()
+    // The hook runs before the marker is observable through the closure below, so read it late.
+    during = undefined
+    await h.compact()
+    assert.equal(during?.pending, true, 'the marker exists while the rewrite runs')
+    assert.equal(h.shared.mapping.get(sessionId).pending, false, 'and is cleared once the fingerprint is saved')
+  } finally { await h.dispose() }
+})
+
+test('a refused compaction clears the unknown-outcome marker', async () => {
+  const h = await host(undefined, { rejectCompress: true })
+  try {
+    await assert.rejects(h.compact(), /compression refused/)
+    assert.equal(h.shared.mapping.get(sessionId)?.pending, false, 'nothing was rewritten, so nothing is unknown')
   } finally { await h.dispose() }
 })
 

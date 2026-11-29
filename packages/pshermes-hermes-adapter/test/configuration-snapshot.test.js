@@ -63,6 +63,22 @@ for (const modelRoute of [false, '', 0]) {
   })
 }
 
+// A loopback install serves models by their catalog offering id, so a declaration whose wire name
+// differs must not become the model a new conversation starts on: the harness would be asked for a
+// model its own projection never declared.
+test('a loopback default names the catalog offering, never the declared wire name', () => {
+  const prepared = { ...configuration('A'), localDsh: { directory: '/dsh', inferenceKey: 'key' } }
+  const current = createConfigurationSnapshot(prepared).current
+  // The fixture's Pi default is 'chat-A', declared with the wire model 'chat-model-A'.
+  assert.deepEqual(current.defaultEntryFor('pi'), { model: 'chat-A', provider: 'pshermes' })
+  assert.deepEqual(current.defaultEntryFor('hermes'), { model: 'key-A', provider: 'custom:pshermes' })
+})
+
+test('an install without a loopback row keeps the declared wire identity', () => {
+  const current = createConfigurationSnapshot(configuration('A')).current
+  assert.deepEqual(current.defaultEntryFor('pi'), { model: 'chat-model-A', provider: 'chat-pi' })
+})
+
 for (const harness of ['hermes', 'pi', 'dsh']) {
   test(`legacy configuration entriesFor(${harness}) is undefined`, () => {
     assert.equal(createConfigurationSnapshot(undefined).current.entriesFor(harness), undefined)

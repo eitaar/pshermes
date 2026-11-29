@@ -544,11 +544,25 @@ export function createRuntime(ctx, config, deps, emit) {
         if (historyFingerprint(await history(connected)) !== mappings?.get(sessionId)?.fingerprint) {
           throw new Error('Hermes canonical history changed; view reconciliation required before compaction')
         }
-        const result = await connected.request('session.compress', { session_id: nativeSessionId })
-        // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
-        const fingerprint = historyFingerprint(await history(connected))
-        await mappings.update(sessionId, current => ({ ...current, fingerprint }))
-        return { compacted: true, ...(result ?? {}) }
+        // Compression rewrites native history. A Host that dies between the rewrite and the saved
+        // fingerprint would leave a view that can neither send nor be discarded, so the
+        // unknown-outcome marker is set first and cleared only by a committed fingerprint.
+        await mappings.update(sessionId, current => ({ ...current, pending: true }))
+        const commit = async () => {
+          // Written after prepare(), so a mapping it created is not overwritten by the pre-start one.
+          const fingerprint = historyFingerprint(await history(connected))
+          await mappings.update(sessionId, current => ({ ...current, fingerprint, pending: false }))
+        }
+        try {
+          const result = await connected.request('session.compress', { session_id: nativeSessionId })
+          await commit()
+          return { compacted: true, ...(result ?? {}) }
+        } catch (error) {
+          // Whether or not the rewrite landed, the fingerprint has to follow what is on disk; when
+          // even that cannot be read the marker stays and the owner has the discard route.
+          try { await commit() } catch { /* recovery is the owner's decision, not an assumption */ }
+          throw error
+        }
       } finally { running = false }
     },
     /** Owner-declared abandonment: never native proof that the prompt was undelivered. */

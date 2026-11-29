@@ -10,11 +10,15 @@ export function createConfigurationSnapshot(initial) {
     entriesFor: harness => prepared?.entries[harness],
     catalogFor: harness => entryCatalog(prepared?.entries[harness], harness),
     defaultEntryFor(harness) {
+      // A loopback install serves every model under its catalog id, which is the name the projected
+      // default uses; a declared entry contributes capabilities and efforts, never the wire name.
+      // Returning the wire name here would start a harness on a model its own projection never
+      // declared.
+      if (prepared?.localDsh !== undefined) {
+        return { model: prepared.registry.defaults[harness], provider: localNativeProvider(harness) }
+      }
       const entry = prepared?.entries[harness].find(entry => entry.id === prepared.registry.defaults[harness])
-      if (entry !== undefined) return { model: entry.model, provider: entry.provider }
-      // No declared model for this harness: the loopback row serves the name from its catalog.
-      return prepared?.localDsh === undefined ? undefined
-        : { model: prepared.registry.defaults[harness], provider: localNativeProvider(harness) }
+      return entry === undefined ? undefined : { model: entry.model, provider: entry.provider }
     },
     piEnvironment: prepared?.environments.pi ?? {},
     hermesEnvironment: prepared?.environments.hermes ?? {},
