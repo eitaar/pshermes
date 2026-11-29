@@ -69,7 +69,7 @@ await writeFile(join(central, 'models.yml'), stringify({
   providers: { pshermes: { baseUrl: `http://127.0.0.1:43210/v1`, api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
     work: { baseUrl: 'http://127.0.0.1:43211/v1', api: 'openai-responses', apiKeyEnv: 'WORK_KEY' } },
   models: { [MODEL]: { provider: 'work', model: MODEL,
-    capabilities: { input: ['text'], contextWindow: 32000, maxTokens: 2048, reasoning: ['low', 'medium', 'high'] } } },
+    capabilities: { input: ['text'], contextWindow: 200000, maxTokens: 16384, reasoning: ['low', 'medium', 'high'] } } },
   defaults: { pi: MODEL, hermes: MODEL, dsh: MODEL },
   runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: patchFile } },
 }))
@@ -129,7 +129,7 @@ if (created.status === 201) {
       payload: { args: { request: { requestId: 'seed', sessionId, mode: 'queue',
         content: [{ type: 'text', text: 'ループバック経由で挨拶して' }] } } } }) })
   console.log('prompt', prompted.status)
-  await new Promise(done => setTimeout(done, 4000))
+  await new Promise(done => setTimeout(done, 6000))
   const settings = await (await fetch(`${base}/api/pshermes/pi/settings?sessionId=${sessionId}`, { headers: { cookie } })).json()
   console.log('pi settings', settings.status, settings.startFailure ?? '')
   const picker = await (await fetch(`${base}/api/pshermes/pi/models?sessionId=${sessionId}`, { headers: { cookie } })).text()
