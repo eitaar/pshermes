@@ -115,6 +115,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
     }
   }
   const localModel = () => config.pi?.localModels && route()?.provider === 'pshermes'
+  const declaredCapabilities = () => config.pi?.capabilities === undefined ? {} : { capabilities: config.pi.capabilities }
   const bindEffortModel = async effort => {
     // Catalog refresh replaces the descriptor, not the model held by the active Pi session.
     if (localModel() && effort !== 'off' && state.model.thinkingLevelMap?.[effort] == null) {
@@ -206,7 +207,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
       // only source; a model without reasoning levels still accepts the one Pi always has.
       let rows
       const liveRows = async () => {
-        rows ??= await client.request('pshermes/pi-models', { refresh: true })
+        // The declarations travel with every catalog read: the child keeps no plan of its own, so a
+        // refresh without them rebuilds the bootstrap descriptor's generic limits.
+        rows ??= await client.request('pshermes/pi-models', { refresh: true, ...declaredCapabilities() })
         return rows
       }
       const liveLevels = async () => (await liveRows())?.find(row => row.id === route().model)?.levels
@@ -286,7 +289,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!config.pi?.localModels || status !== 'ready' || disposed || mappings.deletion?.(id)) return
       const child = client
       const request = 'pshermes/pi-models'
-      const declared = config.pi?.capabilities === undefined ? {} : { capabilities: config.pi.capabilities }
+      const declared = declaredCapabilities()
       if (!refresh) return child.request(request, declared)
       return child.request(request, { ...declared, refresh: !running && !recoveryRequired && !mappings.get(id)?.pending })
     },

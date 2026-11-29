@@ -463,6 +463,23 @@ test('a declared local default refreshes the catalog before rebinding its model'
   } finally { h.runtime.dispose() }
 })
 
+test('the startup catalog read carries the declared capabilities with it', async () => {
+  // The child keeps no plan of its own, so a refresh without the declarations rebuilds the generic
+  // limits and startup binds them for the first turn.
+  const h = host(undefined, { pi: { localModels: true, capabilities: { glm: { contextWindow: 32000, maxTokens: 2048 } } },
+    config: { modelRoute: { model: 'glm', provider: 'pshermes', reasoningEffort: 'off' } } })
+  const seen = []
+  const request = h.client.request.bind(h.client)
+  h.client.request = async (type, args) => {
+    if (type === 'pshermes/pi-models') { seen.push(args); return [{ id: 'glm', levels: ['high'] }] }
+    return request(type, args)
+  }
+  try {
+    await h.runtime.start()
+    assert.deepEqual(seen[0]?.capabilities, { glm: { contextWindow: 32000, maxTokens: 2048 } })
+  } finally { h.runtime.dispose() }
+})
+
 test('a live-only default takes its first effort from the catalog, not from a mounted entry', async () => {
   // An install with no declared models mounts no effort list, so a startup that only looked at the
   // mount would refuse to start: the catalog is what says which levels this model accepts.
