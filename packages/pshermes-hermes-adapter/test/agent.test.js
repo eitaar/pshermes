@@ -64,6 +64,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
       if (method === 'config.set') {
         if (params.key === 'reasoning' && overrides.rejectReasoningSet) throw new Error('reasoning setter refused')
         if (params.key === 'model') {
+          overrides.onModelSwitch?.()
           if (overrides.modelConfirmRequired) return { value: params.value, confirm_required: true, confirm_message: 'This model is expensive' }
           if (overrides.deferModelSwitch) return { value: params.value, deferred: true }
           // An explicit provider that cannot serve the model is an RPC error, as in the real gateway.
@@ -914,6 +915,28 @@ test('a Hermes model change is applied session-scoped, verified and persisted on
     assert.equal(set.params.confirm_expensive_model, false)
     assert.equal(h.shared.modelRoute.model, 'other')
     assert.equal((await h.readSettings()).model, 'other', 'the view reports the model it now runs')
+  } finally { await h.dispose() }
+})
+
+test('a model switch marks the view unknown-outcome until the new fingerprint is committed', async () => {
+  // A Host lost between the native switch and the saved fingerprint would otherwise leave a view
+  // that can neither send nor be discarded; the marker keeps the discard route reachable.
+  let during
+  const h = await host(undefined, { onModelSwitch: () => { during = structuredClone(h?.shared.mapping.get(sessionId)) } })
+  try {
+    await h.readSettings()
+    await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
+    assert.equal(during?.pending, true, 'the marker exists while the switch runs')
+    assert.equal(h.shared.mapping.get(sessionId).pending, false, 'and is cleared by the committed fingerprint')
+  } finally { await h.dispose() }
+})
+
+test('a refused model switch leaves no unknown-outcome marker behind', async () => {
+  const h = await host(undefined, { modelConfirmRequired: true })
+  try {
+    await h.readSettings()
+    await assert.rejects(h.setModel({ model: 'other', provider: 'p', efforts: ['high'] }), /expensive/i)
+    assert.equal(h.shared.mapping.get(sessionId)?.pending, false, 'nothing reached Hermes, so nothing is unknown')
   } finally { await h.dispose() }
 })
 

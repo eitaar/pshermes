@@ -630,6 +630,10 @@ export function createRuntime(ctx, config, deps, emit) {
         // Snapshot the model this session runs BEFORE the switch: a session.info arriving during the
         // config.set await would otherwise rewrite `settings` and become the baseline the readback compares.
         const previousModel = typeof settings?.model === 'string' && settings.model ? settings.model : undefined
+        // The switch appends a native model-switch marker. A Host lost between it and the saved
+        // fingerprint would leave a view that can neither send nor be discarded, so the switch is
+        // marked unknown-outcome first and cleared by the verified fingerprint.
+        if (saved) await mappings.update(sessionId, current => ({ ...current, pending: true }))
         const reply = await gateway.request('config.set', { key: 'model', session_id: nativeSessionId,
           value: `${model} --provider ${provider} --session`,
           confirm_expensive_model: selection.confirmExpensive === true })
@@ -692,8 +696,16 @@ export function createRuntime(ctx, config, deps, emit) {
             throw new Error('Hermes history changed beyond the model-switch marker; reconciliation required')
           }
         }
-        if (saved) await mappings.update(sessionId, current => ({ ...current, fingerprint: after.fingerprint }))
+        if (saved) await mappings.update(sessionId, current => ({ ...current, fingerprint: after.fingerprint, pending: false }))
         return { ...config.modelRoute }
+      } catch (error) {
+        // An in-process failure leaves nothing unknown: the Host is here to report it, and the view
+        // keeps the model it actually ran. The marker therefore survives only when the process dies
+        // between the native switch and the saved fingerprint -- the case discard exists for.
+        if (mappings?.get(sessionId)?.pending) {
+          try { await mappings.update(sessionId, current => ({ ...current, pending: false })) } catch { /* the marker stays */ }
+        }
+        throw error
       } finally { running = false }
     },
     async setReasoning(effort, levels) {
