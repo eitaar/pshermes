@@ -322,6 +322,13 @@ export async function prepareModelConfiguration(requested) {
       || adapter.getIn(['config', 'localProviderDirectory'], true)?.tag) {
       defect('native.dsh', 'the local pshermes route requires its own loopback provider and a literal absolute localProviderDirectory')
     }
+    // The projected rows are a Responses row plus a Chat Completions companion, and every route is
+    // chosen between those two. A loopback row that speaks Chat Completions itself has no companion,
+    // so a Chat-only model would be routed to a provider that was never written.
+    if (localProvider.api !== 'openai-responses') {
+      defect('providers.pshermes.api', 'the loopback row must speak openai-responses: Chat Completions is served by its pshermes-chat companion, '
+        + 'so declare providers.pshermes = { baseUrl: "http://127.0.0.1:<port>/v1", api: "openai-responses", apiKeyEnv: "LOCAL_INFERENCE" }')
+    }
     localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv] }
     // A loopback install serves every model through its one row, under the catalog's offering id.
     // A declaration adds capabilities and efforts only, so its upstream identity must not reach a

@@ -478,6 +478,15 @@ test('a loopback install normalizes declared overrides to their offering identit
   }
 })
 
+test('a loopback row that speaks Chat Completions itself is refused', async t => {
+  // The projected rows are Responses plus its Chat companion, and every route chooses between
+  // those two; a Chat loopback has no companion, so a Chat-only model would be routed nowhere.
+  const f = await fixture(t)
+  f.registry.providers.pshermes.api = 'openai-completions'
+  await f.save()
+  await assert.rejects(prepareModelConfiguration(f.directory), /loopback row must speak openai-responses/)
+})
+
 test('a declared default must name a declared model when the registry declares any', async t => {
   const f = await fixture(t)
   f.registry.defaults.pi = 'example/absent'
