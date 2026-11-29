@@ -247,7 +247,14 @@ export async function apply(ctx, initialConfig = {}) {
       const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === route?.model
         && (snapshot.current.local || entry.provider === route?.provider))
       const piOptions = { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'pi'),
-        get pi() { return config.pi },
+        // Declared capabilities travel to the child with every catalog read: its own rows name only
+        // the default model, so nothing else can tell it what a declared model accepts.
+        get pi() {
+          const capabilities = Object.fromEntries((snapshot.current.entriesFor('pi') ?? [])
+            .filter(entry => entry.capabilities !== undefined)
+            .map(entry => [entry.model, entry.capabilities]))
+          return { ...config.pi, ...(Object.keys(capabilities).length ? { capabilities } : {}) }
+        },
       }
       const handle = await mountAgent(ctx, piOptions,
         { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi })

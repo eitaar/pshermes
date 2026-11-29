@@ -7,8 +7,21 @@ const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '
 const defaults = { input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 16384,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
 
+/** A declaration only overlaps a live descriptor where it is more specific: what the upstream
+ * catalog says about protocols and reasoning stays authoritative. */
+export const declaredDescriptor = (capabilities, base = defaults) => {
+  if (capabilities === null || typeof capabilities !== 'object') return undefined
+  return { ...base,
+    ...(Array.isArray(capabilities.input) ? { input: capabilities.input } : {}),
+    ...(Number.isSafeInteger(capabilities.contextWindow) ? { contextWindow: capabilities.contextWindow } : {}),
+    ...(Number.isSafeInteger(capabilities.maxTokens) ? { maxTokens: capabilities.maxTokens } : {}) }
+}
+
 export default function (pi) {
   let listener
+  // Declared overrides travel with the Host's request: the child cannot read the plan, and the
+  // native rows now name only the default model.
+  let declared = new Map()
   pi.on('session_start', (_event, ctx) => {
     const registry = ctx.modelRegistry
     const source = registry.getProvider(provider)
@@ -37,7 +50,7 @@ export default function (pi) {
           return last
         }
         unique.add(id)
-        const known = configured.get(id)
+        const known = configured.get(id) ?? declaredDescriptor(declared.get(id))
         const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
         if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl,
           ...nativeThinking(levels), ...(siwcName(id) ? { compat: { ...known?.compat, ...planCompat } } : {}) })
@@ -49,6 +62,9 @@ export default function (pi) {
     let refreshing
     listener = async message => {
       if (message?.type !== 'pshermes/pi-models' || typeof message.id !== 'string') return
+      if (message.capabilities !== null && typeof message.capabilities === 'object') {
+        declared = new Map(Object.entries(message.capabilities))
+      }
       let models
       try {
         if (message.refresh && ctx.isIdle()) {

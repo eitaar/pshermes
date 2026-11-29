@@ -60,8 +60,9 @@ test('index mounted Pi options read environment at spawn time rather than mount 
   assert.ok(block, 'Pi mount keeps a dynamic config getter')
   const config = { pi: { environment: { KEY: 'old' } } }
   const route = { model: 'm', provider: 'pshermes' }
-  const options = new Function('options', 'selected', 'allowedEfforts', 'config', 'route', `return (${block})`)(
-    { sessionId: 'pi' }, undefined, () => [], config, route)
+  // The getter also carries the declared capabilities, so the snapshot belongs to its scope.
+  const options = new Function('options', 'selected', 'allowedEfforts', 'config', 'route', 'snapshot', `return (${block})`)(
+    { sessionId: 'pi' }, undefined, () => [], config, route, { current: { entriesFor: () => [] } })
   config.pi = { environment: { KEY: 'fresh' } }
   assert.deepEqual(options.pi.environment, { KEY: 'fresh' })
   // The mount passes the repaired route, never the raw one, or Pi starts on a provider it cannot resolve.

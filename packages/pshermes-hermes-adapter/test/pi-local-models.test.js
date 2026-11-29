@@ -6,6 +6,58 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { piChildArgs } from '../src/pi-rpc.js'
+import { declaredDescriptor } from '../src/pi-local-models.js'
+
+test('the Host supplies declared capabilities over the catalog channel', async t => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ data: [{ id: 'con/b', supported_endpoints: ['/v1/chat/completions'] }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1'
+  const originalOn = process.on, originalSend = process.send
+  let listener
+  process.on = function (name, fn) {
+    if (name === 'message') { listener = fn; return process }
+    return originalOn.call(process, name, fn)
+  }
+  process.send = (_message, done) => done?.()
+  t.after(() => {
+    process.on = originalOn
+    if (originalSend === undefined) delete process.send
+    else process.send = originalSend
+  })
+  let refresh
+  const events = {}
+  const pi = { on: (name, fn) => { events[name] = fn }, registerProvider: (_name, config) => { refresh = config.refreshModels } }
+  const install = (await import(pathToFileURL(resolve(new URL('.', import.meta.url).pathname.slice(1), '../src/pi-local-models.js')).href)).default
+  await install(pi)
+  await events.session_start({}, { modelRegistry: { getProvider: () => ({ baseUrl, getModels: () => [] }),
+    refresh: async () => ({}), getAvailable: () => [] } })
+  t.after(() => events.session_shutdown?.())
+  assert.ok(listener, 'the extension has to answer the catalog channel')
+  // The child never sees the plan, so the declaration arrives with the request.
+  listener({ type: 'pshermes/pi-models', id: 'one', refresh: false,
+    capabilities: { 'con/b': { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 } } })
+  const models = await refresh({ allowNetwork: true, baseUrl, credential: { type: 'api_key', key: 'k' },
+    signal: AbortSignal.timeout(2000) })
+  const declared = models.find(model => model.id === 'con/b')
+  assert.deepEqual(declared.input, ['text', 'image'])
+  assert.equal(declared.contextWindow, 200000)
+  assert.equal(declared.maxTokens, 8192)
+})
+
+test('a declared capability override shapes the live Pi descriptor it belongs to', () => {
+  const base = { input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 16384 }
+  // Only what the declaration knows better than the catalog: limits and modalities, never protocols.
+  assert.deepEqual(declaredDescriptor({ input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 }, base),
+    { input: ['text', 'image'], reasoning: false, contextWindow: 200000, maxTokens: 8192 })
+  assert.deepEqual(declaredDescriptor(undefined, base), undefined)
+  // A declaration without limits keeps the catalog's own figures.
+  assert.deepEqual(declaredDescriptor({ input: ['text'] }, base), { ...base, input: ['text'] })
+})
 
 test('opted-in Pi refresh keeps exact protocols and only retains verified models across temporary listing failures', async t => {
   const args = localModels => piChildArgs({ cli: 'pi', sessionId: 'id', modelRoute: { provider: 'pshermes', model: 'con/a' }, localModels })

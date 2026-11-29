@@ -281,8 +281,9 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (!config.pi?.localModels || status !== 'ready' || disposed || mappings.deletion?.(id)) return
       const child = client
       const request = 'pshermes/pi-models'
-      if (!refresh) return child.request(request)
-      return child.request(request, { refresh: !running && !recoveryRequired && !mappings.get(id)?.pending })
+      const declared = config.pi?.capabilities === undefined ? {} : { capabilities: config.pi.capabilities }
+      if (!refresh) return child.request(request, declared)
+      return child.request(request, { ...declared, refresh: !running && !recoveryRequired && !mappings.get(id)?.pending })
     },
     async prepareDeletion() {
       if (running) throw new Error('Pi work must be inactive before deletion')
