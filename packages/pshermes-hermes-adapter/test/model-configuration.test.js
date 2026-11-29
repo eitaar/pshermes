@@ -440,8 +440,10 @@ test('a loopback install may declare no models and serve its defaults from the l
   const dsh = parse(output(plan, 'cordis.patch.yml'))
   const providers = dsh.find(row => row.id === 'llm-pi-ai').config.providers ?? {}
   assert.deepEqual(Object.keys(providers).filter(id => id.startsWith('pshermes')), [])
+  // The default names the collection the catalog publishes the model in: an API-key offering is
+  // served under its connection-scoped provider, not the SIWC one.
   assert.deepEqual(dsh.find(row => row.id === 'agent-default-model').config,
-    { provider: 'pshermes', model: 'work/a' })
+    { provider: 'pshermes-work', model: 'work/a' })
 
   // The route is recognised without a single projected pshermes model entry.
   assert.equal(plan.localDsh?.directory, f.directory)

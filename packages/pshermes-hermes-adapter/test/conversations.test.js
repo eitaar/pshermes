@@ -58,6 +58,15 @@ test('a loopback Hermes view keeps the custom namespace the harness itself reads
   assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'solar', provider: 'custom:pshermes' })
 })
 
+test('a loopback install creates a conversation on its configured default even with no static entry', async () => {
+  // The live catalog is what supplies these models, so an empty static catalog must not leave the
+  // new conversation without a route: its first prompt would fail with no model to choose.
+  const h = await host({ harness: 'pi', catalog: [], isLocal: () => true,
+    getDefaultEntry: () => ({ model: 'work/chat', provider: 'pshermes' }) })
+  assert.equal((await h.post({})).status, 201)
+  assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'work/chat', provider: 'pshermes' })
+})
+
 test('one unreadable view is reported and skipped instead of blocking the whole harness', async () => {
   const h = await host({ saved: [['corrupt', { cwd: '/work' }], ['good', { cwd: '/work' }]], unreadable: ['corrupt'] })
   assert.deepEqual(h.mounted, ['good'])

@@ -35,6 +35,20 @@ test('discovery lists chatgpt models filtered by visibility', async () => {
   assert.equal(seen[0].init.headers.authorization, 'Bearer token-1')
 })
 
+test('a model advertising no chat protocol keeps an empty endpoint list', async () => {
+  const fetch = async () => ({ ok: true, status: 200, json: async () => ({ data: [
+    { id: 'embed-1', supported_endpoints: ['/v1/embeddings'] },
+    { id: 'both', supported_endpoints: ['/v1/responses', '/v1/chat/completions'] },
+    { id: 'silent' },
+  ] }) })
+  const result = await discoverProviderModels({ provider, apiKey: 'key-1', fetch })
+  // An explicit empty list is a statement ("not speakable"), while an absent one leaves the
+  // caller free to default to chat; the two must not collapse into each other.
+  assert.deepEqual(result.candidates, [{ model: 'embed-1', name: 'embed-1', endpoints: [] },
+    { model: 'both', name: 'both', endpoints: ['/v1/responses', '/v1/chat/completions'] },
+    { model: 'silent', name: 'silent' }])
+})
+
 test('discovery refuses a catalog that echoes the supplied credential', async () => {
   const apiKey = 'sk-live-credential-9f3'
   const keyed = await discoverProviderModels({ provider, apiKey,

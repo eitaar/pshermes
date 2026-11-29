@@ -41,8 +41,11 @@ export async function discoverProviderModels({ provider, apiKey, accessToken, fe
       return refusal('invalid-catalog')
     }
     candidates = body.data.map(model => {
-      const endpoints = ['/v1/responses', '/v1/chat/completions'].filter(path => Array.isArray(model.supported_endpoints) && model.supported_endpoints.includes(path))
-      return { model: model.id, name: model.id, ...(Array.isArray(model.supported_reasoning_levels) ? { levels: catalogLevels(model.supported_reasoning_levels) } : {}), ...(endpoints.length ? { endpoints } : {}) }
+      // An absent list means "unspecified", which the caller defaults to chat; an explicit list that
+      // names no chat protocol must survive as empty so the model is never advertised as speakable.
+      const declared = Array.isArray(model.supported_endpoints)
+      const endpoints = declared ? ['/v1/responses', '/v1/chat/completions'].filter(path => model.supported_endpoints.includes(path)) : undefined
+      return { model: model.id, name: model.id, ...(Array.isArray(model.supported_reasoning_levels) ? { levels: catalogLevels(model.supported_reasoning_levels) } : {}), ...(declared ? { endpoints } : {}) }
     })
   }
   // Any supplied credential, not just the one this request used: a catalog field that echoes either escapes.

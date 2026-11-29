@@ -28,9 +28,12 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   const ambiguous = model => getCatalog().filter(entry => entry.model === model).length > 1
   const defaultRoute = () => {
     const entry = getDefaultEntry()
-    const selected = entry === undefined ? undefined : routeFor(entry.model, entry.provider)
-    // A harness without a configured default keeps whatever its native configuration says.
-    return selected === undefined ? undefined
+    if (entry === undefined) return undefined
+    const selected = routeFor(entry.model, entry.provider)
+    // A loopback install's default need not appear in the static catalog — the live one supplies
+    // it — so the configured route stands on its own rather than leaving the harness with none.
+    return selected === undefined
+      ? { model: entry.model, provider: entry.provider }
       : { model: selected.model, provider: selected.provider, reasoningEffort: selected.reasoning?.efforts[0]?.id }
   }
   const publications = new Map()

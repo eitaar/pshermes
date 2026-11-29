@@ -3,6 +3,7 @@ import { isAbsolute, join, dirname, resolve } from 'node:path'
 import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { stagePrivateFile } from '@pshermes/provider/private-file'
+import { localProvider as catalogProvider } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -374,7 +375,13 @@ export async function prepareModelConfiguration(requested) {
       if (declared === undefined) defect(`defaults.${harness}`, 'default must reference a declared model')
       return [harness, declared]
     }
-    return [harness, { provider: localNativeProvider(harness), model: registry.defaults[harness],
+    // dsh publishes an API-key offering under its connection-scoped collection, while a managed
+    // ChatGPT offering stays in the one pshermes collection its registration scopes; Pi and Hermes
+    // read the single hook pshermes projects for them.
+    const dshProvider = declared?.definition?.auth === 'chatgpt'
+      ? localNativeProvider('dsh') : catalogProvider(registry.defaults.dsh)
+    return [harness, { provider: harness === 'dsh' ? dshProvider : localNativeProvider(harness),
+      model: registry.defaults[harness],
       // The harness talks to the loopback, never to the upstream the model was declared on: only the
       // capabilities and effort levels come from the declaration.
       definition: localProvider, capabilities: declared?.capabilities, reasoning: declared?.reasoning }]
