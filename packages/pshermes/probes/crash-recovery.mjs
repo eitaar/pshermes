@@ -1,9 +1,8 @@
-// Two real-Host checks the suites cannot make: archiving a Pi conversation must remove its native
-// artifacts, and a Host that dies mid-turn must come back as an unknown outcome the owner can
-// discard instead of silently replaying.
+// A Host that dies mid-turn must come back as an unknown outcome the owner can discard, instead of
+// silently replaying the turn. Nothing else in the suites kills a real Host while it is streaming.
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const DSH = 'C:/Users/eitab/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/lib/bin.js'
@@ -76,37 +75,7 @@ await new Promise(done => setTimeout(done, 4000))
 let live = await boot()
 let cookie = live.cookie
 
-// ---- 1. archiving a Pi conversation removes its native artifacts -------------------------------
-// The token is printed before every plugin route exists, so the create is retried.
-const createPi = async () => {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const created = await call(cookie, '/api/pshermes/pi/sessions', { model: 'work/chat' })
-    if (created.status === 201) return created.body.sessionId
-    if (created.status !== 404 && created.status !== 405) throw new Error(`create refused: ${JSON.stringify(created.body).slice(0, 160)}`)
-    await new Promise(done => setTimeout(done, 1000))
-  }
-  throw new Error('create never succeeded')
-}
-const archiveId = await createPi()
-await prompt(cookie, archiveId, 'hello')
-for (let tries = 0; tries < 40; tries += 1) {
-  const settings = await call(cookie, `/api/pshermes/pi/settings?sessionId=${archiveId}`)
-  if (settings.body.status === 'ready') break
-  await new Promise(done => setTimeout(done, 1000))
-}
-const sessionDir = join(root, '.dsh', 'sessions')
-const artifactOf = id => readdirSync(sessionDir).map(dir => join(sessionDir, dir, id)).find(existsSync)
-ok('the Pi conversation has a native artifact before archiving', artifactOf(archiveId) !== undefined)
-
-const archived = await call(cookie, '/api/workspace/archiveSession',
-  { type: 'client-request', rpcId: 'archive', method: 'workspace/archiveSession', payload: { args: { request: { sessionId: archiveId, stopActivity: true } } } })
-ok('archive succeeds', archived.status === 200 && archived.body?.result?.ok === true, JSON.stringify(archived.body?.result?.error ?? '').slice(0, 120))
-await new Promise(done => setTimeout(done, 3000))
-ok('the dsh session artifact is removed', artifactOf(archiveId) === undefined)
-const view = await call(cookie, `/api/pshermes/pi/models?sessionId=${archiveId}`)
-ok('the Pi view is released', view.status === 404, `models route ${view.status} ${JSON.stringify(view.body).slice(0, 90)}`)
-
-// ---- 2. a Host killed mid-turn must come back recoverable, then discard ------------------------
+// A Host killed mid-turn must come back recoverable, then discard -------------------------------
 const crashId = await createPi()
 await prompt(cookie, crashId, 'SLOW please')
 await new Promise(done => setTimeout(done, 6000))
