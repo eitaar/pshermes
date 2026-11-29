@@ -11,7 +11,8 @@ import { declaredDescriptor } from '../src/pi-local-models.js'
 test('the Host supplies declared capabilities over the catalog channel', async t => {
   const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
-      .end(JSON.stringify({ data: [{ id: 'con/b', supported_endpoints: ['/v1/chat/completions'] }] }))
+      .end(JSON.stringify({ data: [{ id: 'con/b', supported_endpoints: ['/v1/chat/completions'] },
+        { id: 'con/c', supported_endpoints: ['/v1/chat/completions'] }] }))
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -34,19 +35,23 @@ test('the Host supplies declared capabilities over the catalog channel', async t
   const pi = { on: (name, fn) => { events[name] = fn }, registerProvider: (_name, config) => { refresh = config.refreshModels } }
   const install = (await import(pathToFileURL(resolve(new URL('.', import.meta.url).pathname.slice(1), '../src/pi-local-models.js')).href)).default
   await install(pi)
-  await events.session_start({}, { modelRegistry: { getProvider: () => ({ baseUrl, getModels: () => [] }),
+  // 'con/b' is the published default: it always has a bootstrap row, so the declaration has to
+  // overlay that row instead of standing in for it.
+  await events.session_start({}, { modelRegistry: { getProvider: () => ({ baseUrl, getModels: () => [{ id: 'con/b' }] }),
     refresh: async () => ({}), getAvailable: () => [] } })
   t.after(() => events.session_shutdown?.())
   assert.ok(listener, 'the extension has to answer the catalog channel')
   // The child never sees the plan, so the declaration arrives with the request.
   listener({ type: 'pshermes/pi-models', id: 'one', refresh: false,
-    capabilities: { 'con/b': { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 } } })
+    capabilities: { 'con/b': { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 },
+      'con/c': { contextWindow: 32000 } } })
   const models = await refresh({ allowNetwork: true, baseUrl, credential: { type: 'api_key', key: 'k' },
     signal: AbortSignal.timeout(2000) })
   const declared = models.find(model => model.id === 'con/b')
-  assert.deepEqual(declared.input, ['text', 'image'])
+  assert.deepEqual(declared.input, ['text', 'image'], 'the default keeps its declared modalities')
   assert.equal(declared.contextWindow, 200000)
   assert.equal(declared.maxTokens, 8192)
+  assert.equal(models.find(model => model.id === 'con/c').contextWindow, 32000, 'a model with no row still reads its declaration')
 })
 
 test('a declared capability override shapes the live Pi descriptor it belongs to', () => {

@@ -50,7 +50,10 @@ export default function (pi) {
           return last
         }
         unique.add(id)
-        const known = configured.get(id) ?? declaredDescriptor(declared.get(id))
+        // The default model always has a bootstrap row, so a declaration has to overlay it rather
+        // than stand in for it, or the published model keeps the generic limits.
+        const configuredRow = configured.get(id)
+        const known = declaredDescriptor(declared.get(id), configuredRow) ?? configuredRow
         const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
         if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl,
           ...nativeThinking(levels), ...(siwcName(id) ? { compat: { ...known?.compat, ...planCompat } } : {}) })

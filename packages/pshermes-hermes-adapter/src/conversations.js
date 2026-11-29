@@ -30,15 +30,19 @@ export async function installConversations(ctx, config, { mappings, mount, readS
   }
   const unavailableCatalog = () => Response.json({ error: 'Model catalog unavailable' }, { status: 503, headers: { 'cache-control': 'no-store' } })
   const ambiguous = model => getCatalog().filter(entry => entry.model === model).length > 1
-  const defaultRoute = () => {
+  const defaultRoute = async () => {
     const entry = getDefaultEntry()
     if (entry === undefined) return undefined
     const selected = routeFor(entry.model, entry.provider)
+    // The row a model is served on follows the protocol it advertises, exactly as the picker and
+    // the explicit-model branches do: naming the Responses row for a Chat-only default sends the
+    // first prompt of a new conversation to an endpoint the model does not speak.
+    const provider = isLocal() ? await nativeRowFor(entry.model) : selected?.provider ?? entry.provider
     // A loopback install's default need not appear in the static catalog — the live one supplies
     // it — so the configured route stands on its own rather than leaving the harness with none.
     return selected === undefined
-      ? { model: entry.model, provider: entry.provider }
-      : { model: selected.model, provider: selected.provider, reasoningEffort: selected.reasoning?.efforts[0]?.id }
+      ? { model: entry.model, provider }
+      : { model: selected.model, provider, reasoningEffort: selected.reasoning?.efforts[0]?.id }
   }
   const publications = new Map()
   const attach = async (sessionId, cwd, modelRoute) => {
@@ -78,7 +82,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     if (modelRoute && !manual) mode = harness === 'pi' ? 'model-pi' : 'model'
     // Both harnesses pin the registry default for a new view: the native config's own
     // default belongs to the user and must not decide what a pshermes conversation talks to.
-    const route = modelRoute ?? defaultRoute()
+    const route = modelRoute ?? await defaultRoute()
     const sessionId = `session-pshermes-${mode}-${randomUUID()}`
     await mappings.rememberView(sessionId, { cwd, ...(route ? { modelRoute: route } : {}) })
     await attach(sessionId, cwd, route)

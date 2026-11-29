@@ -67,6 +67,16 @@ test('a loopback install creates a conversation on its configured default even w
   assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'work/chat', provider: 'pshermes' })
 })
 
+test('a conversation created without a model still lands on the row its default speaks', async () => {
+  // The default path never named a row before: a Chat-only default opened a conversation whose
+  // first prompt was refused as unsupported-endpoint.
+  const h = await host({ catalog: [], isLocal: () => true,
+    getDefaultEntry: () => ({ model: 'work/legacy', provider: 'custom:pshermes' }),
+    nativeProviderFor: async model => model === 'work/legacy' ? 'custom:pshermes-chat' : 'custom:pshermes' })
+  assert.equal((await h.post({})).status, 201)
+  assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'work/legacy', provider: 'custom:pshermes-chat' })
+})
+
 test('a new Hermes conversation is created on the row its model actually speaks', async () => {
   // The picker offers a Chat-Completions-only model under the companion row, so creating the view
   // must not persist the Responses row: the first prompt would be refused as unsupported-endpoint.
