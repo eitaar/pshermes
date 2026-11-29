@@ -51,11 +51,12 @@ for (const modelRoute of [false, '', 0]) {
     const mountSource = source.match(/const mount = (async options => \{[\s\S]*?\n  \})/)
     assert.ok(mountSource, 'index.js must define the Hermes mount closure')
     const mount = new Function('snapshot', 'ctx', 'deps', 'authority', 'handles', 'mountAgent', 'allowedEfforts',
+      'localNativeProvider', 'CHAT_ROW',
       `return (${mountSource[1]})`)(snapshot, {}, {}, undefined, new Map(), async (_ctx, options) => options,
       (selected, harness) => {
         assert.equal(selected, prepared.entries.hermes[0], 'select the registry default entry')
         return allowedEfforts(selected, harness)
-      })
+      }, value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', '-chat')
     const mounted = await mount({ sessionId: 'falsy-route', modelRoute })
     assert.deepEqual(mounted.efforts, ['none', 'high'])
     assert.equal(mounted.modelRoute, modelRoute, 'do not rewrite the caller route')

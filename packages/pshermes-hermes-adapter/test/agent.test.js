@@ -314,6 +314,33 @@ test('registered Agent resumes the same durable Hermes session after Host replac
   await second.dispose()
 })
 
+test('a resumed Hermes turn reports no usage figure instead of the whole session', async () => {
+  const first = await host()
+  first.agent.followup(message('remember me'))
+  await tick()
+  first.complete('done', { model: 'gpt-6-sol', input: 12808, output: 9, total: 12817, calls: 1 })
+  await first.agent.whenIdle()
+  await first.dispose()
+  const second = await host(first.shared)
+  try {
+    second.agent.followup(message('continue'))
+    await tick()
+    // The resumed session already spent 12808 input tokens before this runtime existed, so this
+    // cumulative figure is not this turn's cost and must not be reported as one.
+    second.complete('continued', { model: 'gpt-6-sol', input: 20000, output: 20, total: 20020, calls: 2 })
+    await second.agent.whenIdle()
+    const resumedTurn = second.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.equal('usage' in resumedTurn.data, false, 'an unknown baseline reports nothing')
+    // The count this turn reached is the baseline for the next one, which is then a real delta.
+    second.agent.followup(message('again'))
+    await tick()
+    second.complete('more', { model: 'gpt-6-sol', input: 20100, output: 25, total: 20125, calls: 3 })
+    await second.agent.whenIdle()
+    const nextTurn = second.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.deepEqual(nextTurn.data.usage, { inputTokens: 100, outputTokens: 5 })
+  } finally { await second.dispose() }
+})
+
 test('changed canonical history blocks sending instead of starting a replacement conversation', async () => {
   const first = await host()
   first.agent.followup(message('initial'))

@@ -124,6 +124,9 @@ export function createRuntime(ctx, config, deps, emit) {
   // against this baseline. dsh sums whatever it is given, so forwarding the cumulative value
   // would stack the whole session again on every turn.
   let usageBaseline
+  // A resumed session already spent tokens before this process existed, so its first cumulative
+  // count is not this turn's cost.
+  let resumedSession = false
   let monitor
   let retryMs = 500
   let outage = false
@@ -269,6 +272,7 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         nativeSessionId = resumed.session_id
         nativeStoredId = storedId
+        resumedSession = true
         rememberSettings(resumed.info)
         verifyModel(resumed.info)
         if (historyFingerprint(await history(gateway)) !== saved.fingerprint) {
@@ -448,7 +452,10 @@ export function createRuntime(ctx, config, deps, emit) {
           // Hermes reports session-cumulative usage on message.complete (agent.session_input_tokens
           // and friends). Only the difference belongs on this attempt, and it is labelled a
           // difference because it is not the provider's own per-attempt figure.
-          const delta = turnUsageDelta(reply.usage, usageBaseline)
+          // Without a baseline the cumulative count belongs to the whole session, so a resumed
+          // turn reports no figure instead of claiming the session's history as its own.
+          const delta = usageBaseline === undefined && resumedSession
+            ? undefined : turnUsageDelta(reply.usage, usageBaseline)
           // The cumulative count at the end of this turn is the baseline for the next one, so a
           // resumed runtime compares against what Hermes had already spent.
           if (typeof reply.usage?.input === 'number' && typeof reply.usage?.output === 'number') {
@@ -557,6 +564,7 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         nativeSessionId = resumed.session_id
         nativeStoredId = storedId
+        resumedSession = true
         rememberSettings(resumed.info)
         await closeUnfinishedTurn(ctx, session, sessionId)
         // Adopt the current native history as the baseline so this view can continue; any

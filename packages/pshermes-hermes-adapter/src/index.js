@@ -16,7 +16,7 @@ import { prepareModelConfiguration, localNativeProvider } from './model-configur
 import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
-const grouped = (entry, native) => {
+export const grouped = (entry, native) => {
   const provider = ownedGroup(native, entry.model)
   const slash = entry.model.indexOf('/')
   return { ...entry, provider, nativeProvider: native, providerName: ownedGroupName(native, provider),
@@ -146,8 +146,13 @@ export async function apply(ctx, initialConfig = {}) {
     // A stored route can still name the provider its model was declared on, which a loopback
     // install cannot start; there the harness always talks to its one native row. An absent route
     // still resolves inside the runtime, so the caller's value is passed through unchanged.
+    const localRow = localNativeProvider('hermes')
+    // A route that already names one of this install's own rows is the row Hermes resumed on, so it
+    // is kept: rewriting the Chat Completions companion to the Responses row would make
+    // `verifyModel` reject the resumed session and refuse every later prompt.
     const route = options.modelRoute && snapshot.current.local
-      ? { ...options.modelRoute, provider: localNativeProvider('hermes') }
+      && options.modelRoute.provider !== localRow && options.modelRoute.provider !== localRow + CHAT_ROW
+      ? { ...options.modelRoute, provider: localRow }
       : options.modelRoute
     // A loopback install names its own row on the route while the registry still names the
     // provider each model was declared on, so only the model identifies the entry there.
@@ -196,9 +201,11 @@ export async function apply(ctx, initialConfig = {}) {
       return [...catalog.filter(entry => entry.provider !== namespace),
         ...ids.map(row => {
           const model = row.id ?? row
-          // Hermes speaks one protocol per provider row; a connection's Chat Completions models
-          // are sent through the companion row, never through the Responses default.
-          const native = siwcName(model) ? namespace : namespace + CHAT_ROW
+          // Hermes speaks one protocol per provider row, so the row follows what the model
+          // advertises: a Chat-Completions-only model goes through the companion row, and an
+          // unverified listing falls back to the SIWC test it always used.
+          const chatOnly = Array.isArray(row.endpoints) ? !row.endpoints.includes('/v1/responses') : !siwcName(model)
+          const native = chatOnly ? namespace + CHAT_ROW : namespace
           return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }), native)
         })]
     },

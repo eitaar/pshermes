@@ -7,6 +7,8 @@ import { stringify } from 'yaml'
 import { installDashboardService } from '../src/dashboard-service.js'
 import * as engine from '../src/apply-engine.js'
 import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
+import { grouped } from '../src/index.js'
+import { localPickerEntry, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDshManagedKeys } from '../src/dsh-auth.js'
@@ -31,7 +33,7 @@ async function start(t, directory, overrides = {}, config = {}) {
   // Installed fixtures model an owner who already signed in; P1-3 classifies a missing sign-in as uninitialized.
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
-    localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
+    localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', CHAT_ROW: '-chat', grouped, localPickerEntry, siwcName,
     allowedEfforts: () => ['off'],
     createPiRuntime: () => ({ dispose() {}, start: async () => {} }),
     readinessOf: signedIn, orUndefined, isAbsolute, referencedChatgptProviders,
@@ -115,6 +117,42 @@ for (const [harness, expected] of [['pi', 'pshermes'], ['hermes', 'custom:psherm
     assert.equal(mounts[label].modelRoute.model, 'basic')
   })
 }
+
+// A view that already runs on one of this install's own rows keeps it: rewriting the Chat
+// Completions companion to the Responses row makes Hermes reject the resumed session.
+test('installed hermes view keeps the local companion row its model actually speaks', async t => {
+  const { directory } = await fixture(t)
+  const mounts = {}
+  await start(t, directory, {
+    openMappings: async () => ({ entries: () => [], views: () => [], close() {} }),
+    installConversations: async (_ctx, _config, deps) => {
+      await deps.mount({ sessionId: 'view', modelRoute: { model: 'chat', provider: 'custom:pshermes-chat' } })
+      return { release() {} }
+    },
+    mountAgent: async (_ctx, options, deps) => { mounts[deps.label ?? 'Hermes'] = options; return {} },
+  })
+  assert.equal(mounts.Hermes.modelRoute.provider, 'custom:pshermes-chat')
+  assert.equal(mounts.Hermes.modelRoute.model, 'chat')
+})
+
+// Hermes speaks one protocol per provider row, so the row follows the model's advertised
+// endpoints: an API-key model that only offers Responses must not be sent to the Chat row.
+test('the hermes picker picks the provider row each live model actually speaks', async t => {
+  const { directory } = await fixture(t)
+  const calls = []
+  await start(t, directory, {
+    openMappings: async () => ({ entries: () => [], views: () => [], close() {} }),
+    createHermesLocalModels: () => ({ read: async () => [
+      { id: 'work/responses-only', endpoints: ['/v1/responses'] },
+      { id: 'work/chat-only', endpoints: ['/v1/chat/completions'] },
+    ] }),
+    // The Hermes install runs first; the Pi closure needs a session service this harness omits.
+    installConversations: async (_ctx, _config, deps) => { if (!calls.length) calls.push(await deps.getSessionCatalog('view', true)); return { release() {} } },
+  })
+  const native = model => calls[0].find(entry => entry.model === model)?.nativeProvider
+  assert.equal(native('work/responses-only'), 'custom:pshermes')
+  assert.equal(native('work/chat-only'), 'custom:pshermes-chat')
+})
 
 // A hold refuses streams, not credential resolution. A mixed mount mid-drift therefore still answers
 // whatever dsh asks, so the unadopted projection must not be reachable from the override.

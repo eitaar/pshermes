@@ -16,8 +16,15 @@ export function createHermesLocalModels({ directory, inferenceKey, log }) {
     reading ??= (async () => {
       try {
         const { data } = await readLocalModels(directory, inferenceKey, AbortSignal.timeout(13000))
-        verified = data.map(row => Array.isArray(row.supported_reasoning_levels)
-          ? { id:row.id, levels:catalogLevels(row.supported_reasoning_levels) } : row.id)
+        // The advertised endpoints travel with the row because the picker has to choose the
+        // provider that speaks them; dropping them made every API-key model look like a
+        // Chat Completions model.
+        verified = data.map(row => {
+          const entry = { id: row.id,
+            ...(Array.isArray(row.supported_endpoints) ? { endpoints: row.supported_endpoints } : {}) }
+          return Array.isArray(row.supported_reasoning_levels)
+            ? { ...entry, levels: catalogLevels(row.supported_reasoning_levels) } : entry
+        })
       } catch (error) {
         log?.(`local provider listing failed: ${error?.message ?? error}`)
       }

@@ -33,12 +33,15 @@ test('the Hermes live listing keeps the last verified models across a transient 
   await writeFile(join(directory, '.pshermes-provider-host.json'),
     JSON.stringify({ port: url, key: 'k'.repeat(43) }))
   assert.equal(await listing.read(false), undefined, 'no refresh has verified anything yet')
-  assert.deepEqual(await listing.read(true), ['fixture/a', 'fixture/b'])
+  assert.deepEqual(await listing.read(true), [{ id: 'fixture/a', endpoints: ['/v1/responses'] },
+    { id: 'fixture/b', endpoints: ['/v1/responses'] }])
   await rm(join(directory, '.pshermes-provider-host.json'))
   await writeFile(join(directory, '.pshermes-provider-host.json'),
     JSON.stringify({ port: 1, key: 'k'.repeat(43) }))
-  assert.deepEqual(await listing.read(false), ['fixture/a', 'fixture/b'], 'an unreachable refresh kept the last verified listing')
-  assert.deepEqual(await listing.read(true), ['fixture/a', 'fixture/b'], 'the failed refresh still reports the last verified listing')
+  assert.deepEqual((await listing.read(false)).map(row => row.id), ['fixture/a', 'fixture/b'],
+    'an unreachable refresh kept the last verified listing')
+  assert.deepEqual((await listing.read(true)).map(row => row.id), ['fixture/a', 'fixture/b'],
+    'the failed refresh still reports the last verified listing')
 })
 
 test('the Hermes live listing keeps advertised efforts for API-key models', async t => {
@@ -47,7 +50,8 @@ test('the Hermes live listing keeps advertised efforts for API-key models', asyn
     supported_reasoning_levels: ['low', 'medium', 'high'] }] })
   await writeFile(join(directory, '.pshermes-provider-host.json'), JSON.stringify({ port: url, key: 'k'.repeat(43) }))
   const listing = createHermesLocalModels({ directory, inferenceKey: 'fixture-inference-key' })
-  assert.deepEqual(await listing.read(true), [{ id, levels: ['low', 'medium', 'high'] }])
+  // The endpoints survive because the picker chooses the provider row that speaks them.
+  assert.deepEqual(await listing.read(true), [{ id, endpoints: ['/v1/chat/completions'], levels: ['low', 'medium', 'high'] }])
 })
 
 test('the listing stays undefined when no local provider is configured', async () => {
