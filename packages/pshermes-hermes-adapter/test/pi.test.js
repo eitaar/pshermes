@@ -1,4 +1,4 @@
-import { applyFixture, applyWiring } from '../fixtures/apply-lease.mjs'
+import { applyWiring } from '../fixtures/apply-lease.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -441,6 +441,25 @@ test('Pi provider error stays failed when an extension aborts the loop at agent_
     assert.equal(reason.kind, 'error', 'native loop abort after provider failure is not a user Stop')
     assert.equal(reason.error.message, 'Managed ChatGPT request failed')
     assert.equal(h.mappings.get(h.id).pending, false, 'native settlement remains separate from central request uncertainty')
+  } finally { h.runtime.dispose() }
+})
+
+test('a declared local default refreshes the catalog before rebinding its model', async () => {
+  // The rebind is only meaningful after a refresh: without one it reselects the same bootstrap
+  // descriptor, and an ordinary effort never reaches the effort-driven refresh above.
+  const h = host(undefined, { pi: { localModels: true },
+    config: { modelRoute: { model: 'glm', provider: 'pshermes', reasoningEffort: 'off' } } })
+  const request = h.client.request.bind(h.client)
+  const order = []
+  h.client.request = async (type, args) => {
+    order.push(type)
+    if (type === 'pshermes/pi-models') return [{ id: 'glm', levels: ['high'] }]
+    return request(type, args)
+  }
+  try {
+    await h.runtime.start()
+    assert.ok(order.includes('pshermes/pi-models'), 'the catalog is read during startup')
+    assert.ok(order.indexOf('pshermes/pi-models') < order.indexOf('set_model'), 'and before the rebind')
   } finally { h.runtime.dispose() }
 })
 

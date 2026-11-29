@@ -13,7 +13,6 @@ import { prepareModelConfiguration, publishModelConfiguration } from '../src/mod
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDshManagedKeys } from '../src/dsh-auth.js'
 import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
-import { fixture as dashboardAuth, routeMethods as dashboardRouteMethods } from '../fixtures/dashboard-auth.mjs'
 import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 
 // Exercise the complete installed entry with Host services substituted, as in index-apply.test.js.
@@ -133,6 +132,27 @@ test('installed hermes view keeps the local companion row its model actually spe
   })
   assert.equal(mounts.Hermes.modelRoute.provider, 'custom:pshermes-chat')
   assert.equal(mounts.Hermes.modelRoute.model, 'chat')
+})
+
+// A fresh Host has no verified listing, so the row decision has to ask for one instead of guessing
+// that every API-key model is a Chat Completions model.
+test('a new Hermes view asks the catalog for the row before falling back', async t => {
+  const { directory } = await fixture(t)
+  const asked = []
+  let routes
+  await start(t, directory, {
+    openMappings: async () => ({ entries: () => [], views: () => [], close() {} }),
+    createHermesLocalModels: () => ({ read: async refresh => {
+      asked.push(refresh)
+      return refresh ? [{ id: 'work/responses-only', endpoints: ['/v1/responses'] }] : undefined
+    } }),
+    installConversations: async (_ctx, _config, deps) => {
+      if (deps.nativeProviderFor && !routes) routes = [await deps.nativeProviderFor('work/responses-only')]
+      return { release() {} }
+    },
+  })
+  assert.deepEqual(asked[0], true, 'the first answer comes from a refresh')
+  assert.deepEqual(routes, ['custom:pshermes'], 'a Responses-only model keeps the published row')
 })
 
 // Hermes speaks one protocol per provider row, so the row follows the model's advertised

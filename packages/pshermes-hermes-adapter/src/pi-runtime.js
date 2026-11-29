@@ -205,10 +205,11 @@ export function createPiRuntime(ctx, config, deps, emit) {
       // A live-only default has no mounted entry to carry its levels, so the live catalog is the
       // only source; a model without reasoning levels still accepts the one Pi always has.
       let rows
-      const liveLevels = async () => {
+      const liveRows = async () => {
         rows ??= await client.request('pshermes/pi-models', { refresh: true })
-        return rows.find(row => row.id === route().model)?.levels
+        return rows
       }
+      const liveLevels = async () => (await liveRows())?.find(row => row.id === route().model)?.levels
       if (localModel() && allowed().length === 0) config.efforts = await liveLevels() ?? ['off']
       const effort = route().reasoningEffort ?? allowed()[0]
       if (localModel() && effort && effort !== 'off') {
@@ -221,6 +222,10 @@ export function createPiRuntime(ctx, config, deps, emit) {
       // model that speaks another protocol keeps the wrong one until it is rebound here, whatever
       // its thinking level is.
       if (localModel()) {
+        // The refresh is what replaces the descriptor; rebinding before it reselects the unchanged
+        // bootstrap model, and a declared model with its ordinary effort never triggers the
+        // branches above.
+        await liveRows()
         await client.request('set_model', { provider: route().provider, modelId: route().model })
         state = await client.request('get_state')
         verifyState(state)
