@@ -32,6 +32,8 @@ async function start(t, directory, overrides = {}, config = {}) {
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
     localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
+    allowedEfforts: () => ['off'],
+    createPiRuntime: () => ({ dispose() {}, start: async () => {} }),
     readinessOf: signedIn, orUndefined, isAbsolute, referencedChatgptProviders,
     defaultModelRegistryDir: () => assert.fail('only an unset-directory start derives the default'),
     openStartupLock: async () => ({ acquire() {}, release() {} }),
@@ -93,6 +95,26 @@ test('index dsh startup mounts a drifted configuration for inspection instead of
   await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps) })
   assert.deepEqual(services.map(deps => deps.ready), [{ state: 'stale' }])
 })
+
+// A persisted route from before the loopback cutover names the provider its model was declared
+// on; the harness could not start with it, so the mount repairs the route instead of trusting it.
+for (const [harness, expected] of [['pi', 'pshermes'], ['hermes', 'custom:pshermes']]) {
+  test(`installed ${harness} view starts on the loopback row even when its stored route names the upstream`, async t => {
+    const { directory } = await fixture(t)
+    const mounts = {}
+    await start(t, directory, {
+      openMappings: async () => ({ entries: () => [], views: () => [], close() {} }),
+      installConversations: async (_ctx, _config, deps) => {
+        await deps.mount({ sessionId: 'view', modelRoute: { model: 'basic', provider: 'river' } })
+        return { release() {} }
+      },
+      mountAgent: async (_ctx, options, deps) => { mounts[deps.label ?? 'Hermes'] = options; return {} },
+    })
+    const label = harness === 'pi' ? 'Pi' : 'Hermes'
+    assert.equal(mounts[label].modelRoute.provider, expected)
+    assert.equal(mounts[label].modelRoute.model, 'basic')
+  })
+}
 
 // A hold refuses streams, not credential resolution. A mixed mount mid-drift therefore still answers
 // whatever dsh asks, so the unadopted projection must not be reachable from the override.

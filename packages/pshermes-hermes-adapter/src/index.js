@@ -138,20 +138,23 @@ export async function apply(ctx, initialConfig = {}) {
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
-    // A stored route can still name the provider its model was declared on, which a loopback
-    // install cannot start; the harness always talks to its one native row there.
     const stored = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
-    const route = snapshot.current.local && stored ? { ...stored, provider: localNativeProvider('hermes') } : stored
+    // A stored route can still name the provider its model was declared on, which a loopback
+    // install cannot start; there the harness always talks to its one native row. An absent route
+    // still resolves inside the runtime, so the caller's value is passed through unchanged.
+    const route = options.modelRoute && snapshot.current.local
+      ? { ...options.modelRoute, provider: localNativeProvider('hermes') }
+      : options.modelRoute
     // A loopback install names its own row on the route while the registry still names the
     // provider each model was declared on, so only the model identifies the entry there.
-    const selected = snapshot.current.entriesFor('hermes')?.find(entry => entry.model === route?.model
-      && (snapshot.current.local || entry.provider === route?.provider))
+    const selected = snapshot.current.entriesFor('hermes')?.find(entry => entry.model === stored?.model
+      && (snapshot.current.local || entry.provider === stored?.provider))
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
     const authenticationDeps = { ...deps, nativeSkillResolution: true }
-    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
+    const handle = await mountAgent(ctx, { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
   }
