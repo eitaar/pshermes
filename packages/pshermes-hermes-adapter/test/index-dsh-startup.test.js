@@ -31,6 +31,7 @@ async function start(t, directory, overrides = {}, config = {}) {
   // Installed fixtures model an owner who already signed in; P1-3 classifies a missing sign-in as uninitialized.
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
+    localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
     readinessOf: signedIn, orUndefined, isAbsolute, referencedChatgptProviders,
     defaultModelRegistryDir: () => assert.fail('only an unset-directory start derives the default'),
     openStartupLock: async () => ({ acquire() {}, release() {} }),

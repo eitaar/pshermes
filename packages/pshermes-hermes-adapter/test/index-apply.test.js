@@ -59,10 +59,13 @@ test('index mounted Pi options read environment at spawn time rather than mount 
   const block = source.match(/const piOptions = (\{[\s\S]*?\n      \})/)?.[1]
   assert.ok(block, 'Pi mount keeps a dynamic config getter')
   const config = { pi: { environment: { KEY: 'old' } } }
-  const options = new Function('options', 'selected', 'allowedEfforts', 'config', `return (${block})`)(
-    { sessionId: 'pi' }, undefined, () => [], config)
+  const route = { model: 'm', provider: 'pshermes' }
+  const options = new Function('options', 'selected', 'allowedEfforts', 'config', 'route', `return (${block})`)(
+    { sessionId: 'pi' }, undefined, () => [], config, route)
   config.pi = { environment: { KEY: 'fresh' } }
   assert.deepEqual(options.pi.environment, { KEY: 'fresh' })
+  // The mount passes the repaired route, never the raw one, or Pi starts on a provider it cannot resolve.
+  assert.deepEqual(options.modelRoute, route)
 })
 
 for (const name of ['mappings', 'piMappings']) test(`index apply refuses unknown native outcome in ${name} without a live agent`, async () => {

@@ -138,7 +138,10 @@ export async function apply(ctx, initialConfig = {}) {
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
-    const route = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
+    // A stored route can still name the provider its model was declared on, which a loopback
+    // install cannot start; the harness always talks to its one native row there.
+    const stored = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
+    const route = snapshot.current.local && stored ? { ...stored, provider: localNativeProvider('hermes') } : stored
     // A loopback install names its own row on the route while the registry still names the
     // provider each model was declared on, so only the model identifies the entry there.
     const selected = snapshot.current.entriesFor('hermes')?.find(entry => entry.model === route?.model
@@ -215,9 +218,14 @@ export async function apply(ctx, initialConfig = {}) {
     },
     getDefaultEntry: () => snapshot.current.defaultEntryFor('pi'),
     mount: async options => {
-      const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === options.modelRoute?.model
-        && (snapshot.current.local || entry.provider === options.modelRoute?.provider))
-      const piOptions = { ...options, efforts: allowedEfforts(selected, 'pi'),
+      // The same repair as Hermes: a persisted route from before the loopback cutover names the
+      // upstream provider, and Pi would be launched with a provider it cannot resolve.
+      const route = snapshot.current.local && options.modelRoute
+        ? { ...options.modelRoute, provider: localNativeProvider('pi') }
+        : options.modelRoute
+      const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === route?.model
+        && (snapshot.current.local || entry.provider === route?.provider))
+      const piOptions = { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'pi'),
         get pi() { return config.pi },
       }
       const handle = await mountAgent(ctx, piOptions,
