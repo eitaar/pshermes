@@ -15,7 +15,7 @@ async function fixture(t, overrides = {}) {
   // write has no difference, so the drift check reads it and the live seam gets real sections.
   const dsh = join(directory, 'dsh.yml')
   const dshProfile = ['- id: llm-pi-ai', '  config: { providers: {} }',
-    '- id: agent-default-model', '  config: { provider: river, model: basic }'].join('\n')
+    '- id: agent-default-model', '  config: { provider: example, model: basic }'].join('\n')
   const fresh = { environments: { hermes: { KEY: 'fresh' }, pi: { KEY: 'fresh-pi' } },
     targets: { dsh, dshEnv: join(directory, 'generated', 'dsh.env') }, entries: { dsh: [] },
     writes: [{ file: dsh, content: dshProfile, before: dshProfile },
@@ -127,8 +127,8 @@ for (const changedAfterPreflight of [false, true]) {
     const registry = { version: 1,
       providers: {
         pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
-        river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
-      models: { basic: { provider: 'river', model: 'basic', capabilities: {
+        example: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' } },
+      models: { basic: { provider: 'example', model: 'basic', capabilities: {
         input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
       defaults: { pi: 'basic', hermes: 'basic', dsh: 'basic' },
       runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } },

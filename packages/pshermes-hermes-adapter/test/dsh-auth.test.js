@@ -13,10 +13,10 @@ test('a managed API-key reference resolves from the active projection, not the n
   const services = { credentials }
   installDshManagedKeys({ get: key => services[key],
     effect: setup => { dispose = setup() },
-  }, { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+  }, { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
   try {
     // The native chain returns nothing here, so only the override can supply this value.
-    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'),
       { value: 'canonical-test-secret', source: 'pshermes-central' })
     // A reference the projection does not name keeps native resolution untouched.
     assert.equal(await credentials.resolve('SOMEONE_ELSES_KEY'), undefined)
@@ -25,15 +25,15 @@ test('a managed API-key reference resolves from the active projection, not the n
 })
 
 test('the managed-key override is read per resolution, so an apply takes effect without a restart', async () => {
-  let projected = { RIVER_API_KEY: 'first-generation' }
+  let projected = { EXAMPLE_API_KEY: 'first-generation' }
   let dispose
   const credentials = { resolve: async () => undefined }
   installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
     { environments: () => projected })
   try {
-    assert.equal((await credentials.resolve('RIVER_API_KEY')).value, 'first-generation')
-    projected = { RIVER_API_KEY: 'second-generation' }
-    assert.equal((await credentials.resolve('RIVER_API_KEY')).value, 'second-generation')
+    assert.equal((await credentials.resolve('EXAMPLE_API_KEY')).value, 'first-generation')
+    projected = { EXAMPLE_API_KEY: 'second-generation' }
+    assert.equal((await credentials.resolve('EXAMPLE_API_KEY')).value, 'second-generation')
   } finally { dispose() }
 })
 
@@ -42,7 +42,7 @@ test('the managed-key override restores the native resolver on dispose', async (
   let dispose
   const credentials = { resolve: nativeResolve }
   installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
-    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
   assert.notEqual(credentials.resolve, nativeResolve)
   dispose()
   assert.equal(credentials.resolve, nativeResolve)
@@ -65,14 +65,14 @@ test('a value stored natively after mount wins over the projection instead of be
   const credentials = storedCredentials()
   const services = { credentials }
   installDshManagedKeys({ get: key => services[key], effect: setup => { dispose = setup() } },
-    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret', OTHER_MANAGED_KEY: 'sibling-secret' }) })
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret', OTHER_MANAGED_KEY: 'sibling-secret' }) })
   try {
     // Before the owner stores anything, only the projection can answer.
-    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'),
       { value: 'canonical-test-secret', source: 'pshermes-central' })
     // The owner sets the same reference from dsh's own UI after this mount.
-    credentials.values.set('RIVER_API_KEY', 'native-set')
-    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'), { value: 'native-set', source: 'file' })
+    credentials.values.set('EXAMPLE_API_KEY', 'native-set')
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'), { value: 'native-set', source: 'file' })
     // A sibling managed key nobody stored still comes from the projection: the delegation is
     // per-reference, not a wholesale switch to native once one value is stored.
     assert.deepEqual(await credentials.resolve('OTHER_MANAGED_KEY'),
@@ -85,14 +85,14 @@ test('an unset racing the delegation falls back to the projection, not an ambien
   // The reviewer's race: describe still reports the stored record, but the unset lands before the
   // delegate runs, so the native resolver would answer from its environment/dotenv fallback.
   const credentials = {
-    values: new Map([['RIVER_API_KEY', 'native-set']]),
+    values: new Map([['EXAMPLE_API_KEY', 'native-set']]),
     resolve: async () => ({ value: 'stale-shell-key', source: 'env' }),
     describe: async () => ({ configured: true, source: 'file', writable: true, masked: '…' }),
   }
   installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
-    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
   try {
-    assert.deepEqual(await credentials.resolve('RIVER_API_KEY'),
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'),
       { value: 'canonical-test-secret', source: 'pshermes-central' })
   } finally { dispose() }
 })
@@ -102,11 +102,11 @@ test('a disposed standalone override answers no projected key, even under a late
   const credentials = storedCredentials()
   const services = { credentials }
   installDshManagedKeys({ get: key => services[key], effect: setup => { dispose = setup() } },
-    { environments: () => ({ RIVER_API_KEY: 'canonical-test-secret' }) })
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
   const ours = credentials.resolve
-  credentials.values.set('RIVER_API_KEY', 'native-after-dispose')
+  credentials.values.set('EXAMPLE_API_KEY', 'native-after-dispose')
   const outer = async function (reference, ...args) { return ours.call(this, reference, ...args) }
   credentials.resolve = outer
   dispose()
-  assert.deepEqual(await credentials.resolve('RIVER_API_KEY'), { value: 'native-after-dispose', source: 'file' })
+  assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'), { value: 'native-after-dispose', source: 'file' })
 })

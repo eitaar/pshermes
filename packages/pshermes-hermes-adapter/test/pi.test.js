@@ -48,7 +48,7 @@ const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
   const pendingChildren = options.pendingChildren ?? new Map()
   const id = 'session-pshermes-pi-test'
-  const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
+  const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'example', reasoningEffort: 'off' },
     efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}), ...options.config }
   shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
   const frames = []
@@ -63,7 +63,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   let effort = 'off'
   let model = { id: config.modelRoute.model, provider: config.modelRoute.provider }
   const state = () => ({ sessionId: mappings.get(id).storedId,
-    model: options.wrongModel ? { id: 'wrong', provider: 'river' } : { ...model },
+    model: options.wrongModel ? { id: 'wrong', provider: 'example' } : { ...model },
     thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
   const client = {
     get closed() { return closed },
@@ -965,8 +965,8 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
     logger: () => ({ error() {} }),
   }
   const service = await installConversations(ctx, {}, {
-    harness: 'pi', catalog: [{ model: 'glm', provider: 'river', reasoning: { efforts: [{ id: 'off' }] } }],
-    defaultEntry: { model: 'glm', provider: 'river' },
+    harness: 'pi', catalog: [{ model: 'glm', provider: 'example', reasoning: { efforts: [{ id: 'off' }] } }],
+    defaultEntry: { model: 'glm', provider: 'example' },
     mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
     mount: async config => mounted.push(config), respondUI: async (id, input) => { replies.push([id, input]); return true },
   })
@@ -976,13 +976,13 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
   const response = await post('sessions', { workspaceId: 'work' }); assert.equal(response.status, 201)
   const { sessionId } = await response.json(); assert.match(sessionId, /^session-pshermes-pi-/)
   assert.equal(published[0].agentPreset, 'pshermes-pi-owned')
-  assert.deepEqual(mounted[0].modelRoute, { model: 'glm', provider: 'river', reasoningEffort: 'off' })
+  assert.deepEqual(mounted[0].modelRoute, { model: 'glm', provider: 'example', reasoningEffort: 'off' })
   assert.equal((await post('ui-response', { sessionId: 'native', id: 'd', cancelled: true })).status, 400)
   assert.equal((await post('ui-response', { sessionId, id: 'd', cancelled: true, cwd: '/secret' })).status, 400)
   assert.equal(replies.length, 0)
   assert.equal((await post('ui-response', { sessionId, id: 'd', cancelled: true })).status, 200)
   assert.equal(routes.has('/api/pshermes/hermes/wordmark.svg'), false)
-  const routed = await service.create('work', { model: 'glm', provider: 'river', reasoningEffort: 'high' })
+  const routed = await service.create('work', { model: 'glm', provider: 'example', reasoningEffort: 'high' })
   assert.match(routed.sessionId, /^session-pshermes-model-pi-/, 'model-driven Pi retains the pshermes mode label')
   assert.equal(published.at(-1).agentPreset, 'pshermes-pi-owned')
 })
@@ -1185,12 +1185,12 @@ test('a live Pi model change is applied, verified and persisted on the view', as
   const h = host(undefined, { currentModel: undefined })
   try {
     await h.runtime.start()
-    const selected = await h.runtime.setModel({ model: 'glm-air', provider: 'river',
+    const selected = await h.runtime.setModel({ model: 'glm-air', provider: 'example',
       reasoningEffort: 'high', efforts: ['off', 'high'] })
-    assert.deepEqual(selected, { model: 'glm-air', provider: 'river', reasoningEffort: 'high' })
-    assert.deepEqual(h.requests.find(([type]) => type === 'set_model')[1], { provider: 'river', modelId: 'glm-air' })
+    assert.deepEqual(selected, { model: 'glm-air', provider: 'example', reasoningEffort: 'high' })
+    assert.deepEqual(h.requests.find(([type]) => type === 'set_model')[1], { provider: 'example', modelId: 'glm-air' })
     assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
-    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'river')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'example')
     assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
   } finally { h.runtime.dispose() }
 })
@@ -1199,14 +1199,14 @@ test('Pi refuses a model change the runtime cannot apply, and keeps the view on 
   const rejected = host(undefined, { rejectSetModel: true })
   try {
     await rejected.runtime.start()
-    await assert.rejects(rejected.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /not found/i)
+    await assert.rejects(rejected.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /not found/i)
     assert.equal(rejected.shared.views.get(rejected.id).modelRoute.model, 'glm')
   } finally { rejected.runtime.dispose() }
 
   const stuck = host(undefined, { stuckModel: true })
   try {
     await stuck.runtime.start()
-    await assert.rejects(stuck.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /was not confirmed|not preserved/i)
+    await assert.rejects(stuck.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /was not confirmed|not preserved/i)
     assert.equal(stuck.shared.views.get(stuck.id).modelRoute.model, 'glm', 'an unconfirmed switch never reaches the view')
     assert.equal((await stuck.runtime.readSettings()).recoveryRequired, true,
       'a runtime that keeps an unknown model requires reconciliation instead of pretending')
@@ -1219,7 +1219,7 @@ test('Pi refuses a model change while a turn runs or an unknown outcome is pendi
     await h.runtime.start()
     const running = h.submit()
     await admitted(h)
-    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /busy|running/i)
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /busy|running/i)
     h.end()
     await running
     assert.equal(h.requests.some(([type]) => type === 'set_model'), false, 'a refused change sends no native switch')
@@ -1228,7 +1228,7 @@ test('Pi refuses a model change while a turn runs or an unknown outcome is pendi
   const unknown = host()
   try {
     unknown.shared.mappings.set(unknown.id, { storedId: 'native-id', fingerprint: '', pending: true })
-    await assert.rejects(unknown.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }),
+    await assert.rejects(unknown.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }),
       /recovery is required/)
     assert.equal(unknown.requests.some(([type]) => type === 'set_model'), false)
   } finally { unknown.runtime.dispose() }
@@ -1238,10 +1238,10 @@ test('a Pi model change that fails after the native switch still leaves the view
   const h = host(undefined, { rejectThinkingLevel: true })
   try {
     await h.runtime.start()
-    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'river', efforts: ['off'] }), /thinking level/)
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /thinking level/)
     // Native already runs glm-air; a view naming the old model would fail every later verification.
     assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
-    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'river')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'example')
     assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
   } finally { h.runtime.dispose() }
 })
@@ -1541,7 +1541,7 @@ for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-durin
     if (failure === 'empty') await assert.rejects(input, /message has no content/)
     else if (failure === 'image-error') await assert.rejects(input, /fixture image failed/)
     else await input
-    await h.runtime.setModel({ model: 'other', provider: 'river', efforts: ['off'] })
+    await h.runtime.setModel({ model: 'other', provider: 'example', efforts: ['off'] })
     assert.equal(h.requests.some(([type]) => type === 'set_model'), true)
   } finally { release.resolve(); h.runtime.dispose() }
 })

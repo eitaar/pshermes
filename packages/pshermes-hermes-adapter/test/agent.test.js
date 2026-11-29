@@ -750,11 +750,11 @@ test('the registered handle reports its current model so dsh can validate image 
   const ctx = { sessions: { get: () => session }, agents: { get: () => undefined },
     on: () => {}, effect: async function* () { yield () => {} } }
   const handle = await mountAgent(ctx, { sessionId: 'session-x',
-    modelRoute: { provider: 'river', model: 'deepseek-v4', reasoningEffort: 'off' } },
+    modelRoute: { provider: 'example', model: 'deepseek-v4', reasoningEffort: 'off' } },
   { label: 'Pi', createRuntime: () => ({ submit: async () => {}, start: async () => {}, dispose () {} }),
     scope: { createScope: () => ({ ctx: scoped, rawDispose: () => {} }) },
     events: { agentEvents: () => ({ emit () {} }) } })
-  assert.deepEqual(handle.agent.model.current(), { provider: 'river', model: 'deepseek-v4' })
+  assert.deepEqual(handle.agent.model.current(), { provider: 'example', model: 'deepseek-v4' })
 })
 
 test('a message sent during a turn waits in the inbox and runs next', async () => {
@@ -1526,7 +1526,7 @@ test('configured Hermes seat can discard its first unknown turn through the owne
     publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
   } })
   const ctx = { connection: { fetch: { register: route => routes.set(route.path, route) } }, effect: setup => setup() }
-  const modelRoute = { model: 'fixture', provider: 'river' }, config = { sessionId, modelRoute }
+  const modelRoute = { model: 'fixture', provider: 'example' }, config = { sessionId, modelRoute }
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
   const direct = source.match(/  if \(typeof config.sessionId[^]*?(?=  \/\/ Which model)/)[0]
   const mount = async options => h = await host(shared, { mappings, nativeInfo: modelRoute, lazyStart: true, applyEngine: engine }, options)

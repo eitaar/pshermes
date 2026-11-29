@@ -79,10 +79,10 @@ Existing installations remain unchanged until they explicitly adopt central mode
 
 ## One provider, independent model routing
 
-Do not split a provider into Harness-specific registrations such as `river-dsh`
-and `river-pi` merely because the selected models run on different Harnesses.
-With one chosen River account/key, declare one `providers.river`, use canonical
-model identities such as `river/deepseek` and `river/glm`, and choose execution
+Do not split a provider into Harness-specific registrations such as `example-dsh`
+and `example-pi` merely because the selected models run on different Harnesses.
+With one chosen Example account/key, declare one `providers.example`, use canonical
+model identities such as `example/deepseek` and `example/glm`, and choose execution
 independently via each model's `native` placement (harness keys with optional
 provider mapping) and `exclude` lists — the historical `modelRoutes` table shown
 in old records was retired with the harness-selection change (ADR-0142):
@@ -92,10 +92,10 @@ in old records was retired with the harness-selection change (ADR-0142):
 modelRoutes:
   deepseek-ai/DeepSeek-V4.1-Flash-1017:
     harness: dsh
-    provider: river
+    provider: example
   zai-org/GLM-5.3-Flash:
     harness: pi
-    provider: river
+    provider: example
     reasoningEfforts: [off, low, medium, high, xhigh]
 ```
 
@@ -112,10 +112,10 @@ The sidebar's harness menu picks the harness directly (ADR-0142); there is no
 Both models still project to all eligible runtimes under that one provider.
 Changing these routes does not change the provider, credentials, model inventory
 or per-runtime defaults. Omit provider `native` overrides when the common name
-works; Hermes' `custom:river` spelling is native syntax, not a second provider.
+works; Hermes' `custom:example` spelling is native syntax, not a second provider.
 Legacy native names must not be presented as additional canonical providers.
 
-If existing native River keys differ, explicitly choose the common credential
+If existing native Example keys differ, explicitly choose the common credential
 with the owner before consolidating; do not silently choose a billing account.
 Back up native settings and preserve relevant unowned compatibility fields during
 the stopped migration. The ownership manifest removes only previously owned

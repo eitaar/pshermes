@@ -110,15 +110,15 @@ test('owner create endpoint publishes two independent Hermes views without touch
 })
 
 test('explicit Pi catalogs eligible models, validates selection and preserves Pi identity across restore', async () => {
-  const catalog = [{ model: 'deepseek', provider: 'river', reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } },
-    { model: 'glm', provider: 'river', reasoning: { efforts: [{ id: 'off' }] } }]
-  const h = await host({ harness: 'pi', catalog, defaultEntry: { model: 'glm', provider: 'river' } })
+  const catalog = [{ model: 'deepseek', provider: 'example', reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } },
+    { model: 'glm', provider: 'example', reasoning: { efforts: [{ id: 'off' }] } }]
+  const h = await host({ harness: 'pi', catalog, defaultEntry: { model: 'glm', provider: 'example' } })
   const catalogRoute = h.routes.get('/api/pshermes/pi/models')
   assert(catalogRoute, 'explicit Pi needs its own eligible catalog')
   const response_ = await catalogRoute.fetch()
   assert.equal(response_.headers.get('cache-control'), 'no-store')
   assert.deepEqual((await response_.json()).models.map(({ model, harness, provider }) => ({ model, harness, provider })), [
-    { model: 'deepseek', harness: 'pi', provider: 'river' }, { model: 'glm', harness: 'pi', provider: 'river' },
+    { model: 'deepseek', harness: 'pi', provider: 'example' }, { model: 'glm', harness: 'pi', provider: 'example' },
   ])
   const post = body => h.routes.get('/api/pshermes/pi/sessions').fetch(new Request('http://localhost/api/pshermes/pi/sessions', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -134,9 +134,9 @@ test('explicit Pi catalogs eligible models, validates selection and preserves Pi
   assert.equal(response.status, 201)
   const { sessionId } = await response.json()
   assert.match(sessionId, /^session-pshermes-pi-/)
-  assert.deepEqual(h.views.get(sessionId).modelRoute, { model: 'deepseek', provider: 'river', reasoningEffort: 'high' })
+  assert.deepEqual(h.views.get(sessionId).modelRoute, { model: 'deepseek', provider: 'example', reasoningEffort: 'high' })
   assert.equal(h.published.at(-1).agentPreset, 'pshermes-pi-owned')
-  const restored = await host({ harness: 'pi', catalog, defaultEntry: { model: 'glm', provider: 'river' }, saved: [[sessionId, h.views.get(sessionId)]] })
+  const restored = await host({ harness: 'pi', catalog, defaultEntry: { model: 'glm', provider: 'example' }, saved: [[sessionId, h.views.get(sessionId)]] })
   assert.deepEqual(restored.mountedOptions[0].modelRoute, h.views.get(sessionId).modelRoute)
   await restored.disposeAll(); await h.disposeAll()
 })

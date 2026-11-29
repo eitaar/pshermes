@@ -67,9 +67,9 @@ async function fixture(t, configure) {
   const registry = { version: 1,
     providers: {
       pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
-      river: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' },
+      example: { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions', apiKeyEnv: 'KEY' },
       openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' } },
-    models: { basic: { provider: 'river', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } },
+    models: { basic: { provider: 'example', model: 'basic', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } },
       sol: { provider: 'openai', model: 'sol', capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'basic', hermes: 'basic', dsh: 'sol' },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } } }
@@ -107,7 +107,7 @@ for (const [harness, expected] of [['pi', 'pshermes'], ['hermes', 'custom:psherm
     await start(t, directory, {
       openMappings: async () => ({ entries: () => [], views: () => [], close() {} }),
       installConversations: async (_ctx, _config, deps) => {
-        await deps.mount({ sessionId: 'view', modelRoute: { model: 'basic', provider: 'river' } })
+        await deps.mount({ sessionId: 'view', modelRoute: { model: 'basic', provider: 'example' } })
         return { release() {} }
       },
       mountAgent: async (_ctx, options, deps) => { mounts[deps.label ?? 'Hermes'] = options; return {} },
