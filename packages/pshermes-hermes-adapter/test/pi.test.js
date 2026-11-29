@@ -5,9 +5,10 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
-import { connectPi, exitExcerpt } from '../src/pi-rpc.js'
+import { connectPi, exitExcerpt, startPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
 
@@ -1668,4 +1669,13 @@ test('an unexplained Pi exit carries the last words of the child, never a creden
   const pending = client.request('get_state')
   child.emit('exit', 1)
   await assert.rejects(pending, /no resend: Error: Unknown provider "work"\./)
+})
+
+test('startPi reports what a child that dies before the handshake printed', async () => {
+  const cli = fileURLToPath(new URL('../fixtures/pi-stderr-exit.mjs', import.meta.url))
+  const client = await startPi({ cwd: tmpdir(), sessionId: 'stderr-exit', cliPath: cli,
+    modelRoute: { provider: 'pshermes', model: 'fixture/chat' }, environment: {} })
+  // The tail keeps the last three lines, so the warning that preceded the cause survives with it.
+  await assert.rejects(client.request('get_state'),
+    /no resend: Warning: some startup noise \/ Error: Unknown provider "work"\. Use --list-models/)
 })
