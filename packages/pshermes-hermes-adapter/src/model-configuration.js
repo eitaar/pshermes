@@ -323,6 +323,12 @@ export async function prepareModelConfiguration(requested) {
       defect('native.dsh', 'the local pshermes route requires its own loopback provider and a literal absolute localProviderDirectory')
     }
     localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv] }
+    // A loopback install serves every model through its one row, under the catalog's offering id.
+    // A declaration adds capabilities and efforts only, so its upstream identity must not reach a
+    // catalog, a picker or a route: each of them would offer a model nothing here can run.
+    for (const harness of harnesses) entries[harness] = entries[harness].map(entry => ({
+      ...entry, model: entry.id, provider: localNativeProvider(harness) }))
+    localDsh.entries = entries.dsh
   }
   // A harness is served by one loopback provider row, so an install without that row has nothing to
   // project: every harness would keep a default naming a provider that was never written. The old

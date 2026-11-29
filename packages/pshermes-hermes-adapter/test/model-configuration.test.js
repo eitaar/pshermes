@@ -463,6 +463,21 @@ test('an install with no loopback provider is refused with the migration it need
     /no declared model and no pshermes loopback provider/)
 })
 
+// A declared override is a capability, not an identity: a picker row naming the upstream provider
+// or the wire model would offer something no harness here can run.
+test('a loopback install normalizes declared overrides to their offering identity', async t => {
+  const f = await fixture(t)
+  const plan = await prepareModelConfiguration(f.directory)
+  for (const harness of ['pi', 'hermes', 'dsh']) {
+    const entries = plan.entries[harness].filter(entry => entry.id === 'river/basic')
+    assert.equal(entries.length, 1, harness)
+    assert.equal(entries[0].model, 'river/basic', `${harness} keeps the catalog id`)
+    assert.equal(entries[0].provider,
+      harness === 'hermes' ? 'custom:pshermes' : 'pshermes', `${harness} names its own row`)
+    assert.deepEqual(entries[0].capabilities, { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] })
+  }
+})
+
 test('a declared default must name a declared model when the registry declares any', async t => {
   const f = await fixture(t)
   f.registry.defaults.pi = 'river/absent'
