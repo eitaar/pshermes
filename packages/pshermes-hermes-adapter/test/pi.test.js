@@ -49,7 +49,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   const pendingChildren = options.pendingChildren ?? new Map()
   const id = 'session-pshermes-pi-test'
   const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
-    efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}) }
+    efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}), ...options.config }
   shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
   const frames = []
   const requests = []
@@ -61,7 +61,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   let closed = false
   let starts = 0
   let effort = 'off'
-  let model = { id: 'glm', provider: 'river' }
+  let model = { id: config.modelRoute.model, provider: config.modelRoute.provider }
   const state = () => ({ sessionId: mappings.get(id).storedId,
     model: options.wrongModel ? { id: 'wrong', provider: 'river' } : { ...model },
     thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
@@ -441,6 +441,23 @@ test('Pi provider error stays failed when an extension aborts the loop at agent_
     assert.equal(reason.kind, 'error', 'native loop abort after provider failure is not a user Stop')
     assert.equal(reason.error.message, 'Managed ChatGPT request failed')
     assert.equal(h.mappings.get(h.id).pending, false, 'native settlement remains separate from central request uncertainty')
+  } finally { h.runtime.dispose() }
+})
+
+test('a live-only default takes its first effort from the catalog, not from a mounted entry', async () => {
+  // An install with no declared models mounts no effort list, so a startup that only looked at the
+  // mount would refuse to start: the catalog is what says which levels this model accepts.
+  const h = host(undefined, { pi: { localModels: true },
+    config: { modelRoute: { model: 'work/chat', provider: 'pshermes' }, efforts: undefined } })
+  const request = h.client.request.bind(h.client)
+  h.client.request = async (type, args) => {
+    if (type === 'pshermes/pi-models') return [{ id: 'work/chat', levels: ['low', 'high'] }]
+    return request(type, args)
+  }
+  try {
+    await h.runtime.start()
+    assert.equal((await h.runtime.readSettings()).reasoningEffort, 'low')
+    assert.equal(h.requests.filter(([type]) => type === 'set_thinking_level').at(-1)[1].level, 'low')
   } finally { h.runtime.dispose() }
 })
 

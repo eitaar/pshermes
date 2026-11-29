@@ -184,8 +184,21 @@ export async function apply(ctx, initialConfig = {}) {
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
+  // Hermes speaks one protocol per provider row, so the row follows what the model advertises: a
+  // Chat-Completions-only model goes through the companion row, and an unverified listing falls back
+  // to the SIWC test it always used. The picker and the create route share this rule, or a
+  // conversation would start on a row whose protocol the model does not speak.
+  const hermesNamespace = () => snapshot.current.entriesFor('hermes')
+    ?.find(entry => entry.providerId === 'pshermes')?.provider
+    ?? (snapshot.current.local ? localNativeProvider('hermes') : undefined)
+  const hermesNativeRow = (model, row) => {
+    const chatOnly = Array.isArray(row?.endpoints) ? !row.endpoints.includes('/v1/responses') : !siwcName(model)
+    return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
+  }
   await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),
     isLocal: () => snapshot.current.local,
+    nativeProviderFor: async model => hermesNativeRow(model, (await hermesLocal.read(false))
+      ?.find(row => (row.id ?? row) === model)),
     // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
     // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
     // bare registry id. An unverified listing leaves the applied rows unchanged.
@@ -193,20 +206,14 @@ export async function apply(ctx, initialConfig = {}) {
       const catalog = snapshot.current.catalogFor('hermes')
       const ids = await hermesLocal.read(refresh)
       if (ids === undefined) return catalog
-      const namespace = snapshot.current.entriesFor('hermes')
-        ?.find(entry => entry.providerId === 'pshermes')?.provider
-        ?? (snapshot.current.local ? localNativeProvider('hermes') : undefined)
+      const namespace = hermesNamespace()
       if (!namespace) return catalog
       const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== namespace),
         ...ids.map(row => {
           const model = row.id ?? row
-          // Hermes speaks one protocol per provider row, so the row follows what the model
-          // advertises: a Chat-Completions-only model goes through the companion row, and an
-          // unverified listing falls back to the SIWC test it always used.
-          const chatOnly = Array.isArray(row.endpoints) ? !row.endpoints.includes('/v1/responses') : !siwcName(model)
-          const native = chatOnly ? namespace + CHAT_ROW : namespace
-          return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }), native)
+          return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }),
+            hermesNativeRow(model, row))
         })]
     },
     getDefaultEntry: () => snapshot.current.defaultEntryFor('hermes'),

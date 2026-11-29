@@ -5,7 +5,7 @@ import { BRAND_PATH, CREATE_PATH, OWNER_PRESET, installConversations } from '../
 
 async function host({ saved = [], failMount = false, missing = [], unreadable = [], readSettings = () => undefined, setReasoning, setModel, discard, compact, catalog = [],
   harness = 'hermes', defaultEntry, beforePublish, deleting = [], getCatalog, getSessionCatalog, getDefaultEntry,
-  isLocal = () => false } = {}) {
+  isLocal = () => false, nativeProviderFor } = {}) {
   const routes = new Map()
   const views = new Map(saved)
   const published = []
@@ -33,7 +33,7 @@ async function host({ saved = [], failMount = false, missing = [], unreadable = 
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
     readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, getCatalog, getSessionCatalog, getDefaultEntry,
-    isLocal, localProviderFor: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
+    isLocal, nativeProviderFor, localProviderFor: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,
@@ -65,6 +65,14 @@ test('a loopback install creates a conversation on its configured default even w
     getDefaultEntry: () => ({ model: 'work/chat', provider: 'pshermes' }) })
   assert.equal((await h.post({})).status, 201)
   assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'work/chat', provider: 'pshermes' })
+})
+
+test('a new Hermes conversation is created on the row its model actually speaks', async () => {
+  // The picker offers a Chat-Completions-only model under the companion row, so creating the view
+  // must not persist the Responses row: the first prompt would be refused as unsupported-endpoint.
+  const h = await host({ catalog: [], isLocal: () => true, nativeProviderFor: async () => 'custom:pshermes-chat' })
+  assert.equal((await h.post({ model: 'work/legacy' })).status, 201)
+  assert.deepEqual(h.mountedOptions.at(-1).modelRoute, { model: 'work/legacy', provider: 'custom:pshermes-chat' })
 })
 
 test('one unreadable view is reported and skipped instead of blocking the whole harness', async () => {

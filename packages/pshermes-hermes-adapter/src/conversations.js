@@ -10,7 +10,7 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
   harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact,
   getCatalog = () => catalog, getSessionCatalog = getCatalog, getDefaultEntry = () => defaultEntry,
-  isLocal = () => false, localProviderFor = harness => (harness === 'hermes' ? 'custom:pshermes' : 'pshermes') }) {
+  isLocal = () => false, nativeProviderFor, localProviderFor = harness => (harness === 'hermes' ? 'custom:pshermes' : 'pshermes') }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
@@ -21,6 +21,10 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       || (native ? entry.nativeProvider ?? entry.provider : entry.provider) === provider))
     return matches.length === 1 ? matches[0] : undefined
   }
+  // The row a live model is served on. A harness without a protocol-split catalog keeps the one
+  // native row; Hermes resolves it from the model's advertised endpoints.
+  const nativeRowFor = async model => nativeProviderFor === undefined
+    ? localProviderFor(harness) : await nativeProviderFor(model)
   const sessionCatalog = async (id, refresh = false) => {
     try { return await getSessionCatalog(id, refresh) } catch { return undefined }
   }
@@ -122,7 +126,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         // A local install serves its picker from the live catalog, so a model the static registry
         // does not describe is legitimate: the harness still receives its one native provider.
         if (selected === undefined && isLocal()) {
-          modelRoute = { model: input.model, provider: localProviderFor(harness),
+          modelRoute = { model: input.model, provider: await nativeRowFor(input.model),
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
         } else {
           if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
@@ -131,7 +135,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           // A loopback install serves every declared model through its one native row: routing to
           // the provider the model was declared on would name a provider the harness cannot start.
           modelRoute = { model: selected.model,
-            provider: isLocal() ? localProviderFor(harness) : selected.nativeProvider ?? selected.provider,
+            provider: isLocal() ? await nativeRowFor(selected.model) : selected.nativeProvider ?? selected.provider,
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
         }
       } else if (input.reasoningEffort !== undefined) {

@@ -202,10 +202,17 @@ export function createPiRuntime(ctx, config, deps, emit) {
       state = await client.request('get_state')
       verifyState(state)
       if (saved.fingerprint && !recovering && await history(saved.fingerprint) !== saved.fingerprint) { recoveryRequired = true; throw new Error('Pi canonical history changed; reconciliation required') }
+      // A live-only default has no mounted entry to carry its levels, so the live catalog is the
+      // only source; a model without reasoning levels still accepts the one Pi always has.
+      let rows
+      const liveLevels = async () => {
+        rows ??= await client.request('pshermes/pi-models', { refresh: true })
+        return rows.find(row => row.id === route().model)?.levels
+      }
+      if (localModel() && allowed().length === 0) config.efforts = await liveLevels() ?? ['off']
       const effort = route().reasoningEffort ?? allowed()[0]
       if (localModel() && effort && effort !== 'off') {
-        const rows = await client.request('pshermes/pi-models', { refresh: true })
-        const levels = rows.find(row => row.id === route().model)?.levels
+        const levels = await liveLevels()
         if (levels) config.efforts = levels
       }
       if (!allowed().includes(effort)) throw new Error('Pi model requires an explicitly configured thinking level')
