@@ -236,7 +236,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           return Response.json({ error: `${harness} is busy; the model was not changed` }, { status: 409, headers })
         }
         if (/unknown|recovery/i.test(error?.message ?? '')) {
-          return Response.json({ error: `${harness} needs reconciliation before its model can change` }, { status: 409, headers })
+          // The owner cannot reconcile what it cannot read, and this branch covers several causes.
+          return Response.json({ error: `${harness} needs reconciliation before its model can change`,
+            reason: String(error?.message ?? '') }, { status: 409, headers })
         }
         // The reason matters for diagnosis: a swallowed message hides a history mismatch, a
         // provider refusal and an internal fault behind one sentence.

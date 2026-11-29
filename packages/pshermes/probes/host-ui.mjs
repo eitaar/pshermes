@@ -91,7 +91,8 @@ async function boot() {
   host = spawn(process.execPath, [DSH, '--profile', 'ui', '--no-open', '--host', '127.0.0.1',
     '--port', String(PORT), '--trusted-host', `127.0.0.1:${PORT}`], { cwd: workspace,
     env: { ...process.env, DSH_HOME: join(root, '.dsh'), NO_PROXY: '127.0.0.1',
-      PSHERMES_HERMES_BIN: 'C:/Users/eitab/AppData/Local/hermes/bin/hermes.exe' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      PSHERMES_HERMES_BIN: 'C:/Users/eitab/AppData/Local/hermes/bin/hermes.exe', HERMES_HOME: hermes },
+  stdio: ['ignore', 'pipe', 'pipe'] })
   let log = ''
   const forward = chunk => { const text = String(chunk); log += text; process.stdout.write(redact(text)) }
   host.stdout.on('data', forward)
@@ -136,6 +137,17 @@ if (created.status === 201) {
   const created2 = await fetch(`${base}/api/pshermes/hermes/sessions`, { method: 'POST', headers, body: '{}' })
   const body2 = await created2.text()
   console.log('hermes create', created2.status, body2.slice(0, 120))
+  if (created2.status === 201) {
+    const hermesId = JSON.parse(body2).sessionId
+    const rows = JSON.parse(await (await fetch(`${base}/api/pshermes/hermes/models?sessionId=${hermesId}`, { headers: { cookie } })).text()).models ?? []
+    const target = rows.find(row => String(row.model).startsWith('openai@')) ?? rows.find(row => String(row.provider).includes('pshermes')) ?? rows[0]
+    console.log('hermes picker rows', rows.length)
+    if (target) {
+      const switched = await fetch(`${base}/api/pshermes/hermes/model`, { method: 'POST', headers,
+        body: JSON.stringify({ sessionId: hermesId, model: target.model, provider: target.provider }) })
+      console.log('hermes setModel', switched.status, (await switched.text()).slice(0, 240))
+    }
+  }
 }
 
 host.kill()
