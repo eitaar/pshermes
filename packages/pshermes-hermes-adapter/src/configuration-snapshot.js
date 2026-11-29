@@ -24,6 +24,7 @@ export function createConfigurationSnapshot(initial) {
     unsetEnv: Object.fromEntries(Object.values(prepared?.registry.providers ?? {})
       .filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined])),
     piAgentDir: prepared?.registry.runtimes.pi.directory,
+    hermesAgentDir: prepared?.registry?.runtimes?.hermes?.directory,
   })
   let current = build(initial)
   return {

@@ -16,7 +16,7 @@ function configuration(generation) {
   ]]))
   return {
     registry: { providers, defaults: { hermes: `key-${generation}`, pi: `chat-${generation}`, dsh: `chat-${generation}` },
-      runtimes: { pi: { directory: `/pi/${generation}` } } },
+      runtimes: { pi: { directory: `/pi/${generation}` }, hermes: { directory: `/hermes/${generation}` } } },
     entries,
     environments: { pi: { [`KEY_${generation}`]: `pi-${generation}` }, hermes: { [`KEY_${generation}`]: `hermes-${generation}` }, dsh: { [`KEY_${generation}`]: `dsh-${generation}` } },
     writes: [],
@@ -39,6 +39,7 @@ function assertGeneration(current, prepared) {
   assert.equal(current.dshEnvironment, prepared.environments.dsh)
   assert.deepEqual(current.unsetEnv, { [prepared.registry.providers.key.apiKeyEnv]: undefined })
   assert.equal(current.piAgentDir, prepared.registry.runtimes.pi.directory)
+  assert.equal(current.hermesAgentDir, prepared.registry.runtimes.hermes.directory)
 }
 
 for (const modelRoute of [false, '', 0]) {

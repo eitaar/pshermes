@@ -103,12 +103,17 @@ export async function apply(ctx, initialConfig = {}) {
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
   const piMappings = await openMappings(ctx, 'pi')
   ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
+  // The backend must read the home the projection wrote: an operator's differing HERMES_HOME would
+  // leave Hermes loading a file pshermes never wrote, which surfaces as "Unknown provider" on the
+  // first model change instead of as a publish error.
   let hermesEnvironment = { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }
+  if (snapshot.current.hermesAgentDir !== undefined) hermesEnvironment.HERMES_HOME = snapshot.current.hermesAgentDir
   const backend = shareBackend((...args) => startBackend(...args, hermesEnvironment), discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
   const pendingChildren = new Map()
   const restartHermesBackend = async freshEnvironment => {
     hermesEnvironment = { ...snapshot.current.unsetEnv, ...freshEnvironment }
+    if (snapshot.current.hermesAgentDir !== undefined) hermesEnvironment.HERMES_HOME = snapshot.current.hermesAgentDir
     try {
       const started = await backend.restart(config.hermesBinary ?? process.env.PSHERMES_HERMES_BIN,
         randomBytes(24).toString('hex'), ctx.logger('pshermes'))
@@ -205,7 +210,7 @@ export async function apply(ctx, initialConfig = {}) {
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
   const piHandles = new Map()
-  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
+  await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
     isLocal: () => snapshot.current.local,
     getCatalog: () => snapshot.current.catalogFor('pi'),
     async getSessionCatalog(id, refresh) {

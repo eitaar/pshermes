@@ -91,7 +91,7 @@ async function boot() {
   host = spawn(process.execPath, [DSH, '--profile', 'ui', '--no-open', '--host', '127.0.0.1',
     '--port', String(PORT), '--trusted-host', `127.0.0.1:${PORT}`], { cwd: workspace,
     env: { ...process.env, DSH_HOME: join(root, '.dsh'), NO_PROXY: '127.0.0.1',
-      PSHERMES_HERMES_BIN: 'C:/Users/eitab/AppData/Local/hermes/bin/hermes.exe', HERMES_HOME: hermes },
+      PSHERMES_HERMES_BIN: 'C:/Users/eitab/AppData/Local/hermes/bin/hermes.exe' },
   stdio: ['ignore', 'pipe', 'pipe'] })
   let log = ''
   const forward = chunk => { const text = String(chunk); log += text; process.stdout.write(redact(text)) }
