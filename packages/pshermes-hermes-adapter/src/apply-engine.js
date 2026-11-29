@@ -30,12 +30,18 @@ export const applyBusyError = busyError
  * inference already reads the collection captured when it was prepared.
  */
 export function createApplyEngine({ directory, snapshot, deps }) {
+  // A turn admitted after the idle check would be killed by the Hermes restart below, and its
+  // mapping would be left pending with an unknown outcome. The flag closes that window from the
+  // admission side: submission refuses while an apply is publishing and restarting.
+  let applying = false
   return {
     isIdle: () => deps.isIdle(),
+    isApplying: () => applying,
     async requestApply() {
-      if (!await deps.isIdle()) return { ok: false, error: busyError }
+      applying = true
       let committed = false
       try {
+        if (!await deps.isIdle()) return { ok: false, error: busyError }
         const fresh = await (deps.prepare ?? prepareModelConfiguration)(directory)
         // Refused before publishing. A first publication has no live identity to check, so Setup must
         // publish it; an already-published configuration keeps this route as its recovery path.
@@ -56,7 +62,7 @@ export function createApplyEngine({ directory, snapshot, deps }) {
           // A refusal before any write is the seam's own answer, in its own words; the dashboard
           // renders it as a refusal rather than a generic failure. A partial save stays a failure.
           ...(!partial && refused(error) ? { refused: true } : {}) }
-      }
+      } finally { applying = false }
     },
   }
 }

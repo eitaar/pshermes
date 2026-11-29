@@ -341,6 +341,17 @@ test('a resumed Hermes turn reports no usage figure instead of the whole session
   } finally { await second.dispose() }
 })
 
+test('a message admitted while configuration is applying is refused, not killed by the restart', async () => {
+  const h = await host(undefined, { applyEngine: { isApplying: () => true } })
+  try {
+    h.agent.followup(message('hello'))
+    await tick()
+    assert.equal(h.shared.requests.some(r => r.method === 'prompt.submit'), false)
+    assert.equal(h.shared.mapping.get(sessionId)?.pending, undefined, 'nothing was left unknown')
+    assert.ok(h.notifications.some(n => n.name === 'agent/error' && /Configuration apply/.test(n.error.message)))
+  } finally { await h.dispose() }
+})
+
 test('changed canonical history blocks sending instead of starting a replacement conversation', async () => {
   const first = await host()
   first.agent.followup(message('initial'))

@@ -321,6 +321,9 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const submit = async request => {
     if (request.signal?.aborted) return
+    // An apply restarts the backend, which would kill this turn and leave its outcome unknown, so a
+    // message admitted while one is publishing is refused instead of lost.
+    if (deps.applyEngine?.isApplying?.()) throw refuse('Configuration apply is running; the message was not sent')
     if (running) throw refuse('Hermes turn is already running')
     const prepared = await prepareInput({ sessionId, content: request.content ?? [], signal: request.signal })
     const text = prepared.text

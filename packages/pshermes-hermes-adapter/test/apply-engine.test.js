@@ -49,6 +49,29 @@ async function fixture(t, overrides = {}) {
   return { directory, fresh, calls, activated, snapshot, deps, engine: createApplyEngine({ directory, snapshot, deps }) }
 }
 
+test('an apply is in progress for every step that could restart the backend', async t => {
+  // Admission refuses while isApplying() is true, so the flag has to cover the restart, not just
+  // the publication: a turn admitted after the idle check would be killed by it.
+  const seen = []
+  let engine
+  const f = await fixture(t, {
+    isIdle: async () => { seen.push(engine.isApplying()); return true },
+    restartHermesBackend: async () => { seen.push(engine.isApplying()); return { ok: true } },
+  })
+  engine = f.engine
+  assert.equal((await engine.requestApply()).ok, true)
+  assert.deepEqual(seen, [true, true])
+  assert.equal(engine.isApplying(), false, 'the window closes with the apply')
+})
+
+test('a refused apply leaves no in-progress window behind', async t => {
+  let engine
+  const f = await fixture(t, { isIdle: async () => { engine.isApplying(); return false } })
+  engine = f.engine
+  assert.equal((await engine.requestApply()).ok, false)
+  assert.equal(engine.isApplying(), false)
+})
+
 test('apply engine refuses while busy without preparing or publishing', async t => {
   const f = await fixture(t, { isIdle: async () => false })
   assert.equal((await f.engine.requestApply()).ok, false)
