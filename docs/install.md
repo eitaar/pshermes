@@ -4,7 +4,7 @@ pshermes is a dsh plugin. It gives the dsh WebUI three things:
 
 - a model picker that offers dsh, Pi and Hermes models, and starts the harness a model maps to
 - one managed ChatGPT sign-in shared by those harnesses
-- Pi and Hermes sessions that behave like dsh sessions (questions, skills, runtime commands, change cards, deletion)
+- Pi and Hermes sessions that behave like dsh sessions (questions, skills, runtime commands, change cards, archive)
 
 Nothing else is required: no launcher, no second dsh installation, no ownership store.
 

@@ -45,7 +45,7 @@ async function start(t, directory, overrides = {}, config = {}) {
     registerHermesModelRoutes: async () => {},
     shareBackend: () => ({ dispose() {} }), startBackend() {}, discoverBackend() {}, connectGateway() {},
     installDashboardService() {}, installConversations: async () => ({ release() {} }),
-    openChangeStore: async () => ({ close() {} }), createPiChanges: () => ({}), createPiDeletion: () => ({}),
+    openChangeStore: async () => ({ close() {} }), createPiChanges: () => ({}),
     ...overrides }
   await new Function(...Object.keys(dependencies), `${body}; return apply`)(...Object.values(dependencies))(ctx,
     { modelRegistryDir: directory, localProviderDirectory: directory, ...config })

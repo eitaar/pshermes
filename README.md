@@ -145,7 +145,7 @@ the same end-to-end checks haven't been completed on other platforms.
 
 - Context, usage, attachments and detailed tool views vary by harness. Permissions follow each harness's settings; Pi's terminal-only interfaces aren't recreated.
 - Moving history between harnesses and asking Hermes to delegate to Pi or dsh aren't available yet. Turns with an unknown outcome aren't automatically replayed.
-- The separate [session deletion plugin](packages/pshermes-session-deletion/README.md) permanently deletes the transcript and retained evidence when you archive an eligible managed Pi conversation. It isn't included in the two packages above.
+- Archiving is dsh's own action and means what it means there: the conversation leaves the sidebar and every artifact stays on disk. There is no in-product permanent delete; remove a Pi transcript by hand if you need it gone.
 
 Older design notes and test records may describe earlier behavior.
 The current menu selects the harness directly; there is no `pshermes` mode or `modelRoutes` table.

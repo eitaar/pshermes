@@ -1,4 +1,0 @@
-# Inserts this plugin's Host row into the profile's layer stack.
-- insert:
-    - id: pshermes-session-deletion
-      name: '@pshermes/session-deletion'

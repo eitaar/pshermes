@@ -12,7 +12,6 @@ import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
-import { createPiDeletion } from './pi-deletion.js'
 import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
 import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW } from './model-registry.js'
@@ -248,9 +247,8 @@ export async function apply(ctx, initialConfig = {}) {
       return true
     },
   })
-  ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
-    mappings: piMappings, handles: piHandles, release: id => pi.release(id),
-  }))
+  // Archive is dsh's own: it hides the conversation and keeps every artifact, so an archived Pi
+  // view needs no coordinator and the product makes no deletion promise it would have to keep.
 }
 
 /**
