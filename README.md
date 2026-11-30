@@ -2,7 +2,7 @@
 
 # <img src=".github/assets/pshermes-header.svg" alt="pshermes" width="520">
 
-**cba syncing stuff across three harnesses? i fixed that for you. ur welcome.**
+**cba syncing stuff across three harnesses? dw, I solved that for you. ur welcome.**
 
 English · [日本語](README.ja.md)
 
