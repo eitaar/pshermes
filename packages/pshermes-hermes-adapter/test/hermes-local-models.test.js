@@ -54,6 +54,15 @@ test('the Hermes live listing keeps advertised efforts for API-key models', asyn
   assert.deepEqual(await listing.read(true), [{ id, endpoints: ['/v1/chat/completions'], levels: ['low', 'medium', 'high'] }])
 })
 
+test('the Hermes live listing keeps the plan flag a catalog-only install relies on', async t => {
+  const id = 'plan/gpt-6.2-sol'
+  const { directory, url } = await providerHome(t, { models: [{ id, siwc: true, supported_endpoints: ['/v1/responses'] }] })
+  await writeFile(join(directory, '.pshermes-provider-host.json'), JSON.stringify({ port: url, key: 'k'.repeat(43) }))
+  const listing = createHermesLocalModels({ directory, inferenceKey: 'fixture-inference-key' })
+  // Without the flag the picker groups a plan model under the connection group instead of openai.
+  assert.deepEqual(await listing.read(true), [{ id, siwc: true, endpoints: ['/v1/responses'] }])
+})
+
 test('the listing stays undefined when no local provider is configured', async () => {
   const listing = createHermesLocalModels({})
   assert.equal(await listing.read(true), undefined)

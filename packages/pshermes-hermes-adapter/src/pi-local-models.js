@@ -28,6 +28,9 @@ export default function (pi) {
     if (!/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(source?.baseUrl)) return
     const configured = new Map(source.getModels().map(model => [model.id, model]))
     let last, key
+    // The plan flag only exists on the catalog rows, so it has to be remembered here to reach the
+    // catalog channel below: a catalog-only install has no declaration to carry it.
+    const planIds = new Set()
     pi.registerProvider(provider, { async refreshModels({ allowNetwork, credential, baseUrl, signal }) {
       if (baseUrl !== source.baseUrl) return []
       // Pi recomposes this provider cache-only before it asks for a network refresh.
@@ -48,9 +51,11 @@ export default function (pi) {
         const plan = siwc === true || isPlanModel(id)
         if (!/^[^/\s]+\/.+$/u.test(id) || unique.has(id)) {
           last = []
+          planIds.clear()
           return last
         }
         unique.add(id)
+        if (plan) planIds.add(id)
         // The default model always has a bootstrap row, so a declaration has to overlay it rather
         // than stand in for it, or the published model keeps the generic limits.
         const configuredRow = configured.get(id)
@@ -78,8 +83,13 @@ export default function (pi) {
         }
         const result = await refreshing
         if (result?.aborted || result?.errors.size) throw new Error('Pi catalog refresh failed')
-        models = registry.getAvailable().filter(model => model.provider === provider).map(model => model.reasoning && model.thinkingLevelMap
-          ? { id:model.id, levels:Object.keys(model.thinkingLevelMap).filter(level => level !== 'off' && model.thinkingLevelMap[level] != null) } : model.id)
+        models = registry.getAvailable().filter(model => model.provider === provider).map(model => {
+          const plan = planIds.has(model.id) || isPlanModel(model.id)
+          const levels = model.reasoning && model.thinkingLevelMap
+            ? Object.keys(model.thinkingLevelMap).filter(level => level !== 'off' && model.thinkingLevelMap[level] != null) : undefined
+          if (levels === undefined && !plan) return model.id
+          return { id: model.id, ...(levels === undefined ? {} : { levels }), ...(plan ? { siwc: true } : {}) }
+        })
       } catch { /* Never expose a credential or a native error over this channel. */ }
       if (process.connected) process.send({ type: message.type, id: message.id, models }, () => {})
     }
