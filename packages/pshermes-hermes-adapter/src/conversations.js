@@ -166,12 +166,11 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       }
       try {
         const settings = await readSettings?.(ids[0])
-        // The stored provider is the harness's own; the picker marks the connection group instead.
-        const shown = settings && typeof settings.provider === 'string' && typeof settings.model === 'string'
-          ? { ...settings, provider: ownedGroup(settings.provider, settings.model) } : settings
-        return shown === undefined
-          ? Response.json({ error: `${harness} view is not available` }, { status: 404, headers })
-          : Response.json(shown, { headers })
+        if (settings === undefined) return Response.json({ error: `${harness} view is not available` }, { status: 404, headers })
+        if (typeof settings?.provider !== 'string' || typeof settings.model !== 'string') return Response.json(settings, { headers })
+        // A stable ID doesn't say whether this is a plan model. Use the picker's group without refreshing its catalog.
+        const entry = routeFor(settings.model, settings.provider, await sessionCatalog(ids[0]) ?? [], true)
+        return Response.json({ ...settings, provider: entry?.provider ?? ownedGroup(settings.provider, settings.model) }, { headers })
       } catch {
         return Response.json({ status: 'unavailable' }, { status: 503, headers })
       }

@@ -464,6 +464,35 @@ test('the Hermes picker serves a provider-scoped live catalog to every owned vie
   assert.equal(select.status, 200, 'a live model is selectable against the session catalog')
 })
 
+for (const [harness, nativeProvider] of [['pi', 'pshermes'], ['hermes', 'custom:pshermes']]) {
+  test(`${harness} settings restore the session picker's stable plan and API-key selections`, async t => {
+    const reasoning = { efforts: [{ id: 'high' }] }
+    const plan = { model: 'plan/org/m', provider: nativeProvider, nativeProvider, siwc: true, reasoning }
+    const work = { model: 'work/org/m', provider: `${nativeProvider}-work`, nativeProvider, reasoning }
+    const refreshes = []
+    let model = plan.model
+    const h = await host({ harness, saved: [['owned', { cwd: '/work' }]],
+      getSessionCatalog: (id, refresh) => {
+        if (refresh) refreshes.push(id)
+        return [{ ...plan, provider: 'other', nativeProvider: 'other' }, plan, work]
+      },
+      readSettings: () => ({ status: 'ready', model, provider: nativeProvider, reasoningEffort: 'high' }),
+    })
+    t.after(h.disposeAll)
+    const get = async name => (await h.routes.get(`/api/pshermes/${harness}/${name}`).fetch(
+      new Request(`http://localhost/${name}?sessionId=owned`))).json()
+    const { models } = await get('models')
+    for (const entry of [plan, work]) {
+      model = entry.model
+      const settings = await get('settings')
+      assert.equal(settings.provider, entry.provider)
+      const selected = models.find(row => row.model === settings.model && row.provider === settings.provider)
+      assert.ok(selected?.reasoning.efforts.some(effort => effort.id === settings.reasoningEffort))
+    }
+    assert.deepEqual(refreshes, ['owned'], 'only opening the picker refreshes the catalog')
+  })
+}
+
 test('a grouped Hermes model stays selected in the picker and accepts a configured effort', async t => {
   const model = 'fixture/deepseek-v4.1-flash'
   const nativeProvider = 'custom:pshermes-chat'
