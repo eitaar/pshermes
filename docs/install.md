@@ -1,10 +1,10 @@
 # Installing pshermes into an existing dsh
 
-pshermes is a dsh plugin plus one CLI entry point. It gives the dsh WebUI three things:
+pshermes is a dsh plugin. It gives the dsh WebUI three things:
 
 - a model picker that offers dsh, Pi and Hermes models, and starts the harness a model maps to
 - one managed ChatGPT sign-in shared by those harnesses
-- Pi and Hermes sessions that behave like dsh sessions (questions, skills, runtime commands, change cards, deletion)
+- Pi and Hermes sessions that behave like dsh sessions (questions, skills, runtime commands, change cards, archive)
 
 Nothing else is required: no launcher, no second dsh installation, no ownership store.
 
@@ -49,11 +49,12 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 
 - `models.yml` — the model/provider inventory
 - `.env` — adjacent keys for any provider that needs one
-- `.pshermes-auth/` — the managed ChatGPT credential store (created on sign-in)
+- `.pshermes-auth/` — the managed ChatGPT credential store (created by the first status read or sign-in)
 - `.pshermes-startup/` — the startup lock
 
 Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
-written by the startup CLI, not by the plugin.
+written by the plugin's publish step (the Setup tab on an uninitialized/stale mount, or the
+Overview's Apply when settings are pending), never by hand.
 
 There is no model-to-harness routing table. A harness carries every model whose
 `native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
@@ -74,21 +75,19 @@ harness projects the models it declares from the same `models.yml`.
 ## 4. Sign in once
 
 ```text
-pshermes --config-dir <dir> auth login --consent
-pshermes --config-dir <dir> auth status
+dsh web --profile <profile>
 ```
 
-`auth login` opens the browser and stores the ChatGPT credential in `<dir>/.pshermes-auth`;
-`auth status` prints the redacted registration without tokens. The plugin reads that same store at
-request time and the credential never leaves it except as an access token for one managed request.
+Open the pshermes dashboard and use its sign-in (it opens the browser with explicit
+consent) to store the ChatGPT credential in `<dir>/.pshermes-auth`. The Overview shows
+the redacted registration without tokens, and logout removes local credentials. The
+plugin reads that same store at request time and the credential never leaves it except
+as an access token for one managed request. With the CLI gone there is no second
+surface for account operations.
 
-Then check the projection before starting anything:
-
-```text
-pshermes --config-dir <dir> --dsh-entry <path-to-dsh-entry.js> --profile <profile> --check
-```
-
-`--check` validates the projection without publishing anything or starting dsh.
+Then publish from the dashboard's Setup tab: its publish checks the projection and
+validates installed Pi/dsh schemas before writing anything. Restart the Host so dsh
+adopts the published generation.
 
 ## 5. Start dsh
 
@@ -102,11 +101,13 @@ Two facts about the first start:
 - **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
   to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
   that happens anyway, the error names the session id and the directory to remove.
-- **The Hermes route adds one provider row to your own Hermes config.** pshermes writes
-  `providers.openai` (base URL `https://api.openai.com/v1`, `api_mode: codex_responses`) plus its
-  models, and sets `key_cmd` to the credential helper. Hermes' own `key_cmd` extension point mints
-  the token per request, so no provider plugin is installed and there is no second Hermes home.
-  Your `model.default` and every other provider stay yours; a pshermes session pins its model.
+- **Every harness gets one loopback row, and nothing per model.** pshermes writes
+  `providers.pshermes` pointing at the Local Provider (`http://127.0.0.1:<port>/v1`) plus the
+  harness default; Hermes additionally gets the `pshermes-chat` companion because it needs a Chat
+  Completions row beside the Responses one. Pi's row names its default model, because Pi's CLI drops
+  a provider row that declares none. No credential helper and no `key_cmd` are installed: the
+  harnesses hold one shared inference key and the upstream tokens stay inside the Local Provider
+  process (ADR-0147). Your `model.default` and every other provider stay yours.
 
 ## What pshermes does not do
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { expandSkillRoots, mountSkillCatalog, runtimeSkillDirs } from '../src/skill-catalog.js'
-import { invokedSkillNames, skillInstructions, withoutSkillGestures } from '../src/skill-invocation.js'
+import { appendSkillInvocations, invokedSkillNames, skillInstructions, withoutSkillGestures } from '../src/skill-invocation.js'
 
 const skill = (name, extra = {}) => ({
   name,
@@ -139,4 +139,22 @@ test('runtime roots are widened by one level so categorised libraries are readab
   assert.ok(roots.includes('C:/Users/eitab/AppData/Local/hermes/skills'))
   assert.ok(roots.some(root => root.endsWith('apple')))
   assert.ok(roots.includes('C:/definitely-absent'))
+})
+
+test('a natively expanded gesture records no skill message with undefined text', () => {
+  // Hermes expands the gesture itself, so there is no pshermes-rendered instruction to record.
+  // Writing one with undefined text puts non-JSON data into the durable log.
+  const appended = []
+  appendSkillInvocations({ append: (type, data) => appended.push({ type, data }) },
+    { gestures: ['cognitive-rhythm-writing'], instructions: [] })
+  assert.deepEqual(appended, [])
+})
+
+test('each gesture records its own expansion, not the joined prompt', () => {
+  const appended = []
+  appendSkillInvocations({ append: (type, data) => appended.push(data) },
+    { gestures: ['alpha', 'beta'], instructions: [] },
+    [{ name: 'alpha', message: 'ALPHA BODY' }, { name: 'beta', message: 'BETA BODY' }])
+  assert.deepEqual(appended.map(m => [m.source.name, m.content[0].text]),
+    [['alpha', 'ALPHA BODY'], ['beta', 'BETA BODY']])
 })

@@ -1,5 +1,330 @@
 # Current implementation status
 
+## ADR-0147 complete: the harnesses read the loopback row (2026-11-26)
+
+[ADR-0147](adr/0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md) is
+shipped in full. All five items landed as `0e5f156` (declaration-driven provider), `8d55ee4`
+(no per-model distribution, no `key_cmd`, no live dsh settings seam), `b3112c9` (no direct
+SIWC bridge), `9fb09b4` (no apply generations, activation evidence or pending holds) and
+`e4c328c` (no work lease).
+
+What that leaves:
+
+- **One native write per wire protocol per harness.** Pi gets `providers.pshermes` and
+  Hermes gets its loopback row plus the `-chat` companion; dsh keeps only
+  `agent-default-model {provider: pshermes, model}`. Pi's row also names the current default
+  model, because its CLI refuses `--provider pshermes` for a provider row that declares no
+  model (amendment in ADR-0147, measured against Pi 1.6.1). Nothing else is written per
+  model, so a registry edit changes native bytes only when the provider declaration or a
+  default changes.
+- **Addresses are stable.** The Local Provider binds the port declared in
+  `providers.pshermes.baseUrl`, so a native row never points at a dead port after a provider
+  restart (`34cd165`, `packages/pshermes/test/port.test.js`).
+- **Authentication lives in one process.** SIWC access tokens exist only inside the Local
+  Provider. `installDshManagedKeys` remains, because dsh's resolution chain cannot see
+  `generated/dsh.env` and the registry schema requires an `apiKeyEnv` reference.
+- **Apply is publish-then-restart.** The engine prepares, publishes, restarts the Hermes
+  backend and swaps the snapshot; there is no staged slice, generation, hold or verification
+  child. Exclusion is on the write side alone: apply and Setup refuse while a managed runtime
+  is serving a turn.
+- **Readiness is one axis.** `uninitialized` / `validation` / `active` / `stale`, decided from
+  whether the managed files hold the published bytes. Drift is reported, not enforced.
+- **Changed files are dsh's.** [ADR-0148](adr/0148-changed-files-are-dshs.md) deleted pshermes'
+  own Pi change pipeline (evidence, extension, service, store and the isolated-realm bridge) and
+  left the stock `dsh-workspace-changes` on its normal seat. A Pi session outside a git work tree
+  therefore lists no changed files, as Hermes and dsh sessions already did.
+
+Verified on real binaries after the retirement: `packages/pshermes/probes/pi-zero-models.mjs`
+drives a turn through real Pi 1.6.1 and `packages/pshermes/probes/hermes-zero-models.mjs`
+starts real Hermes on the loopback-only projection. With the four native binaries
+(`PSHERMES_DSH_ENTRY`, `PSHERMES_PI_CLI`, `PSHERMES_HERMES_SOURCE`, `PSHERMES_HERMES_PYTHON`)
+configured the adapter suite is 668 tests, 659 passing, no failures and 9 skips, and
+`packages/pshermes` is 51/51. The enabled run also exposed a real defect: Pi refuses to start
+on a provider row that declares no model, so its native row now names the harness default
+(amendment in ADR-0147).
+
+The three layers are now exercised together rather than only against fakes:
+`probes/pi-loopback-inference.mjs` runs real Pi from the published `models.json` through the
+real Local Provider to a fixture upstream, and `probes/pi-host-composition.mjs` boots a
+disposable dsh web profile, trades its printed token for the owner cookie, creates a
+Pi-owned conversation through the adapter's own route and prompts it. That composition found
+a second defect: a conversation started from a model declared on an upstream provider was
+routed to that provider, so Pi was launched with `--provider <upstream>` and refused it
+(`34a98c4`). A headless profile cannot host the adapter at all — its plugin requires the
+`connection` service, which only the web app provides — so this is the one path that
+verifies the layer, and it needs no browser.
+
+Two whole coverage lanes were retired once that environment was finally available, because
+both described mechanisms ADR-0147 removed. The three-harness browser composition required
+Pi, Hermes and dsh to reach ChatGPT themselves. The `PSHERMES_CODEX_CONTRACT=1` lane (six
+files, 851 test lines and the fixtures behind them) measured 14 passing and 47 failing: the
+failures asserted central-auth-before-dispatch, managed routes and a pinned
+`@deepseek-ai/dsh-llm-pi-ai` version, and the rest leaned on the older `ctx.waterfall` plugin
+API. What those lanes claimed to protect now lives in `packages/pshermes` (central auth, SIWC
+and publication, 51 tests) and in the real-binary probes, so neither lane can go unrun again.
+
+### Superseded by ADR-0147
+
+The sections below describe mechanisms that no longer exist and are kept as measurement
+history: the dsh live apply through the Host settings seam (2026-11-19), the activation
+generation and pending-hold semantics quoted in it, the per-model distribution those holds
+protected, and the Pi change-evidence pipeline the October verification reports measured
+(ADR-0148). Read them as what was true at their date, not as current behaviour.
+
+## Local provider and retirement of dashboard model editing (2026-11-22)
+
+The opt-in [local provider](../packages/pshermes/README.md) reads each connection's upstream catalog. The dsh picker can select a newly listed chat model in the same conversation without editing the registry, running Apply or restarting the Host. See [what was verified](research/local-provider-model-discovery.md).
+
+The dsh dashboard no longer edits providers, secrets, models or defaults, imports model candidates, or returns raw YAML. Edit `models.yml` and the adjacent `.env` locally for harnesses still using the registry. Overview, sign-in/out, Setup publication and conditional Apply on Overview remain. Pi and Hermes still depend on the published native configuration; their stock pickers were migrated to the loopback catalog later (`8d55ee4`), so what they publish now is one provider row and a default. The dated sections below describe earlier delivery checkpoints.
+
+## dsh live apply through the Host settings seam (2026-11-19)
+
+Apply no longer needs a Host restart for the ordinary dsh change. dsh's `llm-pi-ai`
+providers and its `agent-default-model` default are volatile rows, so the registry-managed
+part of each namespace is written through the Host's own settings service
+(`ctx.get('settings').replace`) instead of the profile bytes. Registry-managed is the
+whole claim: the replace carries the managed providers, so a provider the owner hand-added
+to the profile, or an unmanaged field inside a managed provider, is not preserved by it —
+those survive only on the raw paths. dsh re-registers the models from the resulting
+`loader/volatile-update` and serializes its own profile, so pshermes never double-writes
+and the published-identity fingerprint stays intact. This shrinks the dsh exception
+[ADR-0145](adr/0145-dsh-web-only-startup.md) states: a restart is now the exception, not
+the rule. Design:
+[dsh live apply](superpowers/specs/2026-11-19-pshermes-dsh-live-apply.md).
+
+Three consequences made the live path real rather than cosmetic. The dsh model list is
+no longer frozen at mount: `chatgptModelsForDsh` is built inside each snapshot slice, so
+the admission gate reads `snapshot.activeFor('dsh').chatgptModelsForDsh` per stream and a
+model the apply just added is admitted as soon as the dsh hold clears. That is a promise
+about a gate that exists: the gate itself is installed at boot, and only when the install
+already had a managed dsh model. An API-key-only install installs none, so the seam
+declines the live path for the *first* ChatGPT model added there — the plan falls back to
+raw publication and Runtimes reports `pending-host-restart`, because a restart is what
+installs the missing gate. No session hook is fabricated mid-apply.
+Admission shares the apply's lease, so a dsh stream that arrives while an apply is in
+flight is refused instead of answering from the slice being replaced — the stale-key
+window and the refused-new-model window are the same window, and it is closed. The hold
+and the slice move together: a live-applied dsh clears its hold only beside
+`snapshot.activate('dsh')`, so no instant exists where the old slice answers unheld.
+Readiness compares the dsh target semantically when the bytes differ — both sides parsed,
+both well-formed, same tags and values, key order and quoting free — so a profile dsh
+serialized itself is Active, while a truncated or malformed file still classifies as
+drift, and only a real difference is stale. A tag is meaning: a literal that became a
+same-text `!!js` expression is drift, because `toJS()` would erase exactly that difference.
+The seam is revision-checked and verified. Both namespaces' revisions are read before
+either write and passed as the expected revision, so a native edit between the two
+replaces is detected instead of silently overwritten; a plan aimed at a profile other
+than the running one is refused before any write, with the same copy Setup uses. A
+resolved replace is not adoption, so the seam reads dsh's own registry back —
+`listProviders` and `listModels` must serve the plan's providers and models, because
+dsh's adapter catches a route conflict, logs it, and keeps the previous registration.
+The failure semantics are the hold's, not the write's: a concurrent-edit conflict
+(`SETTINGS_CONFLICT`) is refused before the remaining raw publication, and any other live
+write failure reports `failed` and keeps the hold rather than promising that a restart
+would adopt something. The two replaces are sequential, so a conflict on the second
+leaves the first landed: the answer carries `committed`, the dashboard shows the partial
+save rather than a plain refusal, and the refusal stops the rest of the apply — it does
+not undo a write already made. A fallback publication stages its next-restart marker,
+and a second apply while that marker stands stays on the raw semantics and keeps it:
+a live write would clear the restart the owner is still waiting on. Runtimes shows the
+difference, because only `pending-host-restart` now means the raw fallback.
+
+What remains, stated plainly: the first Setup publication still adopts at the next Host
+restart, because it writes the non-volatile rows — the adapter row, the
+`pshermes-managed-default` bridges, isolate — that the settings seam cannot express. The
+same raw fallback is taken when a plan carries a row-level difference, when the Host has
+no settings service (it resolves only on a profile-backed boot), when the plan
+projects only one of the two namespaces — the ordinary live path requires both — when a
+fallback publication is still unadopted, and for a first ChatGPT model on an install that
+booted with no managed dsh model. Files are
+a separate matter from adoption: the live path publishes every other write at once,
+`generated/dsh.env` included, and skips only the dsh profile file, which dsh serializes
+itself; the new bytes reach dsh's credential answers only when three things hold together —
+the projection-reading override was installed at boot, which needs an Active mount *and*
+something for it to answer from (a managed dsh model or a projected key); a mount with
+neither installs no override even when Active, and a stale one mounts its admission gate
+without the projection, so in both the bytes resolve nothing until the restart — the apply
+cleared that generation's dsh hold, and the apply activated the slice. Publication alone
+never resolves anything. Verified by test only: the suite is green at 1206 tests / 1047
+pass / 0 fail / 159 skipped, and no live-browser confirmation of the flow has been run for
+this slice.
+
+## dsh-web-only startup (2026-11-18)
+
+The pshermes CLI is deleted; `dsh web` is the sole start path and the dashboard is
+the sole configuration and sign-in surface. The plugin classifies the install before
+mounting (Active / Uninitialized / Stale / Validation defect, [ADR-0145](adr/0145-dsh-web-only-startup.md)):
+a fresh install mounts uninitialized with only the dashboard, its Setup tab carries
+sign-in and first-run publication (`POST /api/pshermes/dashboard/setup/publish`, exclusive with the apply
+engine), and the operator restarts the Host to adopt the published generation. Native
+drift no longer kills the Host at mount: a stale mount holds admissions via a persisted
+`startup-drift` hold and keeps the dashboard for repair. A directly started dsh
+resolves managed API keys through a `credentials.resolve` override that answers from
+the active generation's projection, so the removed launcher's env injection has no
+equivalent gap; a value stored natively in dsh after mount still outranks it.
+
+Implementation state: Tasks 1-6 of
+[the dsh-web-only plan](superpowers/plans/2026-11-18-dsh-web-only-startup.md) are
+committed and suite-green (1169 tests / 1010 pass / 0 fail / 159 skipped); docs
+(ADR-0145, README×2, central-authentication, central-model-configuration,
+install, STATUS) landed with a four-round fact-check. Task 7's disposable-profile
+browser acceptance ran on 2026-11-18 against a temp `DSH_HOME` and API-key-only
+registry — the uninitialized/stale/post-restart-active state machine,
+`setup/publish` outcomes, and the apply route all behaved as designed
+([verification record](verification/2026-11-18-dsh-web-only-startup.md)); real
+ChatGPT OAuth sign-in remains untested on a live Host (suite pins only). Not done:
+a deploy decision for the owner's installed profile — nothing in this slice is
+deployed to the installed Host, which still runs the pre-CLI-abolition build from
+`feat/webui-dashboard` HEAD before this slice.
+
+## Configuration management in the pshermes dashboard (historical, 2026-11-17)
+
+The sidebar now has a `pshermes` entry and a matching keyed main panel with Overview,
+Providers, Models and Runtimes tabs. It edits the canonical configuration rather than
+keeping a second registry: provider addition and write-only credential entry, model
+add/update/remove, per-harness defaults and repair of a registry that becomes invalid
+while the Host is running. Online SIWC login/logout uses the central auth store. Each
+conversation is pinned to the account that was current when it was established, and a
+pinned conversation refuses a different account before any credential work. A genuinely
+new conversation adopts whatever account is current at the time, so a Host started under
+one account can serve another after a dashboard login without a Host restart. Two
+account boundaries remain: the Hermes check pins the turn rather than the credential
+mint, because Hermes' `key_cmd` is global. The stock model picker is unchanged.
+
+Subsequent fixes landed after this section was first written. Dashboard sign-ins no
+longer mint a new OAuth client per request: the login passes the active registration
+(or the only record after logout), a same-client same-subject re-login keeps the
+registration and its pinned conversations usable, and a same-client different-subject
+login is refused with 409 `Sign in with the same account as the selected registration.`
+before anything is written. The real SIWC provider's deliberate identity-mismatch
+refusal now reaches that 409 instead of collapsing into a 500. The login performs a
+fresh status read immediately before the transaction: a concurrent logout or committed
+change between the choice gate and that read is refused with the authenticated-change
+409, and a pending registration left by a failed concurrent sign-in is reused instead
+of duplicating. Two exact review scenarios are pinned by tests (a logout landing between
+the reads; a multi-record state reached between the reads, which requires an explicit
+choice). A stale auto-selection can no longer open the browser for an account the user
+never chose.
+
+The original dashboard used exact dsh Fetch routes for editing. Those routes, including `GET /registry`, have since been removed. Owned responses still use `no-store`; unknown routes get the transport’s 404.
+
+Pending model and credential changes raise admission holds, and every path that causes
+native inference — composer submission, compaction, slash commands, model and reasoning
+changes — is refused while a hold applies. Inspection is not: settings reads, the command
+catalog and discard recovery stay usable. External edits to the files do not themselves create dashboard holds.
+
+Explicit apply takes a work lease for its whole duration, so a turn admitted after the
+idle sample cannot have its runtime restarted underneath it; the lease is released on
+every path, and a second apply is refused with a distinct message. Idle is not a
+point-in-time peek: a runtime's persisted unknown-outcome marker counts as live work,
+because a rejected adapter promise is not native completion. Idle inspection, including
+warm command catalogs, neither waits for nor vetoes an apply, while discard recovery
+waits through an apply and holds mutual exclusion so a restart cannot land mid-rebaseline.
+Each runtime's outcome is reported independently: Hermes clears its hold after a verified
+owned-backend restart, and Pi after a verified child spawn using the published generation.
+A newer hold survives an older apply.
+
+Two idle rules need their limits stated. A persisted unknown-outcome row inherited from a
+previous Host does not block a global apply, because its native work is unreachable by
+definition, while a row this Host created or spawned a child for does block it; if the
+mapping tables cannot be read the apply is refused rather than guessed at. An externally
+owned Hermes backend cannot be restarted by the adapter and keeps its hold. dsh models
+stay Pending until the next Host restart because a plugin cannot restart the Host it runs
+in, and that hold is cleared by the restart which publishes the staged configuration:
+a marker recording the staged generation and a hash of the published bytes is verified at
+startup before the hold is cleared, so a WebUI reload is not enough and an unrelated
+output change can conservatively require another apply. dsh-native live apply is not
+provided.
+
+These boundaries remain. API-key-only dsh sessions are outside hold enforcement;
+dsh holds are checked at each managed LLM stream admission, not at a universal dsh
+session gate. Pi activation after an apply is a per-verification callback, not a
+runtime-wide switch: the next `start()` that verifies a child activates the published
+catalog for that runtime, so a Pi runtime with no usable existing view cannot be
+bootstrapped from the dashboard alone and needs the operator to open a conversation
+or restart. `Failed` in Runtimes is session-scoped to the latest apply
+result; the persisted truth is the hold. Drift detection from ADR-0137 Q33/Q37 has
+no implementation and remains out of scope. Remote-WebUI SIWC is also outside this
+slice: login requires the browser and callback to reach the Host machine.
+
+The slice was developed against `@deepseek-ai/dsh` **0.2.2-rc.3**, also the installed
+version checked for this handoff. The keyed `main` slot, `sidebar.panellist`,
+function-valued label and `{ size }` icon contract are pinned to that generation and
+need rechecking on a dsh upgrade.
+
+Verification is the package suites, not a live rollout: the adapter reports 1085 tests,
+927 pass, 0 fail and 158 skipped; the session package reports 11 tests, all passing.
+The mocked client and route tests passed. No browser acceptance ran: there is no
+existing runnable disposable-profile dashboard setup with a fake auth store, and the
+browser runner entry/session opt-ins are unset. Sidebar reachability, panel selection,
+Overview rendering, provider Pending, apply clearing the hold and tab navigation in an
+installed Host remain unverified. The live login round trip and a real provider add
+are left to the owner on the live installation. The exact checks and gaps are in the
+[verification record](verification/2026-11-17-dashboard-handoff.md).
+
+## Hermes questions and approvals reach the WebUI (2026-11-16)
+
+Hermes may ask the *client* a question and block until it is answered. pshermes' gateway
+client handles only the requests it sent plus `event` notifications, and it never
+advertised the capability, so Hermes classified the connection as one that cannot answer
+and returned without sending a frame. A Hermes command that needed approval showed
+nothing in the WebUI, and the `clarify` tool looked as if nobody had answered.
+
+That bridge now exists. `GatewayClient` carries the other half of JSON-RPC
+(`onServerRequest`, `respond`, `respondError`) and advertises
+`client.capabilities {server_requests: true}` before any session is resumed.
+`src/hermes-questions.js` maps the two native request shapes onto dsh's existing
+question composer and back: `clarify` answers per `qid`, with a multi-select as the JSON
+array string Hermes decodes and a skipped question as `null`; `approval` answers the
+exact chosen word from the choices the queue proposed.
+
+What is deliberately not translated: a cancelled approval writes no response frame.
+Cancelling is a withdrawal, not a refusal, and a written `deny` would report a decision
+the user never made. The command text is shown exactly as Hermes sent it, already redacted
+server-side; pshermes performs no redaction of its own and never re-derives `choices`,
+which `allow_session` and `smart_denied` trim upstream.
+
+Two native contracts the first pass got wrong, found in final review and corrected with
+failing tests first:
+
+- A cancelled `clarify` answers `{}`, not `{answers: null}`. Hermes keys cancellation on
+  the *absence* of `answers`; a present key is merged and reported as `submitted`, which
+  would tell the model the user answered when they cancelled.
+- The approval intent is attached only when dsh can express the whole choice set. dsh
+  requires an approval intent's action labels to equal the question's options exactly
+  (`BAD_INTENT`), and it has no slot for Hermes' `session` grant, so the common
+  `once/session/always/deny` card carries no intent and renders as the generic option
+  list. Options are never dropped to fit the intent.
+
+Cancellation is also recorded when a request arrives rather than when its ask starts, so a
+request withdrawn while queued never opens a stale card, and connection loss, replacement
+and disposal withdraw whatever is still on screen.
+
+Declining an unsupported request is method-specific, because the blanket answer was unsafe:
+a window-owned method (`preview`/`terminal`/`window`/`tour`) is declined with Hermes' own
+`4404` so the Desktop window can still answer, while a credential prompt is left unanswered.
+Hermes turns a unanimous decline into `{value: "<error json>"}`, and its secret and sudo
+callbacks save any non-empty string as the credential, so answering at all would have
+replaced a stored secret with an error message. Silence was chosen over the other
+credential-safe shapes (including an empty `value`) because any response settles the shared
+request at once and would cancel a prompt another Desktop window is showing.
+
+Verified by test only: the package suite passes with no failures. No browser acceptance, no real
+Hermes round trip and no paid inference were performed for this slice.
+
+Known limit, stated plainly: an approval or question that is open across a reconnect is
+not re-delivered. Hermes replays unanswered requests through `open_requests` on
+`session.resume`/`session.events.since`, and pshermes ignores them, so such a card stays
+invisible until it times out. This is strictly better than never seeing it, and it is not
+complete.
+
+Out of scope and unchanged: permission profiles, approval floors and sandbox enforcement;
+`approval.received` acknowledgement and resolve-all; the one-string prompts (`sudo`,
+`secret`, vault, MCP consent); `setup_beat`; and the window-owned `preview`/`terminal`/
+`window`/`tour` bridges. Design and plan:
+[design](superpowers/specs/2026-11-16-hermes-server-requests-design.md),
+[plan](superpowers/plans/2026-11-16-hermes-server-requests.md).
+
 ## An ordinary install, verified (2026-11-12)
 
 The packed tarballs install into an npm-installed dsh 0.2.2-rc.1 with no launcher and no
@@ -406,3 +731,11 @@ today's workspace.
 
 No milestone completion, central approval enforcement, full native UI parity,
 or general remote-runtime compatibility is claimed by this checkpoint.
+
+## First-publication live apply and never-prompted model confirm (2026-11-19)
+
+Slice spec: docs/superpowers/specs/2026-11-19-first-publication-live-apply.md (4719338). Issue #95 (first-Setup restart) and issue #96 (never-prompted model-confirm 503).
+
+- Setup publishes the prepared files and stages a `dshActivation` marker; the operator restarts the Host. The experimental, test-only first-publication live hook was removed. Ordinary Runtimes Apply still uses the live settings seam where supported.
+- #96: a never-prompted Hermes session (zero messages) whose `config.set` was acknowledged now confirms the switch when the live row names the captured pre-switch model (`previousModel`, nonempty-string snapshot taken before the await); absent rows, third-model rows, and unestablished previous models still refuse. The route/503 body's `reason` now surfaces in the client (336a35b + 9012691 + 8b6d3ee).
+- The first-publication tests cover the restart marker, hold ownership and failure recovery. Never-prompted model confirmation is separate.

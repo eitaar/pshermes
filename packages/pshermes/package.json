@@ -1,0 +1,41 @@
+{
+  "name": "@pshermes/provider",
+  "version": "0.0.1",
+  "description": "pshermes local provider: one SIWC login and API keys, one 127.0.0.1/v1 for dsh, Pi and Hermes",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "pshermes-provider": "src/cli.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./central-auth": "./src/central-auth.js",
+    "./central-auth-store": "./src/central-auth-store.js",
+    "./control-file": "./src/control-file.js",
+    "./local-model-capabilities": "./src/local-model-capabilities.js",
+    "./model-discovery": "./src/model-discovery.js",
+    "./private-file": "./src/private-file.js",
+    "./siwc-auth-provider": "./src/siwc-auth-provider.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.0",
+    "openid-client": "6.8.8",
+    "hono": "^4.13.13",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@pshermes/hermes-adapter": "file:../pshermes-hermes-adapter",
+    "playwright-core": "1.65.0"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  }
+}

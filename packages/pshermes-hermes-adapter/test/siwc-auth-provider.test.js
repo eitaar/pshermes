@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
-import { createSiwcProvider } from '../src/siwc-auth-provider.js'
-import { createCentralAuth } from '../src/central-auth.js'
+import { createSiwcProvider } from '@pshermes/provider/siwc-auth-provider'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { routes } from '../fixtures/dashboard-auth.mjs'
 
 const issuer = 'https://auth.openai.com'
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -94,10 +95,31 @@ test('returning registration reuses client and rejects another verified subject 
   const registration = { clientId: 'oaiapp_fixture', subject: 'verified-user', issuer, tokens: { idToken: 'saved-id-hint' } }
   const good = fixture({ returning: true })
   assert.equal((await good.provider.login({ registration, hostId: 'urn:uuid:11111111-1111-4111-8111-111111111111', onAuthorization: good.onAuthorization })).subject, 'verified-user')
-  for (const options of [{ claims: { sub: 'other-user' } }, { callback: { client_id: 'foreign' } }]) {
-    const f = fixture({ returning: true, ...options })
-    await assert.rejects(f.provider.login({ registration, hostId: 'urn:uuid:11111111-1111-4111-8111-111111111111', onAuthorization: f.onAuthorization }), { code: 'auth/provider-failed' })
-  }
+  // A different verified subject is a deliberate post-verification refusal, so its own code reaches the caller.
+  const other = fixture({ returning: true, claims: { sub: 'other-user' } })
+  await assert.rejects(other.provider.login({ registration, hostId: 'urn:uuid:11111111-1111-4111-8111-111111111111', onAuthorization: other.onAuthorization }), { code: 'auth/identity-mismatch' })
+  // A foreign callback client id is rejected before the token exchange and stays a provider failure.
+  const foreign = fixture({ returning: true, callback: { client_id: 'foreign' } })
+  await assert.rejects(foreign.provider.login({ registration, hostId: 'urn:uuid:11111111-1111-4111-8111-111111111111', onAuthorization: foreign.onAuthorization }), { code: 'auth/provider-failed' })
+})
+
+test('dashboard login reports a genuine provider identity mismatch as the registration conflict, not a provider failure', async t => {
+  const directory = await fs.mkdtemp(join(tmpdir(), 'pshermes-dashboard-identity-'))
+  t.after(() => fs.rm(directory, { recursive: true, force: true }))
+  let current = fixture()
+  const createAuth = async () => createCentralAuth({ directory: join(directory, '.pshermes-auth'),
+    provider: current.provider, bootId: async () => 'boot-fixture' })
+  const request = routes(directory, { createAuth, openBrowser: url => current.onAuthorization(url) })
+  assert.equal((await request('login', { consent: true })).status, 200)
+  const auth = await createAuth()
+  const before = await auth.status()
+  current = fixture({ returning: true, claims: { sub: 'other-user' } })
+  const refused = await request('login', { consent: true })
+  assert.equal(refused.status, 409)
+  assert.deepEqual(refused.body, { error: 'Sign in with the same account as the selected registration.' })
+  const after = await auth.status()
+  assert.equal(after.generation, before.generation)
+  assert.equal(after.registrations.length, before.registrations.length)
 })
 
 test('refresh and revocation use the issued public client and fixed resource without scope/client secret', async () => {

@@ -1,8 +1,10 @@
 import { hostModule } from './host-modules.js'
+import { createInbox } from './inbox.js'
 import { createRuntime } from './runtime.js'
 import { mountSkillCatalog } from './skill-catalog.js'
 import { mountRuntimeCommands } from './runtime-commands.js'
-import { skillInstructions } from './skill-invocation.js'
+import { invokedSkillNames, skillInstructions } from './skill-invocation.js'
+import { readMentions, referenceContext } from './session-reference.js'
 import { askPiQuestion } from './pi-questions.js'
 
 /** A narrow native-runtime handle, not a replacement dsh inference loop. */
@@ -16,27 +18,30 @@ export async function mountAgent(ctx, config, deps) {
   if (ctx.agents.get(session.id)) throw new Error(`${label} session ${session.id} is already owned`)
   let status = 'idle'
   let pending
-  const queued = []
+  // The Host's inbox projection is the queue: the WebUI renders and mutates it, and a remount restores it.
+  const inbox = createInbox({ session, label,
+    read: () => ctx.sessionProjections.snapshot(session, ['inbox']).values.inbox?.['next-turn'] })
   let idle = Promise.resolve()
   let disposed = false
   let cancellation
   let refreshCommands
   let commandCatalog
   let askUI
+  let askService
   const unsupported = () => { throw new Error(`${label} Agent supports text followup and Stop; this operation is unsupported`) }
-  const itemId = message => message.id ?? message.source?.rpcId
   const validate = message => {
     if (!message?.content?.length || message.content.some(part => !['text', 'image', 'file'].includes(part.type))
       || !message.content.some(part => part.type !== 'text' || part.text.trim())) unsupported()
   }
-  const queuedIndex = id => queued.findIndex(message => itemId(message) === id)
   const dispatchNext = () => {
-    if (disposed || status !== 'idle' || !queued.length) return
-    begin(queued.shift())
+    if (disposed || status !== 'idle' || !inbox.nextTurn.length) return
+    // Claim durably first: a crash after this point must never replay the message.
+    begin(inbox.claim(), true)
   }
-  function begin(message) {
+  function begin(message, claimed = false) {
     pending = message
     status = 'running'
+    let refused = false
     cancellation = new AbortController()
     const signal = cancellation.signal
     // A `/name` gesture must reach the external model as skill instructions;
@@ -45,16 +50,51 @@ export async function mountAgent(ctx, config, deps) {
       .then(async () => {
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
-        const asked = await skillInstructions(ctx, agent, message.content, signal, skillDeps)
+        // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself
+        // through command.dispatch in the runtime. Hermes still needs the gesture name, so only
+        // the rendered instructions are skipped here.
+        const asked = deps.nativeSkillResolution
+          ? { instructions: [], names: invokedSkillNames(message.content) }
+          : await skillInstructions(ctx, agent, message.content, signal, skillDeps)
+        // A cited conversation must reach the external model as its snapshot; the native
+        // pre-step hook that normally does this never runs here.
+        // The durable human message keeps the owner's original text and its citation URIs;
+        // only the model-facing text is normalized to `@label`.
+        let cited = { references: [], parts: message.content, original: message.content }
+        if ((message.content ?? []).some(part => part?.type === 'text' && typeof part.text === 'string'
+          && part.text.includes('dsh-session:'))) {
+          try {
+            cited = await readMentions(message.content, deps.reference ? { reference: deps.reference } : {})
+          } catch (error) {
+            // A malformed mention must not send a prompt that hides it.
+            error.notDispatched = true
+            throw error
+          }
+        }
+        const quoted = cited.references.length
+          ? await referenceContext(ctx, cited.references, signal, deps.reference ? { reference: deps.reference } : {})
+          : { blocks: [], included: [], unavailable: [] }
+        // A citation that could not be read must reach the model and the owner, not vanish.
+        const notices = quoted.unavailable.map(entry => `${entry.label}: ${entry.reason}`)
+        for (const notice of notices) deps.onError?.(new Error(`Cited conversation omitted: ${notice}`))
         // Pi answers `handled` to a leading `/name`, so the prompt must not keep the gesture.
-        return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: message.content, signal,
-          instructions: asked.instructions, gestures: asked.names })
+        return runtime.submit({ requestId: message.source.rpcId ?? message.id, content: cited.parts, signal,
+          original: cited.original, notices, instructions: asked.instructions, gestures: asked.names,
+          references: quoted.blocks, included: quoted.included })
       })
-      .catch(error => { dispatch.emit('agent/error', { error }) })
+      .catch(error => {
+        // A refusal before the native hand-off means the message is still undelivered: keep it pending.
+        if (error.notDispatched) {
+          // Only a message already claimed out of the queue must go back; a fresh refusal leaves no trace.
+          if (claimed) inbox.prepend('next-turn', message)
+          refused = true
+        }
+        dispatch.emit('agent/error', { error })
+      })
       .finally(() => { pending = undefined; status = 'idle'
         // A lazily started runtime only knows its command catalog once it ran.
         void refreshCommands?.()
-        if (!disposed && queued.length) { dispatchNext(); return }
+        if (!disposed && !refused && inbox.nextTurn.length) { dispatchNext(); return }
         dispatch.emit('agent/status', { status }) })
     dispatch.emit('agent/status', { status })
   }
@@ -63,31 +103,15 @@ export async function mountAgent(ctx, config, deps) {
     // dsh validates image modality against the session's model before admission.
     model: { current: () => config.modelRoute ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined },
     get status() { return status },
-    inbox: {
-      // dsh renders and mutates the same queue this Agent will dispatch.
-      get nextTurn() { return pending ? [pending, ...queued] : [...queued] }, get nextStep() { return [] },
-      clear() { queued.length = 0 },
-      append(message) { validate(message); queued.push(message) },
-      prepend(message) { validate(message); queued.unshift(message) },
-      replace(id, message) {
-        const index = queuedIndex(id)
-        if (index < 0) throw new Error(`${label} Agent has no queued message ${id}`)
-        validate(message)
-        queued[index] = message
-      },
-      remove(id) {
-        const index = queuedIndex(id)
-        if (index >= 0) queued.splice(index, 1)
-      },
-      splice(start, deleteCount, ...items) {
-        for (const message of items) validate(message)
-        queued.splice(start, deleteCount, ...items)
-      },
-    },
+    // dsh renders and mutates the same durable queue this Agent will dispatch.
+    inbox,
     followup(message) {
       if (disposed) throw new Error(`${label} Agent disposed`)
       validate(message)
-      if (status !== 'idle') { queued.push(message); return }
+      if (status !== 'idle') { inbox.append('next-turn', message); return }
+      // A restored queue drains first, so a fresh message cannot overtake it.
+      if (inbox.nextTurn.length) { inbox.append('next-turn', message); dispatchNext(); return }
+      // A refused admission must leave no durable pending state behind.
       begin(message)
     },
     cancel: cause => { if (status === 'running') cancellation.abort(cause) },
@@ -96,7 +120,15 @@ export async function mountAgent(ctx, config, deps) {
       if (target !== 'next-turn' || !wakeup) unsupported()
       agent.followup(message)
     },
-    steer: unsupported, inject: unsupported, runMaintenance: unsupported,
+    steer(message) {
+      if (disposed) throw new Error(`${label} Agent disposed`)
+      validate(message)
+      if (status !== 'running') throw new Error(`${label} has no running turn to steer`)
+      // dsh calls steer synchronously; a rejection must surface as an agent error, not an unhandled one.
+      Promise.resolve(runtime.steer({ requestId: message.source?.rpcId ?? message.id, content: message.content }))
+        .catch(error => dispatch.emit('agent/error', { error }))
+    },
+    inject: unsupported, runMaintenance: unsupported,
   }
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
@@ -105,7 +137,9 @@ export async function mountAgent(ctx, config, deps) {
     askUI: (request, signal) => {
       if (!askUI) throw new Error('dsh question service is unavailable')
       return askUI(request, signal)
-    }, onError: error => dispatch.emit('agent/error', { error }) },
+    },
+    askQuestions: () => askService,
+    askAgent: () => agent, onError: error => dispatch.emit('agent/error', { error }) },
     frame => dispatch.emit('agent/assistant-stream', { frame }))
   scope.ctx.on('session/event', (owner, event) => {
     if (owner === session && event.type === 'user/message' && event.data.source.rpcId === pending?.source.rpcId) pending = undefined
@@ -116,6 +150,14 @@ export async function mountAgent(ctx, config, deps) {
       const questions = agent.ctx.plugin({
         name: 'pshermes-pi-questions', inject: ['userQuestions'],
         apply(scoped) { askUI = (request, signal) => askPiQuestion(scoped.userQuestions, agent, request, signal) },
+      })
+      yield () => questions.dispose()
+    } else {
+      // Hermes asks through its own gateway contract, so the runtime needs the service itself
+      // rather than Pi's flattened-dialog adapter. Same seam, same owned Agent.
+      const questions = agent.ctx.plugin({
+        name: 'pshermes-hermes-questions', inject: ['userQuestions'],
+        apply(scoped) { askService = scoped.userQuestions },
       })
       yield () => questions.dispose()
     }
@@ -144,7 +186,7 @@ export async function mountAgent(ctx, config, deps) {
           finally {
             signal?.removeEventListener('abort', abort)
             status = 'idle'
-            if (!disposed && queued.length) { dispatchNext(); return }
+            if (!disposed && inbox.nextTurn.length) { dispatchNext(); return }
             dispatch.emit('agent/status', { status })
           }
         },
@@ -174,6 +216,6 @@ export async function mountAgent(ctx, config, deps) {
     // Opening the active view starts Pi; discovery need not wait for a paid model turn.
     if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
     return value
-  }, setReasoning: runtime.setReasoning,
-    discard: runtime.discard?.bind(runtime), respondUI: runtime.respondUI }
+  }, readLocalModels: runtime.readLocalModels, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
+    discard: runtime.discard?.bind(runtime), compact: runtime.compact?.bind(runtime), respondUI: runtime.respondUI }
 }

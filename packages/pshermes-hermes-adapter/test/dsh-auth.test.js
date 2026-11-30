@@ -1,214 +1,112 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { probeCodexContract } from '../fixtures/codex-native-contract.mjs'
-import { guardDshAdmission, installDshAuthentication } from '../src/dsh-auth.js'
+import { installDshManagedKeys } from '../src/dsh-auth.js'
 
-test('dsh API-key selections keep native busy behavior without resolving ChatGPT credentials', async () => {
-  let calls = 0
-  const services = { sessionController: { create() {}, prompt() {}, selectModel: async () => { calls++; return 'native' } },
-    agents: { get: () => ({ status: 'running' }) },
-    sessionQuery: { observeSession: async () => ({ header: {}, projections: { values: { modelSelection: { next: null } } }, [Symbol.dispose]() {} }) } }
-  const dispose = guardDshAdmission({ get: key => services[key] }, { preflight: async () => { assert.fail('API-key route must not renew ChatGPT') } })
-  try { assert.equal(await services.sessionController.selectModel({ sessionId: 'busy-river', provider: 'river', model: 'deepseek' }), 'native') }
-  finally { dispose() }
-  assert.equal(calls, 1)
-})
 
-for (const status of [401, 429, 500, 200]) test(`managed dsh cancels discarded HTTP ${status} bodies`, async t => {
-  let cancelled = false
-  const body = new ReadableStream({ cancel() { cancelled = true } })
-  t.mock.method(globalThis, 'fetch', async () => new Response(body, { status, headers: { 'content-type': 'text/plain' } }))
-  let stream, dispose
-  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) } }
-  installDshAuthentication({ get: key => services[key],
-    on: (event, callback) => { assert.equal(event, 'llm/stream'); stream = callback; return () => {} },
+// P0: the launcher used to merge plan.environments.dsh into the dsh child. A directly started dsh
+// keeps its own environment, so a key present only in the central .env must be answered here.
+// The fixture reproduces that gap: the native chain returns nothing for the managed reference.
+test('a managed API-key reference resolves from the active projection, not the native chain', async () => {
+  const nativeResolutions = []
+  let dispose
+  const credentials = { resolve: async reference => { nativeResolutions.push(reference); return undefined } }
+  const services = { credentials }
+  installDshManagedKeys({ get: key => services[key],
     effect: setup => { dispose = setup() },
-  }, { models: ['fixture-model'], isAgentLoopRequest: () => true, authority: {
-    admit: async () => ({ accessToken: 'fixture-access' }),
-  } })
+  }, { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
   try {
-    const run = async () => {
-      for await (const _ of stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session' }, async function* () {
-        const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
-        assert.equal(await response.text(), 'Managed ChatGPT request failed')
-        yield { type: 'finish', reason: { kind: 'error' } }
-      })) { /* Drain the native stream boundary. */ }
-    }
-    if (status >= 400 && status < 500) await run()
-    else await assert.rejects(run(), { code: 'auth/request-failed' })
-    assert.equal(cancelled, true)
+    // The native chain returns nothing here, so only the override can supply this value.
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+    // A reference the projection does not name keeps native resolution untouched.
+    assert.equal(await credentials.resolve('SOMEONE_ELSES_KEY'), undefined)
+    assert.deepEqual(nativeResolutions, ['SOMEONE_ELSES_KEY'])
   } finally { dispose() }
 })
 
-function requestFixture(t, transport, isAgentLoopRequest = () => true) {
-  t.mock.method(globalThis, 'fetch', transport)
-  let stream, dispose
-  const diagnostics = []
-  const logger = { warn: (_format, details) => diagnostics.push(details) }
-  const authority = { admit: async () => ({ accessToken: 'fixture-private-access' }) }
-  const services = { credentials: { resolve: async () => undefined }, agents: { get: () => ({ status: 'running' }) } }
-  installDshAuthentication({ get: key => services[key], logger: () => logger,
-    on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => { dispose = setup() },
-  }, { models: ['fixture-model'], authority, isAgentLoopRequest })
-  t.after(() => dispose())
-  return { authority, diagnostics, logger,
-    stream: (next, options = {}) => stream({ provider: 'openai', model: 'fixture-model', sessionId: 'session', ...options }, next) }
+test('the managed-key override is read per resolution, so an apply takes effect without a restart', async () => {
+  let projected = { EXAMPLE_API_KEY: 'first-generation' }
+  let dispose
+  const credentials = { resolve: async () => undefined }
+  installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
+    { environments: () => projected })
+  try {
+    assert.equal((await credentials.resolve('EXAMPLE_API_KEY')).value, 'first-generation')
+    projected = { EXAMPLE_API_KEY: 'second-generation' }
+    assert.equal((await credentials.resolve('EXAMPLE_API_KEY')).value, 'second-generation')
+  } finally { dispose() }
+})
+
+test('the managed-key override restores the native resolver on dispose', async () => {
+  const nativeResolve = async () => 'native'
+  let dispose
+  const credentials = { resolve: nativeResolve }
+  installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
+  assert.notEqual(credentials.resolve, nativeResolve)
+  dispose()
+  assert.equal(credentials.resolve, nativeResolve)
+})
+
+// The native provider stores values in `values` and reports them through `describe` as
+// `{ configured: true, source: 'file' }`. This adapter reproduces that contract exactly.
+function storedCredentials(initial = {}) {
+  const values = new Map(Object.entries(initial))
+  return { values,
+    resolve: async reference => values.get(reference) === undefined
+      ? undefined : { value: values.get(reference), source: 'file' },
+    describe: async reference => values.get(reference) === undefined
+      ? { configured: false, writable: true }
+      : { configured: true, source: 'file', writable: true, masked: '…' } }
 }
 
-async function drain(stream) { for await (const _ of stream) { /* Exercise native iteration and finalization. */ } }
-
-const terminalBytes = new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","text":"雪☃"}}\n\n')
-
-test('managed dsh refuses unmarked background before receipt or native dispatch even while its agent runs', async t => {
-  const f = requestFixture(t, () => assert.fail('background transport forbidden'), () => false)
-  f.authority.admit = () => assert.fail('background must not obtain a credential')
-  await assert.rejects(drain(f.stream(async function* () { assert.fail('background native stream forbidden') }, { purpose: 'session-title' })),
-    { code: 'auth/admission-required' })
-  assert.deepEqual(f.diagnostics, [])
+test('a value stored natively after mount wins over the projection instead of being ignored', async () => {
+  let dispose
+  const credentials = storedCredentials()
+  const services = { credentials }
+  installDshManagedKeys({ get: key => services[key], effect: setup => { dispose = setup() } },
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret', OTHER_MANAGED_KEY: 'sibling-secret' }) })
+  try {
+    // Before the owner stores anything, only the projection can answer.
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+    // The owner sets the same reference from dsh's own UI after this mount.
+    credentials.values.set('EXAMPLE_API_KEY', 'native-set')
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'), { value: 'native-set', source: 'file' })
+    // A sibling managed key nobody stored still comes from the projection: the delegation is
+    // per-reference, not a wholesale switch to native once one value is stored.
+    assert.deepEqual(await credentials.resolve('OTHER_MANAGED_KEY'),
+      { value: 'sibling-secret', source: 'pshermes-central' })
+  } finally { dispose() }
 })
 
-test('managed dsh raw observer and terminal observer preserve exact UTF-8 bytes across single-byte chunks', async t => {
-  let offset = 0
-  const f = requestFixture(t, async () => new Response(new ReadableStream({ pull(controller) {
-    if (offset === terminalBytes.length) controller.close()
-    else controller.enqueue(terminalBytes.subarray(offset, ++offset))
-  } }), { headers: { 'content-type': 'text/event-stream' } }))
-  await drain(f.stream(async function* () {
-    const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
-    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), terminalBytes)
-    yield { type: 'finish', reason: { kind: 'stop' } }
-  }))
-  assert.deepEqual(f.diagnostics, [])
-})
-
-test('managed dsh recognizes terminal SSE with CR, LF and split CRLF without changing bytes', async t => {
-  for (const ending of ['\n\n', '\r\n\r\n', '\r\r', '\r\n\r', '\r\r\n', '\n\r']) {
-    await t.test(JSON.stringify(ending), async t => {
-      const text = 'data: {"type":"response.completed",\r\ndata: "response":{"status":"completed","text":"雪☃"}}' + ending
-      const bytes = new TextEncoder().encode(text)
-      const f = requestFixture(t, async () => new Response(new ReadableStream({ start(controller) {
-        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
-        controller.close()
-      } }), { headers: { 'content-type': 'text/event-stream' } }))
-      await drain(f.stream(async function* () {
-        const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
-        assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes)
-        yield { type: 'finish', reason: { kind: 'stop' } }
-      }))
-      assert.deepEqual(f.diagnostics, [])
-    })
+test('an unset racing the delegation falls back to the projection, not an ambient shell value', async () => {
+  let dispose
+  // The reviewer's race: describe still reports the stored record, but the unset lands before the
+  // delegate runs, so the native resolver would answer from its environment/dotenv fallback.
+  const credentials = {
+    values: new Map([['EXAMPLE_API_KEY', 'native-set']]),
+    resolve: async () => ({ value: 'stale-shell-key', source: 'env' }),
+    describe: async () => ({ configured: true, source: 'file', writable: true, masked: '…' }),
   }
+  installDshManagedKeys({ get: () => credentials, effect: setup => { dispose = setup() } },
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
+  try {
+    assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'),
+      { value: 'canonical-test-secret', source: 'pshermes-central' })
+  } finally { dispose() }
 })
 
-test('managed dsh refuses malformed, unterminated, mismatched and quota-only SSE without inventing completion', async t => {
-  for (const text of ['data: not-json\r\r', 'data: {"type":"response.completed","response":{"status":"completed"}}\r',
-    'data: {"type":"response.completed","response":{"status":"failed"}}\r\r',
-    'data: {"type":"error","code":"subscription_sharing_usage_limit_exceeded"}\r\r']) {
-    await t.test(text, async t => {
-      const f = requestFixture(t, async () => new Response(text, { headers: { 'content-type': 'text/event-stream' } }))
-      await assert.rejects(drain(f.stream(async function* () {
-        await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).text()
-        yield { type: 'finish', reason: { kind: 'stop' } }
-      })), { code: 'auth/request-failed' })
-      assert.equal(f.diagnostics.length, 1)
-      assert.equal(f.diagnostics[0].terminalSeen, false)
-    })
-  }
-})
-
-test('managed dsh raw observer propagates native cancellation and retains unknown settlement', async t => {
-  let cancelled = false
-  const prefix = new TextEncoder().encode('data: {"type":"response.created"}\n\n')
-  const f = requestFixture(t, async () => new Response(new ReadableStream({ start(controller) { controller.enqueue(prefix) },
-    cancel() { cancelled = true } }), { headers: { 'content-type': 'text/event-stream' } }))
-  await assert.rejects(drain(f.stream(async function* () {
-    const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
-    const reader = response.body.getReader()
-    assert.deepEqual((await reader.read()).value, prefix)
-    await reader.cancel()
-    yield { type: 'finish', reason: { kind: 'aborted' } }
-  })), { code: 'auth/request-failed' })
-  assert.equal(cancelled, true)
-  assert.deepEqual(f.diagnostics, [{ sessionId: 'session', phase: 'stream', terminalSeen: false, httpStatus: 200, lastEventType: 'response.created' }])
-})
-
-test('managed dsh validates SSE when Content-Type is missing or differently cased', async t => {
-  for (const contentType of [undefined, '', 'Text/Event-Stream; charset=utf-8']) await t.test(String(contentType), async t => {
-    const f = requestFixture(t, async () => new Response(terminalBytes,
-      contentType === undefined ? {} : { headers: { 'content-type': contentType } }))
-    await drain(f.stream(async function* () {
-      const response = await fetch('https://api.openai.com/v1/responses', { method: 'POST' })
-      assert.deepEqual(new Uint8Array(await response.arrayBuffer()), terminalBytes)
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    }))
-    assert.deepEqual(f.diagnostics, [])
-  })
-})
-
-test('managed dsh retains quota diagnostics without a media type while preserving uncertainty', async t => {
-  for (const contentType of [undefined, '', 'Text/Event-Stream; charset=utf-8']) await t.test(String(contentType), async t => {
-    const code = 'subscription_sharing_usage_limit_exceeded'
-    const bytes = new TextEncoder().encode(`data: ${JSON.stringify({ type: 'error', code, message: 'private-fixture-access' })}\n\n`)
-    const f = requestFixture(t, async () => new Response(bytes,
-      contentType === undefined ? {} : { headers: { 'content-type': contentType } }))
-    await assert.rejects(drain(f.stream(async function* () {
-      await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).arrayBuffer()
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    })), { code: 'auth/request-failed' })
-    assert.deepEqual(f.diagnostics, [{ sessionId: 'session', phase: 'stream', terminalSeen: false,
-      httpStatus: 200, failureStage: 'sse-terminal', lastEventType: 'error', providerCode: code }])
-  })
-})
-
-test('managed dsh stream diagnostics distinguish local rejection without exposing provider data', async t => {
-  const sse = text => new Response(new TextEncoder().encode(text), { headers: { 'content-type': 'text/event-stream' } })
-  const cases = [
-    ['missing body', () => new Response(null, { headers: { 'content-type': 'text/event-stream' } }), { failureStage: 'response-body' }],
-    ['missing media type without terminal', () => new Response(new Uint8Array()), { failureStage: 'sse-terminal' }],
-    ['HTML response', () => new Response(terminalBytes, { headers: { 'content-type': 'Text/HTML; charset=utf-8' } }), { failureStage: 'response-html' }],
-    ['JSON response', () => new Response(terminalBytes, { headers: { 'content-type': 'application/json' } }), { failureStage: 'response-json' }],
-    ['untyped JSON is not SSE', () => new Response(new TextEncoder().encode('{"type":"response.completed","response":{"status":"completed"}}')), { failureStage: 'sse-terminal' }],
-    ['foreign media type', () => new Response(terminalBytes, { headers: { 'content-type': 'text/private-fixture' } }), { failureStage: 'response-media-type' }],
-    ['malformed JSON', () => sse('data: private-fixture-access\n\n'), { failureStage: 'sse-json' }],
-    ['oversized frame', () => sse('data: ' + 'x'.repeat(16 * 1024 * 1024)), { failureStage: 'sse-frame-size' }],
-    ['mismatched terminal', () => sse('data: {"type":"response.completed","response":{"status":"failed"}}\n\n'), { failureStage: 'sse-terminal', lastEventType: 'response.completed' }],
-    ['provider error', () => sse('data: {"type":"error","code":"private-fixture-access","message":"private-fixture-access"}\n\n'), { failureStage: 'sse-terminal', lastEventType: 'error' }],
-    ['foreign event type', () => sse('data: {"type":"private-fixture-access"}\n\n'), { failureStage: 'sse-terminal', lastEventType: 'other' }],
-  ]
-  for (const [name, response, expected] of cases) await t.test(name, async t => {
-    const f = requestFixture(t, async () => response())
-    await assert.rejects(drain(f.stream(async function* () {
-      await (await fetch('https://api.openai.com/v1/responses', { method: 'POST' })).arrayBuffer()
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    })), { code: 'auth/request-failed' })
-    assert.deepEqual(f.diagnostics, [{ sessionId: 'session', phase: 'stream', terminalSeen: false, httpStatus: 200, ...expected }])
-    assert.equal(JSON.stringify(f.diagnostics).includes('private-fixture'), false)
-  })
-})
-
-for (const outcome of ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media', 'truncated', 'failed']) test(`managed dsh ${outcome} uses request-scoped access through the native tool loop`, {
-  skip: !process.env.PSHERMES_DSH_ENTRY, timeout: 120000,
-}, async () => {
-  const result = await probeCodexContract({ harness: 'dsh', mode: 'siwc-managed-' + outcome })
-  assert.equal(result.nativeRefreshCalls, 0)
-  const completed = ['completed', 'completed-cr', 'completed-no-media', 'completed-mixed-media'].includes(outcome)
-  assert.equal(result.completed, completed)
-  assert.equal(result.toolCalls, completed ? 1 : 0)
-  assert.equal(result.requests.length, completed ? 3 : 2)
-  assert.equal(result.admissions, result.requests.length)
-  assert(!JSON.stringify(result).includes('fixture-siwc-access-only'), 'provider errors must not expose access credentials')
-  for (const request of result.requests) {
-    assert.equal(request.bearerMatches, true)
-    assert.equal(request.url, 'https://api.openai.com/v1/responses')
-    assert.equal(request.body.model, 'gpt-6.1-sol')
-    assert.equal(request.body.reasoning.effort, 'high')
-    assert.equal(request.body.store, false)
-    assert.equal(request.body.stream, true)
-    for (const field of ['previous_response_id', 'max_output_tokens', 'temperature', 'metadata', 'prompt_cache_retention']) assert(!Object.hasOwn(request.body, field))
-  }
-  if (completed) {
-    assert.equal(result.finalResponse, 'offline complete')
-    assert.deepEqual(result.requests[2].body.input.slice(0, result.requests[1].body.input.length), result.requests[1].body.input)
-    assert.deepEqual(result.requests[2].body.input.slice(-2).map(item => item.type), ['function_call', 'function_call_output'])
-  }
+test('a disposed standalone override answers no projected key, even under a later wrapper', async () => {
+  let dispose
+  const credentials = storedCredentials()
+  const services = { credentials }
+  installDshManagedKeys({ get: key => services[key], effect: setup => { dispose = setup() } },
+    { environments: () => ({ EXAMPLE_API_KEY: 'canonical-test-secret' }) })
+  const ours = credentials.resolve
+  credentials.values.set('EXAMPLE_API_KEY', 'native-after-dispose')
+  const outer = async function (reference, ...args) { return ours.call(this, reference, ...args) }
+  credentials.resolve = outer
+  dispose()
+  assert.deepEqual(await credentials.resolve('EXAMPLE_API_KEY'), { value: 'native-after-dispose', source: 'file' })
 })

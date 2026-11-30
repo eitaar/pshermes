@@ -1,10 +1,38 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { install } from '../src/index.js'
 
 const sessionId = 'session-pshermes-poc'
 
-function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined, manual = false } = {}) {
+for (const uncertain of [false, true]) {
+  test(`Hermes retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pshermes-hermes-retain-'))
+    const previous = process.env.PSHERMES_UPLOADS_DIR
+    process.env.PSHERMES_UPLOADS_DIR = root
+    const h = harness({ submitError: uncertain ? 'lost prompt response' : null })
+    h.ctx.attachments = { async *readFileStream() { yield Buffer.from('keep') } }
+    try {
+      const attempt = attemptFor('read the file')
+      attempt.request.content.push({ type: 'file', attachment: { attachmentId: 'f', name: 'note.txt', bytes: 4 } })
+      const pending = h.listeners[0](attempt)
+      if (uncertain) await assert.rejects(pending, /lost prompt response/)
+      else await pending
+      const prompt = h.requests.find(({ method }) => method === 'prompt.submit').params.text
+      assert.equal(await readFile(/^- (.+)$/m.exec(prompt)[1], 'utf8'), 'keep')
+      assert.equal(h.requests.filter(({ method }) => method === 'prompt.submit').length, 1, 'no automatic resend')
+    } finally {
+      for (const dispose of h.cleanup) dispose()
+      if (previous === undefined) delete process.env.PSHERMES_UPLOADS_DIR
+      else process.env.PSHERMES_UPLOADS_DIR = previous
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
+
+function harness({ reply = 'hello from hermes', submitError = null, nativeAgent = undefined, manual = false, backendExited } = {}) {
   const events = []
   const requests = []
   const listeners = []
@@ -24,6 +52,10 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
       onEvent = listener
       return () => { if (onEvent === listener) onEvent = undefined }
     },
+    async advertiseServerRequests() { return [] },
+    onServerRequest() { return () => {} },
+    respond() {},
+    respondError() {},
     close() {},
     async request(method, params) {
       requests.push({ method, params })
@@ -53,8 +85,9 @@ function harness({ reply = 'hello from hermes', submitError = null, nativeAgent 
       frames.push(payload.frame)
     },
   }
+  const backend = { port: 1, stop() {}, exited: () => backendExited?.() === true }
   install(ctx, { sessionId }, {
-    startBackend: async () => ({ port: 1, stop() {} }),
+    startBackend: async () => backend,
     connectGateway: async () => gateway,
   })
   return { events, requests, listeners, ctx, frames, cleanup,
@@ -74,11 +107,26 @@ test('forwards the turn to Hermes and records its reply', async () => {
   assert.equal(attempt.handled, true)
   assert.deepEqual(requests.map(r => r.method), ['session.create', 'prompt.submit'])
   assert.equal(requests[1].params.session_id, 'native-1')
+  // No pshermes preamble: the owner's words are the whole prompt.
   assert.equal(requests[1].params.text, 'こんにちは')
   const assistant = events.filter(e => e.type === 'assistant/message').at(-1)
   assert.equal(assistant.data.message.content[0].text, 'hermes says hi')
   assert.equal(assistant.data.message.source.provider, 'hermes')
   assert.equal(events.at(-1).type, 'turn/end')
+})
+
+test('a turn whose Hermes backend exits is released instead of blocking the session', async () => {
+  let exited = false
+  const h = harness({ manual: true, backendExited: () => exited })
+  const pending = h.listeners[0](attemptFor('stuck'))
+  await new Promise(setImmediate)
+  exited = true
+  const outcome = await Promise.race([
+    pending.then(() => 'resolved', error => error.message),
+    new Promise(resolve => setTimeout(() => resolve('still waiting'), 7000)),
+  ])
+  for (const dispose of h.cleanup) dispose()
+  assert.match(String(outcome), /backend exited/)
 })
 
 test('streams Hermes deltas before committing exactly one reply', async t => {
@@ -206,7 +254,7 @@ test('concurrent submissions are refused and teardown settles an active prefix',
   await new Promise(setImmediate)
   await assert.rejects(listeners[0](attemptFor('overlap')), /already running/)
   publish('message.delta', { text: 'before teardown' })
-  cleanup.forEach(dispose => dispose())
+  for (const dispose of cleanup) dispose()
   await rejected
   assert.equal(events.at(-1).data.reason.kind, 'error')
   assert.equal(frames.at(-1).type, 'end')
@@ -232,7 +280,7 @@ test('Hermes keeps long and silent turns alive until native completion', async t
     await pending
     assert.equal(events.at(-1).data.reason.kind, 'completed')
     assert.equal(events.find(e => e.type === 'assistant/message').data.message.content[0].text, 'long task completed')
-  } finally { cleanup.forEach(dispose => dispose()); await pending.catch(() => {}) }
+  } finally { for (const dispose of cleanup) dispose(); await pending.catch(() => {}) }
 })
 
 test('a rejected final append abandons the live attempt but still closes the turn', async () => {
@@ -272,6 +320,21 @@ test('provider reasoning streams separately, survives settlement, and is not dup
   assert.deepEqual(events.find(e => e.type === 'assistant/message').data.message.content, [
     { type: 'reasoning', text: 'Check the facts.' }, { type: 'text', text: 'answer' },
   ])
+})
+
+test('Hermes records admitted attachments on the user message so dsh renders them natively', async t => {
+  const { events, listeners, publish, ctx } = harness({ manual: true })
+  ctx.attachments = { async readImage(ref) { return { ref, data: new Uint8Array([1, 2, 3]) } } }
+  const attempt = attemptFor('look at this')
+  attempt.request.content.push({ type: 'image',
+    attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } })
+  const pending = listeners[0](attempt)
+  t.after(async () => { publish('message.complete', { text: 'done' }); await pending })
+  await new Promise(setImmediate)
+  publish('message.delta', { text: 'looking' })
+  const user = events.find(event => event.type === 'user/message')
+  assert.deepEqual(user.data.content.map(part => part.type), ['text', 'image'])
+  assert.equal(user.data.content[1].attachment.attachmentId, 'img-1')
 })
 
 test('tool cards advertise calls before execution records and preserve command, output and final text', async t => {
@@ -416,13 +479,6 @@ test('a native Agent on the target session is refused', async () => {
   await assert.rejects(listeners[0](attemptFor('x')), /native Agent/)
 })
 
-test('only a ChatGPT entry depends on the managed registration', async () => {
-  const { needsManagedAuthentication } = await import('../src/index.js')
-  assert.equal(needsManagedAuthentication({ definition: { auth: 'chatgpt' } }), true)
-  assert.equal(needsManagedAuthentication({ definition: { auth: 'api-key' } }), false)
-  assert.equal(needsManagedAuthentication(undefined), false)
-})
-
 test('the seat pins the registry default instead of the native one', async () => {
   const { seatRoute } = await import('../src/index.js')
   assert.deepEqual(seatRoute({ model: 'gpt-6-sol', provider: 'custom:openai' }), { model: 'gpt-6-sol', provider: 'custom:openai' })
@@ -447,5 +503,5 @@ test('an image is queued with the native gateway before the prompt', async () =>
   await h.listeners[0]({ sessionId, request })
   assert.deepEqual(h.requests.map(r => r.method), ['session.create', 'image.attach_bytes', 'prompt.submit'])
   assert.equal(h.requests[1].params.content_base64, Buffer.from([1, 2, 3]).toString('base64'))
-  assert.equal(h.requests[2].params.text, 'look')
+  assert.equal(h.requests[2].params.text.endsWith('look'), true)
 })

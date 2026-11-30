@@ -1,47 +1,55 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import { historyFingerprint } from '../src/mapping.js'
 
-function host({ saved = true, info = {}, authentication } = {}) {
+function host({ saved = true, info = {}, savedMapping,
+  modelRoute, onHistory, beforeCommit, onWriteQueued, applyEngine, inheritedPending, efforts } = {}) {
   const listeners = new Set()
   const requests = []
   const history = { count: 0, messages: [] }
+  const lifecycle = [], events = [], writes = []
+  let mapping = savedMapping ?? (saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false,
+    } : undefined)
   let closed = false
+  let nativeModel = modelRoute?.model
+  let view = { cwd: '/work', modelRoute }
   const runtime = createRuntime({
-    sessions: { get: () => ({ header: { cwd: '/work' } }) },
+    sessions: { get: () => ({ header: { cwd: '/work' }, append: (...args) => events.push(args) }), flush: async () => {} },
     sessionQuery: { readSession: async () => ({ events: [] }) },
     logger: () => ({ info() {}, error() {} }),
-  }, { sessionId: 'view' }, {
-    authentication,
-    startBackend: async () => ({ port: 1, stop() {} }),
-    connectGateway: async () => ({
+  }, { sessionId: 'view', modelRoute, efforts }, {
+    applyEngine, inheritedPending,
+    startBackend: async () => { lifecycle.push('startBackend'); return { port: 1, stop() {} } },
+    connectGateway: async () => { lifecycle.push('connectGateway'); return {
       get closed() { return closed }, close() { closed = true },
       onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      async advertiseServerRequests() { return [] },
+      onServerRequest() { return () => {} },
+      respond() {},
+      respondError() {},
       async request(method, params) {
         requests.push({ method, params })
-        if (method === 'session.resume') return { session_id: 'native', stored_session_id: 'stored', info }
-        if (method === 'session.history') return history
+        if (method === 'session.resume' || method === 'session.create') return { session_id: 'native', stored_session_id: 'stored', info }
+        if (method === 'session.history') { await onHistory?.(view); return history }
+        if (method === 'config.set') { if (params.key === 'model') nativeModel = params.value.split(' ')[0]; return {} }
+        if (method === 'config.get') return { value: 'off' }
+        if (method === 'session.active_list') return { sessions: [{ id: 'native', model: nativeModel }] }
+        if (method === 'session.compress') return { compressed: true }
+        if (method === 'slash.exec') return { output: 'command ran' }
+        if (method === 'commands.catalog') return { pairs: [['/status', 'Status']] }
         throw new Error(`Settings must not invoke ${method}`)
       },
-    }),
-    mappings: { get: () => saved ? { storedId: 'stored', fingerprint: historyFingerprint(history), pending: false } : undefined },
+    } },
+    mappings: queuedMappings({ get: () => mapping, put: async (_id, value) => { mapping = structuredClone(value); writes.push(mapping) },
+      views: () => [['view', view]], rememberView: async (_id, value) => { view = structuredClone(value) } }, beforeCommit, onWriteQueued),
   }, () => {})
-  return { runtime, requests,
+  return { runtime, requests, lifecycle, events, writes, mapping: () => mapping,
     event: (payload, ...ids) => { for (const listener of listeners) listener('session.info', payload, ids.length ? ids[0] : 'native') },
     disconnect: () => { closed = true },
   }
 }
-
-test('Hermes refuses central authentication before native start or input mutation', async () => {
-  for (const saved of [false, true]) {
-    const h = host({ saved, authentication: { preflight: async () => { throw new Error('auth/login-required') } } })
-    try {
-      await assert.rejects(h.runtime.submit({ content: [{ type: 'text', text: 'private input' }] }), /auth\/login-required/)
-      assert.deepEqual(h.requests, [])
-    } finally { h.runtime.dispose() }
-  }
-})
 
 test('settings lazily resume an existing identity without sending, and return only allowlisted fields', async () => {
   const h = host({ info: { model: 'native-model', provider: 'provider', yolo: false, approval_mode: 'manual',
@@ -82,4 +90,21 @@ test('native info updates are session-scoped, unknown permission is not reported
     h.disconnect()
     assert.deepEqual(await h.runtime.readSettings(), { status: 'unavailable' })
   } finally { h.runtime.dispose() }
+})
+
+// Direct runtime admissions must not depend on the Agent's composer gate.
+test('Hermes consumes its inherited exemption only after discard commits', async t => {
+  const inheritedPending = new Set(['view'])
+  let failCommit = true
+  const h = host({ inheritedPending, savedMapping: { storedId: 'stored', pending: true }, beforeCommit: () => {
+    if (failCommit) throw new Error('commit failed')
+  } })
+  t.after(() => h.runtime.dispose())
+  await assert.rejects(h.runtime.discard(), /commit failed/)
+  assert.equal(h.mapping().pending, true)
+  assert.equal(inheritedPending.has('view'), true)
+  failCommit = false
+  assert.deepEqual(await h.runtime.discard(), { discarded: true })
+  assert.equal(h.mapping().pending, false)
+  assert.equal(inheritedPending.has('view'), false)
 })

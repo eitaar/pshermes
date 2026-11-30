@@ -1,10 +1,51 @@
 import { randomUUID } from 'node:crypto'
+import { classifyFailure } from './diagnostics.js'
+
+/**
+ * One attempt's provider-reported usage, as dsh's declared TokenUsage.
+ *
+ * dsh requires `inputTokens` and derives its own buckets from it, so the derived bucket
+ * names must not be emitted here. Only what the provider reports is kept: a provider that
+ * omits cache traffic does not have zeros invented for it.
+ *
+ * @param usage - native usage sample, or `undefined` when the runtime cannot attribute one.
+ * @returns a TokenUsage, or `undefined` when nothing was reported.
+ */
+export function usageBuckets(usage) {
+  if (usage === null || typeof usage !== 'object') return undefined
+  const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  const input = number(usage.input)
+  const output = number(usage.output)
+  const cacheRead = number(usage.cacheRead)
+  const cacheWrite = number(usage.cacheWrite)
+  if (input === undefined && output === undefined && cacheRead === undefined && cacheWrite === undefined) return undefined
+  return {
+    ...(input === undefined ? {} : { inputTokens: input }),
+    ...(output === undefined ? {} : { outputTokens: output }),
+    ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
+  }
+}
 
 /** Translate one Hermes turn into dsh presentation, never execute its tools. */
 export function createProjection({ session, turn, nativeSessionId, startTurn, emit, harness = 'hermes' }) {
   let active
   let step = 0
   let stepOpen = false
+  // Retries within this turn, as dsh's LlmRetryStartedEventData numbers them.
+  let retries = 0
+  // Whether every attempt in this turn could be attributed usage, so a turn total is never
+  // presented as complete when an attempt was silently left out of it.
+  let attributed = 0
+  let unattributed = 0
+  // Diagnostics a runtime reported for the attempt in flight, kept until that attempt settles.
+  // Pi reports usage on every assistant message, including tool-only and failing ones, so
+  // forwarding it only through the non-empty-text path would drop it.
+  let pending
+  // True once a runtime reports native attempts itself. Counting then happens per report, since
+  // one native message can settle more than once (its text, then the tools it asked for) and
+  // those settlements are one attempt, not an attempt plus a gap.
+  let nativeAttempts = false
   let reasoningSeen = false
   const tools = new Map()
 
@@ -19,6 +60,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     session.append('step/start', { turn, step: ++step })
     stepOpen = true
     active = { attemptId: randomUUID(), stream: [], blocks: [], tools: [], index: 0 }
+    pending = undefined
     emit({ type: 'start', attemptId: active.attemptId, turn, step })
     return active
   }
@@ -64,7 +106,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
   }
-  const settle = (reason, interrupted = false) => {
+  const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs, source) => {
     if (!active) return
     const state = active
     // Final argument mapping must match the advertised call and its saved stream.
@@ -78,12 +120,35 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     const content = state.blocks.map(entry => ({ ...entry.content }))
     const eventType = content.length ? 'assistant/message' : 'assistant/attempt'
     const data = { turn, step, stream: state.stream }
+    // The attempt's own usage, in the buckets dsh's tokenUsage projection folds. An attempt
+    // that cannot attribute usage omits the field; the panel must never read a zero instead of
+    // "unknown", which is why nothing is synthesised here.
+    const buckets = usageBuckets(usage)
+    if (buckets !== undefined) {
+      data.usage = buckets
+      // A runtime that can only report a rate keeps it beside the counts rather than folded into
+      // them; dsh has no rate field, so this rides as an extra observation.
+      if (typeof usage.cacheHitPct === 'number') data.usage.cacheHitPct = usage.cacheHitPct
+      // The runtime's own bookkeeping for the next turn, never a claim about this one.
+      delete data.usage.cumulativeCacheRead
+      // A difference is not the provider's own per-attempt figure, so it says so rather than
+      // passing itself off as native.
+      if (source !== undefined) data.usageSource = source
+    }
+    // The runtime's own measurement of the model call. A runtime that reports none leaves the
+    // field off; substituting a pshermes receipt time here would present transport as inference.
+    if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
+      data.timing = { durationMs, durationSource: 'native' }
+    }
     if (content.length) {
       data.message = {
         id: randomUUID(), role: 'assistant',
         source: { kind: 'model', provider: harness, model: nativeSessionId }, content,
       }
       if (interrupted) data.interrupted = true
+      // A failed attempt keeps its category on the durable record; an owner diagnosing a turn
+      // needs to tell a quota refusal from a timeout after the fact.
+      if (reason.kind === 'error' && reason.failure !== undefined) data.failure = reason.failure
     }
     let event
     try {
@@ -92,6 +157,13 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       emit({ type: 'end', attemptId: state.attemptId, index: state.index, outcome: { kind: 'abandoned' } })
       throw error
     } finally { active = undefined }
+    // Counted only now, and only for a runtime that does not report its own attempts: a
+    // settlement the log refused stores nothing for dsh to fold, so claiming it would report a
+    // total that does not exist.
+    if (!nativeAttempts) {
+      if (buckets !== undefined) attributed += 1
+      else unattributed += 1
+    }
     emit({ type: 'end', attemptId: state.attemptId, index: state.index,
       outcome: { kind: 'committed', eventType, seq: event.seq } })
     // Batch parallel calls into one step: Chat keeps only its last assistant
@@ -142,6 +214,30 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       const notice = '\n\n[Cached preview truncated; this is not the complete answer.]'
       return { turn, text: text.length > 1_000_000 ? text.slice(0, 1_000_000 - notice.length) + notice : text }
     },
+    /**
+     * Open the turn's first step.
+     *
+     * dsh's v4 decoder refuses a durable message that does not match an open turn and step, so a
+     * caller that must record a message before any model output has to open the step first.
+     */
+    openStep() {
+      return open()
+    },
+    /**
+     * Record diagnostics the runtime reported for the attempt in flight.
+     *
+     * Kept separately from `complete` because a tool-only or failing attempt settles through a
+     * path that carries no payload of its own.
+     */
+    observe(diagnostics) {
+      // A tool-only attempt never writes text, so this is what opens its step. Diagnostics are
+      // applied after open(), which clears the slot, or they would be dropped with it.
+      open()
+      pending = { ...pending, ...diagnostics }
+      nativeAttempts = true
+      if (usageBuckets(diagnostics?.usage) !== undefined) attributed += 1
+      else unattributed += 1
+    },
     accept(type, payload) {
       if (type === 'message.delta') delta('text', payload.text)
       else if (type === 'reasoning.delta') delta('reasoning', payload.text)
@@ -150,7 +246,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       } else if (type === 'message.interim' && typeof payload.text === 'string' && payload.text) {
         beforeAssistant()
         setText(payload.text)
-        settle({ kind: 'stop' })
+        settle({ kind: 'stop' }, false, payload.usage, payload.durationMs, payload.usageSource)
       } else if (type === 'tool.start') startTool(payload)
       else if (type === 'tool.complete') {
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
@@ -176,13 +272,35 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         open()
         setText(payload.text)
       }
-      settle({ kind: 'stop' })
+      settle({ kind: 'stop' }, false, payload.usage, payload.durationMs, payload.usageSource)
     },
     fail(error) {
-      settle({ kind: 'error', failure: { code: 'UNKNOWN', message: String(error?.message ?? error) } }, true)
+      settle({ kind: 'error', failure: classifyFailure(error) }, true)
+    },
+    /**
+     * Announce that the runtime is retrying the attempt in flight.
+     *
+     * dsh's tokenUsage projection closes its slot on this event so the retried attempt adds
+     * to the total rather than replacing the attempt it retried. pshermes never retries
+     * anything itself; this only reports a decision the native runtime already made.
+     */
+    retrying() {
+      // The slot to close belongs to the attempt being retried, which is the step in flight or
+      // the last settled one; either way it is the counter's current value.
+      session.append('llm/retry-started', { retryId: randomUUID(), turn, step, retry: ++retries })
     },
     abort() {
       settle({ kind: 'aborted', failure: { code: 'ABORTED', message: 'Stopped by request' } }, true)
+    },
+    /**
+     * What this turn could actually account for.
+     *
+     * dsh's own totals are sums over the attempts that reported usage, so a turn with a mix
+     * would silently understate. The caller attaches this to `turn/end`; `complete: false`
+     * means the total is a lower bound rather than the turn's cost.
+     */
+    accounting() {
+      return { attributed, unattributed, complete: unattributed === 0 }
     },
   }
 }

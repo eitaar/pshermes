@@ -23,7 +23,23 @@ export function shareBackend(startBackend, discoverBackend) {
     })().finally(() => { pending = undefined })
     return pending
   }
-  return { start, dispose() {
+  return { start, async restart(...input) {
+    if (disposed) throw disposedError
+    await pending
+    if (disposed) throw disposedError
+    if (backend && !backend.owned) throw new Error('Externally owned Hermes backend cannot be restarted by pshermes')
+    if (input.length) args ??= input
+    pending = (async () => {
+      await stop(backend)
+      backend = undefined
+      if (disposed) throw disposedError
+      backend = await startBackend(...args)
+      if (disposed) { await stop(backend); throw disposedError }
+      if (!backend.owned) throw new Error('Externally owned Hermes backend cannot verify the applied environment')
+      return { ...backend, owned: false, stop() {}, async stopAndWait() {} }
+    })().finally(() => { pending = undefined })
+    return pending
+  }, dispose() {
     if (disposed) return disposal
     disposed = true
     disposal = stop(backend)

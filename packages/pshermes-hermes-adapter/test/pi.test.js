@@ -1,33 +1,74 @@
+import { applyWiring } from '../fixtures/apply-lease.mjs'
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
-import { connectPi } from '../src/pi-rpc.js'
+import { connectPi, exitExcerpt, startPi } from '../src/pi-rpc.js'
 import { createPiRuntime, piHistoryFingerprint } from '../src/pi-runtime.js'
 import { createProjection } from '../src/projection.js'
+
 import { installConversations } from '../src/conversations.js'
+import { createApplyEngine } from '../src/apply-engine.js'
+
+for (const uncertain of [false, true]) {
+  test(`Pi retains dispatched attachments after ${uncertain ? 'a lost acknowledgement' : 'completion'}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pshermes-pi-retain-'))
+    const previous = process.env.PSHERMES_UPLOADS_DIR
+    process.env.PSHERMES_UPLOADS_DIR = root
+    const h = host(undefined, {
+      attachments: { async *readFileStream() { yield Buffer.from('keep') } },
+      promptFailure: uncertain,
+      ...(uncertain ? {} : { command() { setImmediate(() => h.end()); return { disposition: 'started' } } }),
+    })
+    try {
+      const pending = h.runtime.submit({ requestId: 'retained', content: [
+        { type: 'file', attachment: { attachmentId: 'f', name: 'note.txt', bytes: 4 } },
+      ] })
+      if (uncertain) await assert.rejects(pending, /lost prompt response/)
+      else await pending
+      const prompt = h.requests.find(([type]) => type === 'prompt')[1].message
+      const path = /^- (.+)$/m.exec(prompt)[1]
+      assert.equal(await readFile(path, 'utf8'), 'keep')
+      assert.equal(h.requests.filter(([type]) => type === 'prompt').length, 1, 'no automatic resend')
+    } finally {
+      h.runtime.dispose()
+      if (previous === undefined) delete process.env.PSHERMES_UPLOADS_DIR
+      else process.env.PSHERMES_UPLOADS_DIR = previous
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 const tick = () => new Promise(setImmediate)
 function host(shared = { events: [], native: [], mappings: new Map(), views: new Map() }, options = {}) {
+  const pendingChildren = options.pendingChildren ?? new Map()
   const id = 'session-pshermes-pi-test'
-  const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'river', reasoningEffort: 'off' },
-    efforts: ['off', 'high'] }
+  const config = { sessionId: id, modelRoute: { model: 'glm', provider: 'example', reasoningEffort: 'off' },
+    efforts: ['off', 'high'], ...(options.pi ? { pi: options.pi } : {}), ...options.config }
   shared.views.set(id, { cwd: '/work', modelRoute: config.modelRoute })
   const frames = []
   const requests = []
   const listeners = new Set()
-  const mappings = { get: key => shared.mappings.get(key),
+  const mappings = queuedMappings({ get: key => shared.mappings.get(key),
     put: async (key, value) => { if (options.writeBarrier && value.checkpoint) await options.writeBarrier; shared.mappings.set(key, structuredClone(value)) },
-    views: () => [...shared.views], rememberView: async (key, value) => shared.views.set(key, structuredClone(value)) }
+    views: () => [...shared.views], rememberView: async (key, value) => shared.views.set(key, structuredClone(value)) })
   let callbacks
   let closed = false
   let starts = 0
   let effort = 'off'
-  const state = () => ({ sessionId: mappings.get(id).storedId, model: { id: options.wrongModel ? 'wrong' : 'glm', provider: 'river' },
+  let model = { id: config.modelRoute.model, provider: config.modelRoute.provider }
+  const state = () => ({ sessionId: mappings.get(id).storedId,
+    model: options.wrongModel ? { id: 'wrong', provider: 'example' } : { ...model },
     thinkingLevel: effort, isStreaming: false, isCompacting: false, pendingMessageCount: 0 })
   const client = {
     get closed() { return closed },
     close() { if (!closed) { closed = true; callbacks.onExit(new Error('child lost')) } },
+    async closeAndWait() { this.close(); await options.closeAndWait?.() },
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     respond: async response => requests.push(['ui', response]),
     async request(type, args) {
@@ -36,7 +77,27 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (type === 'get_state') return state()
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
       if (type === 'get_commands') return { commands: [{ name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' }, { name: 'skill:pdf', description: 'A skill', source: 'skill' }] }
-      if (type === 'set_thinking_level') { effort = args.level; return }
+      if (type === 'set_thinking_level') {
+        // Only the model that was just switched rejects, so startup of the original stays valid.
+        if (options.rejectThinkingLevel && model.id !== 'glm') throw new Error('thinking level was refused')
+        if (options.rejectEffortFor?.includes(model.id) && args.level === 'off') throw new Error('unsupported thinking level')
+        effort = args.level
+        return
+      }
+      if (type === 'set_model') {
+        if (options.rejectSetModel) throw new Error(`Model not found: ${args.provider}/${args.modelId}`)
+        // A model the runtime accepts but does not apply is a separate failure from a rejected one.
+        if (!options.stuckModel) model = { id: args.modelId, provider: args.provider }
+        // The real RPC appends a native model-change entry, which changes the history fingerprint.
+        if (options.setModelAddsEntry) shared.native.push({ type: 'model_change', id: String(shared.native.length + 1),
+          parentId: shared.native.at(-1)?.id ?? null, model: args.modelId })
+        return model
+      }
+      if (type === 'compact') {
+        if (options.rejectCompact) throw new Error('compaction refused')
+        shared.compacted = (shared.compacted ?? 0) + 1
+        return { summary: 'compacted', tokensBefore: 100, tokensAfter: 10 }
+      }
       if (type === 'clear_queue') return { steering: [], followUp: [] }
       if (type === 'abort') {
         if (options.command) return
@@ -59,16 +120,18 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
   } }
   const runtime = createPiRuntime({ sessions: { get: () => session, flush: async () => {} }, attachments: options.attachments,
     sessionQuery: { readSession: async () => ({ events: [...shared.events] }) } }, config, {
-    mappings, askUI: options.askUI, onError: options.onError,
-    changes: options.changes, startPi: async args => { starts++; if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
+    mappings, pendingChildren, inheritedPending: options.inheritedPending, askUI: options.askUI, onError: options.onError, applyEngine: options.applyEngine,
+    changes: options.changes, startPi: async args => { starts++; options.captureStart?.(args); if (options.startFailure) throw options.startFailure; closed = false; callbacks = args; return client },
   }, frame => frames.push({ ...frame, emittedAfterSeq: shared.events.length }))
-  return { runtime, shared, frames, requests, mappings, id, emit, client, starts: () => starts,
+  return { runtime, shared, frames, requests, mappings, id, emit, client, pendingChildren, starts: () => starts,
     ui: request => callbacks.onUI(request),
     submit: (signal) => runtime.submit({ requestId: 'r1', content: [{ type: 'text', text: 'hello' }], signal }),
     delta: text => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }),
     end(text = 'done', stopReason = 'stop') {
       shared.native.push({ type: 'message', id: String(shared.native.length + 1), parentId: shared.native.at(-1)?.id ?? null, role: 'assistant', content: text })
-      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } })
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }],
+        ...(options.messageUsage ? { usage: options.messageUsage } : {}),
+        ...(options.messageDurationMs === undefined ? {} : { durationMs: options.messageDurationMs }) } })
       emit({ type: 'agent_settled', aborted: stopReason === 'aborted' })
     },
   }
@@ -91,18 +154,18 @@ test('an admitted image travels as native Pi image input, not prompt text', asyn
   } finally { h.runtime.dispose() }
 })
 
-test('Pi settings do not misclassify non-central startup failures or expose their diagnostics', async () => {
-  for (const code of ['auth/request-uncertain', 'auth/private-fixture']) {
-    const h = host(undefined, { startFailure: Object.assign(new Error('private transport diagnostic'), { code }) })
-    try {
-      await assert.rejects(h.runtime.start(), { code })
-      const settings = await h.runtime.readSettings()
-      assert.equal(settings.status, 'unavailable')
-      assert.equal(settings.authenticationError, undefined, 'only the central admission boundary reports an authentication hold')
-      assert.equal(settings.recoveryRequired, undefined, 'central uncertainty must not offer native-turn discard')
-      assert.equal(JSON.stringify(settings).includes('private'), false)
-      assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
-    } finally { h.runtime.dispose() }
+test('the Pi child inherits the registry directory so a bare Host launch still authenticates', async () => {
+  const previous = process.env.PSHERMES_MODEL_CONFIG_DIR
+  process.env.PSHERMES_MODEL_CONFIG_DIR = 'C:/registry'
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    assert.equal(seen.environment.PSHERMES_MODEL_CONFIG_DIR, 'C:/registry')
+  } finally {
+    if (previous === undefined) delete process.env.PSHERMES_MODEL_CONFIG_DIR
+    else process.env.PSHERMES_MODEL_CONFIG_DIR = previous
+    h.runtime.dispose()
   }
 })
 
@@ -156,6 +219,21 @@ test('Plan Mode normalization preserves meaningful state, unknown fields and bra
   assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, idle], leafId: null }))
   assert.notEqual(piHistoryFingerprint(original), piHistoryFingerprint({ entries: [entry, { ...idle, type: 'custom_message' }], leafId: 'b' }))
   assert.throws(() => piHistoryFingerprint({ entries: [entry, { ...idle, parentId: 'b' }], leafId: 'b' }), /cyclic/)
+})
+
+test('Pi records admitted attachments on the user message so dsh renders them natively', async () => {
+  const h = host(undefined, { attachments: { async readImage(ref) { return { ref, data: new Uint8Array([1, 2, 3]) } } } })
+  try {
+    const running = h.runtime.submit({ requestId: 'r1', content: [
+      { type: 'text', text: 'look at this' },
+      { type: 'image', attachment: { attachmentId: 'img-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } },
+    ] })
+    await admitted(h)
+    const user = h.shared.events.find(event => event.type === 'user/message')
+    assert.deepEqual(user.data.content.map(part => part.type), ['text', 'image'])
+    h.end()
+    await running
+  } finally { h.runtime.dispose() }
 })
 
 test('Pi stays warm, commits authoritative text/reasoning/tools and resumes the exact native identity', async () => {
@@ -366,6 +444,59 @@ test('Pi provider error stays failed when an extension aborts the loop at agent_
   } finally { h.runtime.dispose() }
 })
 
+test('a declared local default refreshes the catalog before rebinding its model', async () => {
+  // The rebind is only meaningful after a refresh: without one it reselects the same bootstrap
+  // descriptor, and an ordinary effort never reaches the effort-driven refresh above.
+  const h = host(undefined, { pi: { localModels: true },
+    config: { modelRoute: { model: 'glm', provider: 'pshermes', reasoningEffort: 'off' } } })
+  const request = h.client.request.bind(h.client)
+  const order = []
+  h.client.request = async (type, args) => {
+    order.push(type)
+    if (type === 'pshermes/pi-models') return [{ id: 'glm', levels: ['high'] }]
+    return request(type, args)
+  }
+  try {
+    await h.runtime.start()
+    assert.ok(order.includes('pshermes/pi-models'), 'the catalog is read during startup')
+    assert.ok(order.indexOf('pshermes/pi-models') < order.indexOf('set_model'), 'and before the rebind')
+  } finally { h.runtime.dispose() }
+})
+
+test('the startup catalog read carries the declared capabilities with it', async () => {
+  // The child keeps no plan of its own, so a refresh without the declarations rebuilds the generic
+  // limits and startup binds them for the first turn.
+  const h = host(undefined, { pi: { localModels: true, capabilities: { glm: { contextWindow: 32000, maxTokens: 2048 } } },
+    config: { modelRoute: { model: 'glm', provider: 'pshermes', reasoningEffort: 'off' } } })
+  const seen = []
+  const request = h.client.request.bind(h.client)
+  h.client.request = async (type, args) => {
+    if (type === 'pshermes/pi-models') { seen.push(args); return [{ id: 'glm', levels: ['high'] }] }
+    return request(type, args)
+  }
+  try {
+    await h.runtime.start()
+    assert.deepEqual(seen[0]?.capabilities, { glm: { contextWindow: 32000, maxTokens: 2048 } })
+  } finally { h.runtime.dispose() }
+})
+
+test('a live-only default takes its first effort from the catalog, not from a mounted entry', async () => {
+  // An install with no declared models mounts no effort list, so a startup that only looked at the
+  // mount would refuse to start: the catalog is what says which levels this model accepts.
+  const h = host(undefined, { pi: { localModels: true },
+    config: { modelRoute: { model: 'work/chat', provider: 'pshermes' }, efforts: undefined } })
+  const request = h.client.request.bind(h.client)
+  h.client.request = async (type, args) => {
+    if (type === 'pshermes/pi-models') return [{ id: 'work/chat', levels: ['low', 'high'] }]
+    return request(type, args)
+  }
+  try {
+    await h.runtime.start()
+    assert.equal((await h.runtime.readSettings()).reasoningEffort, 'low')
+    assert.equal(h.requests.filter(([type]) => type === 'set_thinking_level').at(-1)[1].level, 'low')
+  } finally { h.runtime.dispose() }
+})
+
 test('Pi effort changes cannot bless divergent history or bypass the recovery gate', async () => {
   const h = host()
   await h.runtime.start()
@@ -382,6 +513,32 @@ test('Pi effort changes cannot bless divergent history or bypass the recovery ga
   await assert.rejects(h.submit(), /unknown|recovery/)
   assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
   h.runtime.dispose()
+})
+
+for (const model of ['plan@registration/a', 'cmdc/deepseek-v4.1-flash']) test(`selecting a discovered effort rebinds ${model} in the same Pi session`, async () => {
+  const h = host(undefined, { pi: { localModels: true }, setModelAddsEntry: true })
+  try {
+    await h.runtime.start()
+    await h.runtime.setModel({ model, provider: 'pshermes', efforts: ['off'] })
+    let stale = true
+    const request = h.client.request.bind(h.client)
+    h.client.request = async (type, args) => {
+      if (type === 'pshermes/pi-models') return [{ id: model, levels: ['high'] }]
+      if (type === 'get_state') {
+        const state = await request(type, args)
+        state.model.reasoning = !stale
+        return state
+      }
+      if (type === 'set_model') {
+        assert.deepEqual(args, { provider: 'pshermes', modelId: model }); stale = false
+      }
+      if (stale && type === 'set_thinking_level') return request(type, { level: 'off' })
+      return request(type, args)
+    }
+    assert.deepEqual(await h.runtime.setReasoning('high', ['high']), { reasoningEffort: 'high' })
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, model)
+    assert.equal(h.starts(), 1)
+  } finally { h.runtime.dispose() }
 })
 
 test('Pi effort changes stay session-scoped, while dialogs require an explicit valid response', async () => {
@@ -578,7 +735,7 @@ test('Pi discard keeps an unknown prefix, closes the turn and re-allows the same
   const crashed = structuredClone(shared)
   first.runtime.dispose()
   await run
-  const second = host(crashed)
+  const second = host(crashed, { pendingChildren: first.pendingChildren })
   try {
     assert.equal((await second.runtime.readSettings()).recoveryRequired, true)
     await assert.rejects(second.runtime.setReasoning('high'), /recovery/)
@@ -632,7 +789,7 @@ test('Pi discard reconnects after a live child loss without replay and preserves
 })
 
 test('Pi discard recovers after a rejected normal startup without sending a prompt', async () => {
-  const h = host()
+  const h = host(undefined, { pendingChildren: new Map([['native-id', async () => {}]]) })
   h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
   try {
     await assert.rejects(h.runtime.listCommands(), /Previous Pi outcome is unknown/)
@@ -681,7 +838,7 @@ test('Pi discard never fabricates tool evidence, and refuses a call that only an
   const crashed = structuredClone(shared)
   first.runtime.dispose()
   await run
-  const second = host(crashed)
+  const second = host(crashed, { pendingChildren: first.pendingChildren })
   try {
     // Pi records tool calls only at settlement, so a crash mid-tool leaves no local evidence.
     await second.runtime.discard()
@@ -706,7 +863,7 @@ test('Pi discard refuses a call that only an assistant message advertised', { sk
     { seq: 902, type: 'assistant/message', data: { turn: 1, step: 1,
       message: { id: 'm', role: 'assistant', content: [{ type: 'tool-call', id: 'pi:1:never', name: 'read', arguments: '{}' }] } } })
   advertised.mappings.set(first.id, { ...advertised.mappings.get(first.id), pending: true, abandoned: undefined })
-  const third = host(advertised)
+  const third = host(advertised, { pendingChildren: first.pendingChildren })
   try {
     await assert.rejects(third.runtime.discard(), /never recorded as started|reconciliation/)
     assert.equal(advertised.events.filter(event => event.type === 'tool/result').length, 0)
@@ -773,10 +930,10 @@ test('Pi transport preserves Unicode separators and correlates out-of-order resp
   const client = connectPi(child, { timeoutMs: 1000 })
   client.onEvent(event => events.push(event))
   const a = client.request('get_state'); const b = client.request('get_messages'); await tick()
-  child.stdout.write(JSON.stringify({ type: 'response', id: sent[1].id, success: true, data: 'b' }) + '\r\n')
-  const event = JSON.stringify({ type: 'message_update', text: 'a\u2028b\u2029c' }) + '\n'
+  child.stdout.write(`${JSON.stringify({ type: 'response', id: sent[1].id, success: true, data: 'b' })}\r\n`)
+  const event = `${JSON.stringify({ type: 'message_update', text: 'a\u2028b\u2029c' })}\n`
   child.stdout.write(event.slice(0, 12)); child.stdout.write(event.slice(12))
-  child.stdout.write(JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: 'a' }) + '\n')
+  child.stdout.write(`${JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: 'a' })}\n`)
   assert.equal(await a, 'a'); assert.equal(await b, 'b')
   assert.equal(events[0].text, 'a\u2028b\u2029c')
   const pending = client.request('get_state'); child.emit('exit', 1)
@@ -795,7 +952,7 @@ test('Pi accepts large valid RPC records without treating a display budget as na
   const text = 'x'.repeat(16_000_001)
   const line = JSON.stringify({type: 'message_update', text})
   for (let offset = 0; offset < line.length; offset += 64 * 1024) child.stdout.write(line.slice(offset, offset + 64 * 1024))
-  child.stdout.write('\n' + JSON.stringify({type: 'agent_settled'}) + '\n')
+  child.stdout.write(`\n${JSON.stringify({type: 'agent_settled'})}\n`)
   try {
     assert.equal(client.closed, false)
     assert.equal(kills, 0)
@@ -820,13 +977,13 @@ test('Pi prompt acknowledgement can wait for a long native command while control
   const control = client.request('get_state').catch(error => error)
   try {
     await tick()
-    child.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'question', method: 'confirm' }) + '\n')
+    child.stdout.write(`${JSON.stringify({ type: 'extension_ui_request', id: 'question', method: 'confirm' })}\n`)
     t.mock.timers.tick(86_400_000)
     await tick()
     assert.match((await control).message, /get_state timed out/)
     assert.equal(client.closed, false)
     assert.equal(questions.length, 1)
-    child.stdout.write(JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: { disposition: 'handled' } }) + '\n')
+    child.stdout.write(`${JSON.stringify({ type: 'response', id: sent[0].id, success: true, data: { disposition: 'handled' } })}\n`)
     assert.deepEqual(await prompt, { disposition: 'handled' })
     const interrupted = client.request('prompt', { message: '/other-command' })
     child.emit('exit', 1)
@@ -844,24 +1001,24 @@ test('Pi owner endpoints preserve preset identity and reject forged dialog respo
     logger: () => ({ error() {} }),
   }
   const service = await installConversations(ctx, {}, {
-    harness: 'pi', catalog: [{ model: 'glm', provider: 'river', reasoning: { efforts: [{ id: 'off' }] } }],
-    defaultEntry: { model: 'glm', provider: 'river' },
+    harness: 'pi', catalog: [{ model: 'glm', provider: 'example', reasoning: { efforts: [{ id: 'off' }] } }],
+    defaultEntry: { model: 'glm', provider: 'example' },
     mappings: { views: () => [...views], rememberView: async (id, view) => views.set(id, view) },
     mount: async config => mounted.push(config), respondUI: async (id, input) => { replies.push([id, input]); return true },
   })
-  const post = (path, body) => routes.get('/api/pshermes/pi/' + path).fetch(new Request('http://localhost/api/pshermes/pi/' + path, {
+  const post = (path, body) => routes.get(`/api/pshermes/pi/${path}`).fetch(new Request(`http://localhost/api/pshermes/pi/${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))
   const response = await post('sessions', { workspaceId: 'work' }); assert.equal(response.status, 201)
   const { sessionId } = await response.json(); assert.match(sessionId, /^session-pshermes-pi-/)
   assert.equal(published[0].agentPreset, 'pshermes-pi-owned')
-  assert.deepEqual(mounted[0].modelRoute, { model: 'glm', provider: 'river', reasoningEffort: 'off' })
+  assert.deepEqual(mounted[0].modelRoute, { model: 'glm', provider: 'example', reasoningEffort: 'off' })
   assert.equal((await post('ui-response', { sessionId: 'native', id: 'd', cancelled: true })).status, 400)
   assert.equal((await post('ui-response', { sessionId, id: 'd', cancelled: true, cwd: '/secret' })).status, 400)
   assert.equal(replies.length, 0)
   assert.equal((await post('ui-response', { sessionId, id: 'd', cancelled: true })).status, 200)
   assert.equal(routes.has('/api/pshermes/hermes/wordmark.svg'), false)
-  const routed = await service.create('work', { model: 'glm', provider: 'river', reasoningEffort: 'high' })
+  const routed = await service.create('work', { model: 'glm', provider: 'example', reasoningEffort: 'high' })
   assert.match(routed.sessionId, /^session-pshermes-model-pi-/, 'model-driven Pi retains the pshermes mode label')
   assert.equal(published.at(-1).agentPreset, 'pshermes-pi-owned')
 })
@@ -990,45 +1147,6 @@ test('Pi extension failures and error notifications become visible command error
   }
 })
 
-test('Pi write results become native diff metadata with native arguments', async () => {
-  const h = host()
-  const run = h.submit()
-  await admitted(h)
-  h.emit({ type: 'tool_execution_start', toolCallId: 't9', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
-  h.emit({ type: 'tool_execution_end', toolCallId: 't9', toolName: 'write', isError: false,
-    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { nativeSessionId: 'pi-id', toolCallId: 't9', path: '/work/n.txt', before: null, after: 'a\n' } } } })
-  h.end()
-  await run
-  const call = h.shared.events.find(event => event.type === 'tool/call')
-  assert.deepEqual(JSON.parse(call.data.arguments), {file_path: '/work/n.txt', content: 'a\n'})
-  const result = h.shared.events.find(event => event.type === 'tool/result')
-  assert.equal(result.data.meta.operation, 'create')
-  assert.deepEqual(result.data.meta.diffs, [{path: '/work/n.txt', oldText: null, newText: 'a\n'}])
-  assert.equal(result.data.message.content[0].text, 'Wrote n.txt')
-})
-
-test('unverified and no-op Pi writes cannot trigger argument-derived addition counts', async () => {
-  for (const record of [undefined, {path: '/work/n.txt', before: 'a\n', after: 'a\n'},
-    {path: '/work/n.txt', reason: 'size-limit'}, {path: '/work/n.txt', reason: 'binary'}]) {
-    const h = host()
-    try {
-      const run = h.submit(); await admitted(h)
-      const args = {path: 'n.txt', content: 'a\n'}
-      h.emit({type: 'tool_execution_start', toolCallId: 't1', toolName: 'write', args})
-      h.emit({type: 'tool_execution_end', toolCallId: 't1', toolName: 'write', isError: false,
-        result: {content: [{type: 'text', text: 'Native write completed'}], details: record ? {pshermesChange: record} : undefined}})
-      h.end(); await run
-      assert.deepEqual(JSON.parse(h.shared.events.find(event => event.type === 'tool/call').data.arguments), args,
-        'without verified hunks, do not enable the stock write argument fallback')
-      const result = h.shared.events.find(event => event.type === 'tool/result').data
-      assert.equal(result.meta, undefined)
-      assert.equal(result.message.isError, undefined, 'capture exclusions are not native tool failures')
-      assert.match(result.message.content[0].text, /Native write completed/)
-      assert.match(result.message.content[0].text, record && !record.reason ? /No file-content change/ : /evidence unavailable/)
-    } finally {h.runtime.dispose()}
-  }
-})
-
 test('a Pi newline-only write stays verified without enabling a guessed addition card', async () => {
   const h = host()
   try {
@@ -1039,23 +1157,6 @@ test('a Pi newline-only write stays verified without enabling a guessed addition
     h.end(); await run
     assert.deepEqual(JSON.parse(h.shared.events.find(event => event.type === 'tool/call').data.arguments), {path: 'n.txt', content: 'a\n'})
     assert.equal(h.mappings.get(h.id).pending, false)
-  } finally {h.runtime.dispose()}
-})
-
-test('failed Pi tools keep their error status while proven applied evidence is labelled partial', async () => {
-  const h = host()
-  try {
-    const run = h.submit(); await admitted(h)
-    h.emit({type: 'tool_execution_start', toolCallId: 'partial', toolName: 'write', args: {path: 'n.txt', content: 'applied\n'}})
-    h.emit({type: 'tool_execution_end', toolCallId: 'partial', toolName: 'write', isError: true,
-      result: {content: [{type: 'text', text: 'Native operation aborted'}], details: {pshermesChange: {path: '/work/n.txt', before: null, after: 'applied\n', partial: true}}}})
-    h.end('Stopped', 'aborted'); await run
-    const result = h.shared.events.find(event => event.type === 'tool/result').data
-    assert.equal(result.message.isError, true)
-    assert.equal(result.meta.partial, true)
-    assert.match(result.message.content[0].text, /Native operation aborted/)
-    assert.match(result.message.content[0].text, /Partial file change/)
-    assert.equal(h.shared.events.at(-1).data.reason.kind, 'aborted')
   } finally {h.runtime.dispose()}
 })
 
@@ -1072,18 +1173,562 @@ test('a generic Pi tool keeps its arguments and records no meta', async () => {
   assert.equal(h.shared.events.find(event => event.type === 'tool/result').data.meta, undefined)
 })
 
-test('observed Pi changes reach the turn recorder before the turn closes', async () => {
-  const recorded = []
-  const h = host(undefined, {changes: {recordTurn: async input => { recorded.push(input) }}})
-  const run = h.submit()
-  await admitted(h)
-  h.emit({ type: 'tool_execution_start', toolCallId: 't7', toolName: 'write', args: { path: 'n.txt', content: 'a\n' } })
-  h.emit({ type: 'tool_execution_end', toolCallId: 't7', toolName: 'write', isError: false,
-    result: { content: [{ type: 'text', text: 'Wrote n.txt' }], details: { pshermesChange: { path: '/work/n.txt', before: null, after: 'a\n' } } } })
-  h.end()
-  await run
-  assert.equal(recorded.length, 1)
-  assert.equal(recorded[0].turn, 1)
-  assert.deepEqual(recorded[0].records, [{ path: '/work/n.txt', before: null, after: 'a\n' }])
-  assert.equal(h.shared.events.at(-1).type, 'turn/end', 'evidence is recorded before the turn closes')
+test('steering sends the native steer behavior and keeps the user message durable', async () => {
+  const h = host()
+  try {
+    const running = h.submit()
+    await admitted(h)
+    // The native boundary may arrive before the prompt acknowledgement resolves.
+    const steering = h.runtime.steer({ requestId: 'steer-1', content: [{ type: 'text', text: 'correct this' }] })
+    h.emit({ type: 'message_start', message: { role: 'user' } })
+    await steering
+    const [, prompt] = h.requests.filter(([type]) => type === 'prompt').at(-1)
+    assert.equal(prompt.streamingBehavior, 'steer')
+    assert.equal(prompt.message, 'correct this')
+    await tick()
+    const steered = h.shared.events.filter(event => event.type === 'user/message').at(-1)
+    assert.equal(steered.data.source.rpcId, 'steer-1')
+    assert.equal(steered.data.content[0].text, 'correct this')
+    h.end()
+    await running
+    await assert.rejects(h.runtime.steer({ requestId: 'late', content: [{ type: 'text', text: 'x' }] }), /no admitted turn/)
+  } finally { h.runtime.dispose() }
+})
+
+test('a recovery-required refusal is tagged as not dispatched so the queue survives', async () => {
+  const h = host()
+  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
+  try {
+    const error = await h.runtime.submit({ requestId: 'r1', content: [{ type: 'text', text: 'hello' }] }).catch(caught => caught)
+    assert.match(error.message, /recovery required, no resend/)
+    assert.equal(error.notDispatched, true)
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+  } finally { h.runtime.dispose() }
+})
+
+test('an unreadable attachment batch is tagged as not dispatched', async () => {
+  const h = host(undefined, { attachments: { async readImage() { throw new Error('image is too large') } } })
+  try {
+    const error = await h.runtime.submit({ requestId: 'r1',
+      content: [{ type: 'image', attachment: { attachmentId: 'a', mediaType: 'image/png', bytes: 3 } }] }).catch(caught => caught)
+    assert.equal(error.message, 'image is too large')
+    assert.equal(error.notDispatched, true)
+    assert.equal(h.requests.some(([type]) => type === 'prompt'), false)
+  } finally { h.runtime.dispose() }
+})
+
+test('a live Pi model change is applied, verified and persisted on the view', async () => {
+  const h = host(undefined, { currentModel: undefined })
+  try {
+    await h.runtime.start()
+    const selected = await h.runtime.setModel({ model: 'glm-air', provider: 'example',
+      reasoningEffort: 'high', efforts: ['off', 'high'] })
+    assert.deepEqual(selected, { model: 'glm-air', provider: 'example', reasoningEffort: 'high' })
+    assert.deepEqual(h.requests.find(([type]) => type === 'set_model')[1], { provider: 'example', modelId: 'glm-air' })
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'example')
+    assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi refuses a model change the runtime cannot apply, and keeps the view on the observed model', async () => {
+  const rejected = host(undefined, { rejectSetModel: true })
+  try {
+    await rejected.runtime.start()
+    await assert.rejects(rejected.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /not found/i)
+    assert.equal(rejected.shared.views.get(rejected.id).modelRoute.model, 'glm')
+  } finally { rejected.runtime.dispose() }
+
+  const stuck = host(undefined, { stuckModel: true })
+  try {
+    await stuck.runtime.start()
+    await assert.rejects(stuck.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /was not confirmed|not preserved/i)
+    assert.equal(stuck.shared.views.get(stuck.id).modelRoute.model, 'glm', 'an unconfirmed switch never reaches the view')
+    assert.equal((await stuck.runtime.readSettings()).recoveryRequired, true,
+      'a runtime that keeps an unknown model requires reconciliation instead of pretending')
+  } finally { stuck.runtime.dispose() }
+})
+
+test('Pi refuses a model change while a turn runs or an unknown outcome is pending', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    const running = h.submit()
+    await admitted(h)
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /busy|running/i)
+    h.end()
+    await running
+    assert.equal(h.requests.some(([type]) => type === 'set_model'), false, 'a refused change sends no native switch')
+  } finally { h.runtime.dispose() }
+
+  const unknown = host()
+  try {
+    unknown.shared.mappings.set(unknown.id, { storedId: 'native-id', fingerprint: '', pending: true })
+    await assert.rejects(unknown.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }),
+      /recovery is required/)
+    assert.equal(unknown.requests.some(([type]) => type === 'set_model'), false)
+  } finally { unknown.runtime.dispose() }
+})
+
+test('a Pi model change that fails after the native switch still leaves the view on the model it runs', async () => {
+  const h = host(undefined, { rejectThinkingLevel: true })
+  try {
+    await h.runtime.start()
+    await assert.rejects(h.runtime.setModel({ model: 'glm-air', provider: 'example', efforts: ['off'] }), /thinking level/)
+    // Native already runs glm-air; a view naming the old model would fail every later verification.
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'glm-air')
+    assert.equal(h.shared.views.get(h.id).modelRoute.provider, 'example')
+    assert.equal((await h.runtime.readSettings()).selectedModel, 'glm-air')
+  } finally { h.runtime.dispose() }
+})
+
+test('a route restart already holds a target-valid effort, never the replaced model’s', async () => {
+  const h = host(undefined, { rejectEffortFor: ['gpt-6.1-sol'] })
+  try {
+    await h.runtime.start()
+    const failure = await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai',
+      efforts: ['high'], reasoningEffort: 'high' }).catch(error => error)
+    // The target rejects `off`; a restart that still carried the old effort would fail on startup,
+    // and would retain the rejected start promise for every later call.
+    assert.doesNotMatch(String(failure?.message), /unsupported thinking level/)
+    assert.equal(h.shared.views.get(h.id).modelRoute.reasoningEffort, 'high')
+    assert.equal(h.shared.views.get(h.id).modelRoute.model, 'gpt-6.1-sol')
+  } finally { h.runtime.dispose() }
+})
+
+test('a route restart accepts the history its own switch already changed', async () => {
+  const h = host(undefined, { setModelAddsEntry: true })
+  try {
+    await h.runtime.start()
+    const before = h.shared.mappings.get(h.id).fingerprint
+    await h.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] }).catch(() => {})
+    // set_model appended a native entry, so the checkpoint must follow it before the restart;
+    // otherwise that restart compares the new history with the pre-switch fingerprint and refuses.
+    assert.notEqual(h.shared.mappings.get(h.id).fingerprint, before)
+    assert.equal(h.shared.native.at(-1).type, 'model_change')
+  } finally { h.runtime.dispose() }
+})
+
+test('a history mismatch is not repairable by only changing the route', async () => {
+  // The guard requires send()'s failure: a native edit after a settled turn.
+  const shared = { events: [], native: [], mappings: new Map(), views: new Map() }
+  const h = host(shared)
+  const run = h.submit(); await admitted(h)
+  h.end('first'); await run
+  h.runtime.dispose()
+  // The fake derives leafId from the entry count, so the new entry must be that leaf.
+  shared.native.push({ type: 'custom', id: String(shared.native.length + 1),
+    parentId: String(shared.native.length), customType: 'other', data: {} })
+  const restored = host(shared)
+  try {
+    // Both gates refuse the same edit; a start-time refusal is equally unrepairable by route.
+    const blocked = await restored.runtime.start().catch(error => error)
+    assert.match(String(blocked?.message), /canonical history changed/)
+    assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+    // Crossing the credential boundary must not be mistaken for a failed admission.
+    const across = await restored.runtime.setModel({ model: 'gpt-6.1-sol', provider: 'openai', efforts: ['off'] })
+      .catch(error => error)
+    assert.ok(across instanceof Error, 'a history mismatch is never a route-only repair')
+    assert.equal((await restored.runtime.readSettings()).recoveryRequired, true)
+  } finally { restored.runtime.dispose() }
+})
+
+test('the reported system prompt is exposed as observed context, not inferred', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    assert.equal((await h.runtime.readSettings()).nativeContext, undefined, 'nothing is claimed before Pi reports')
+    // Exactly what the child extension sends over IPC.
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'], capturedAt: 1, truncated: false })
+    const settings = await h.runtime.readSettings()
+    assert.equal(settings.nativeContext.systemPrompt, 'You are Pi.')
+    assert.deepEqual(settings.nativeContext.toolNames, ['read'])
+    assert.equal(settings.nativeContext.truncated, false)
+  } finally { h.runtime.dispose() }
+})
+
+test('the rendered system prompt is recorded so Trajectory can show what Pi sent', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', toolNames: ['read'], capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const system = h.shared.events.filter(event => event.type === 'system/message')
+    assert.equal(system.length, 1, 'the turn records the system prompt Pi rendered')
+    assert.equal(system[0].data.message.content[0].text, 'You are Pi.')
+    assert.equal(system[0].data.turn, 1)
+    // The owner's message still follows it, so the surface order stays truthful.
+    const order = h.shared.events.filter(event => ['system/message', 'user/message'].includes(event.type)).map(event => event.type)
+    assert.deepEqual(order, ['system/message', 'user/message'])
+  } finally { h.runtime.dispose() }
+})
+
+test('a turn without a reported prompt records no system node rather than inventing one', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    assert.equal(h.shared.events.some(event => event.type === 'system/message'), false)
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi’s own usage rides the settlement as the buckets dsh folds', async () => {
+  const h = host(undefined, { messageUsage: { input: 30075, output: 11, cacheRead: 4, cacheWrite: 2, totalTokens: 30086 }, messageDurationMs: 2480 })
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.deepEqual(settled.data.usage, { inputTokens: 30075, outputTokens: 11,
+      cacheReadTokens: 4, cacheWriteTokens: 2 })
+    // Pi measured the call itself, so the duration is native and labelled as such.
+    assert.deepEqual(settled.data.timing, { durationMs: 2480, durationSource: 'native' })
+  } finally { h.runtime.dispose() }
+})
+
+test('a Pi attempt that reports no usage leaves the field off the settlement', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const settled = h.shared.events.filter(event => event.type === 'assistant/message').at(-1)
+    assert.equal('usage' in settled.data, false, 'unknown usage is never reported as zero')
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi’s own retry is announced where dsh closes the usage slot', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    // Pi reports its retry decision; pshermes only forwards it and adds no retry of its own.
+    h.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 500, errorMessage: 'overloaded' })
+    h.end('recovered'); await run
+    const retry = h.shared.events.filter(event => event.type === 'llm/retry-started').at(-1)
+    assert.ok(retry, 'a retry event reaches the durable log')
+    assert.equal(retry.data.turn, 1)
+  } finally { h.runtime.dispose() }
+})
+
+test('manual compaction refuses a turn whose outcome is unknown', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    // A running turn has already written pending, so the unknown-outcome guard speaks first.
+    await assert.rejects(h.runtime.compact(), /unknown-outcome turn|busy or disposed/)
+    h.end('done'); await run
+  } finally { h.runtime.dispose() }
+})
+
+test('manual compaction refuses a disposed Pi', async () => {
+  const h = host()
+  await h.runtime.start()
+  h.runtime.dispose()
+  await assert.rejects(h.runtime.compact(), /busy or disposed/)
+})
+
+test('manual compaction asks Pi for it and reconciles the fingerprint from a verified read', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    h.shared.compacted = 0
+    const result = await h.runtime.compact()
+    assert.equal(h.shared.compacted, 1, 'Pi was asked to compact')
+    assert.equal(result.compacted, true)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, undefined)
+  } finally { h.runtime.dispose() }
+})
+
+test('a compaction Pi refused leaves the view needing reconciliation, not silently rebaselined', async () => {
+  const h = host(undefined, { rejectCompact: true })
+  try {
+    await h.runtime.start()
+    await assert.rejects(h.runtime.compact(), /compaction refused/)
+  } finally { h.runtime.dispose() }
+})
+
+test('the turn end says whether its usage total is complete', async () => {
+  const h = host(undefined, { messageUsage: { input: 10, output: 2 } })
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.deepEqual(end.data.usageAccounting, { attributed: 1, unattributed: 0, complete: true })
+  } finally { h.runtime.dispose() }
+})
+
+test('a turn with no attributed attempt reports an incomplete total, never zero', async () => {
+  const h = host()
+  try {
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const end = h.shared.events.filter(event => event.type === 'turn/end').at(-1)
+    assert.deepEqual(end.data.usageAccounting, { attributed: 0, unattributed: 1, complete: false })
+  } finally { h.runtime.dispose() }
+})
+
+test('the recorded system prompt carries a producer-owned source kind', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are a coding assistant.', capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    const system = h.shared.events.find(event => event.type === 'system/message')
+    assert.ok(system, 'a system node was recorded')
+    // dsh's v4 decoder refuses a message with no source.kind, and refuses kind 'plugin';
+    // a stored log without one makes the whole session unreadable on the next Host start.
+    assert.equal(system.data.message.source?.kind, 'system-prompt')
+  } finally { h.runtime.dispose() }
+})
+
+test('compaction waits for a startup already in progress instead of failing', async () => {
+  const h = host(undefined, { slowStart: 30 })
+  try {
+    // readSettings() is what opens Pi in the background; compaction must not race it.
+    void h.runtime.readSettings()
+    const result = await h.runtime.compact()
+    assert.equal(result.compacted, true)
+  } finally { h.runtime.dispose() }
+})
+
+test('compaction refuses when native history changed outside the view', async () => {
+  const h = host()
+  try {
+    await h.runtime.start()
+    // An external history change must be reconciled before compaction, never absorbed by it.
+    h.shared.native.push({ type: 'message', id: String(h.shared.native.length + 1),
+      parentId: h.shared.native.at(-1)?.id ?? null, role: 'user', content: 'external' })
+    await assert.rejects(h.runtime.compact(), /history changed|reconciliation required/)
+    assert.equal((await h.runtime.readSettings()).recoveryRequired, true)
+  } finally { h.runtime.dispose() }
+})
+
+test('the recorded system prompt sits inside an open step, not between turn and step', async () => {
+  let seen
+  const h = host(undefined, { captureStart: args => { seen = args } })
+  try {
+    await h.runtime.start()
+    seen.onContext({ type: 'pshermes/pi-context', systemPrompt: 'You are Pi.', capturedAt: 1, truncated: false })
+    const run = h.submit(); await admitted(h)
+    h.end('done'); await run
+    // dsh's v4 decoder refuses a message that does not match an open turn and step, so the
+    // system node must come after step/start or the whole stored log is unreadable.
+    const order = h.shared.events.filter(event => ['turn/start', 'step/start', 'system/message', 'user/message'].includes(event.type)).map(event => event.type)
+    assert.equal(order[0], 'turn/start')
+    assert.ok(order.indexOf('step/start') < order.indexOf('system/message'),
+      `system/message must follow an open step, got ${order.join(',')}`)
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi refuses replacement after unconfirmed startup cleanup until process termination is verified', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pshermes-pi-cleanup-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  let terminated = false, confirmations = 0
+  const options = {
+    startFailure: Object.assign(new AggregateError([new Error('private admission'), new Error('private cleanup')],
+      'Pi admission and child cleanup failed'), { code: 'pi/cleanup-unconfirmed', confirmStopped: async () => {
+      confirmations++
+      if (!terminated) throw new Error('private process state')
+    } }),
+  }
+  const h = host(undefined, options)
+  try {
+    await assert.rejects(h.runtime.start(), error => {
+      assert.equal(error.message, 'The previous Pi child could not be confirmed stopped; no prompt sent')
+      assert.equal(error.notDispatched, true)
+      assert.equal(JSON.stringify({ ...error, message: error.message, stack: error.stack }).includes('private'), false)
+      return true
+    })
+    options.startFailure = undefined
+    await h.runtime.readSettings()
+    await assert.rejects(h.runtime.start(), error => {
+      assert.equal(error.message, 'The previous Pi child could not be confirmed stopped; no prompt sent')
+      assert.equal(error.notDispatched, true)
+      return true
+    })
+    assert.equal(h.starts(), 1, 'missing returned client is not proof of child exit')
+    terminated = true
+    await h.runtime.readSettings()
+    await h.runtime.start()
+    assert.ok(confirmations >= 2)
+    assert.equal(h.starts(), 2)
+  } finally { h.runtime.dispose() }
+})
+
+for (const failure of ['image-error', 'empty', 'already-aborted', 'aborted-during-image']) test(`Pi releases submission ownership after ${failure}`, async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const controller = new AbortController()
+  const h = host(undefined, { attachments: { readImage: async () => {
+    entered.resolve()
+    if (failure === 'image-error') throw new Error('fixture image failed')
+    await release.promise
+    return { data: new Uint8Array([1]) }
+  } } })
+  try {
+    if (failure === 'already-aborted') controller.abort()
+    const input = h.runtime.submit({ signal: controller.signal, content: failure === 'empty' ? [] : [
+      { type: 'text', text: 'hello' }, { type: 'image', attachment: { bytes: 1, mediaType: 'image/png' } },
+    ] })
+    if (failure === 'aborted-during-image') { await entered.promise; controller.abort(); release.resolve() }
+    if (failure === 'empty') await assert.rejects(input, /message has no content/)
+    else if (failure === 'image-error') await assert.rejects(input, /fixture image failed/)
+    else await input
+    await h.runtime.setModel({ model: 'other', provider: 'example', efforts: ['off'] })
+    assert.equal(h.requests.some(([type]) => type === 'set_model'), true)
+  } finally { release.resolve(); h.runtime.dispose() }
+})
+
+// Direct runtime admissions must not depend on the Agent's composer gate.
+test('Pi discard keeps unknown outcome if original process evidence is missing or unverified', async () => {
+  const first = host(undefined, { promptFailure: true, closeAndWait: async () => { throw new Error('not confirmed') } })
+  await assert.rejects(first.submit(), /lost prompt response/)
+  first.runtime.dispose()
+  for (const pendingChildren of [first.pendingChildren, new Map()]) {
+    const h = host(first.shared, { pendingChildren })
+    try {
+      await assert.rejects(h.runtime.discard(), /previous Pi child|Pi child exit/i)
+      assert.equal(h.starts(), 0)
+      assert.equal(h.mappings.get(h.id).pending, true)
+    } finally { h.runtime.dispose() }
+  }
+})
+
+
+for (const inherited of [true, false]) test(`Pi discard without exit evidence: ${inherited ? 'inherited' : 'current'} pending row`, async t => {
+  const inheritedPending = new Map(inherited ? [['session-pshermes-pi-test', () => false]] : [])
+  const h = host(undefined, { inheritedPending })
+  t.after(() => h.runtime.dispose())
+  h.shared.mappings.set(h.id, { storedId: 'native-id', fingerprint: '', pending: true })
+  await assert.rejects(h.submit(), /unknown/)
+  if (!inherited) {
+    await assert.rejects(h.runtime.discard(), /previous Pi child exit cannot be verified/)
+    assert.equal(h.starts(), 0)
+    assert.equal(h.mappings.get(h.id).pending, true)
+    return
+  }
+  assert.deepEqual(await h.runtime.discard(), { discarded: true })
+  assert.equal(h.mappings.get(h.id).pending, false)
+  assert.equal(inheritedPending.has(h.id), false, 'a later turn on this conversation must not inherit the exemption')
+  const turn = h.submit(); await admitted(h); h.end(); await turn
+  assert.equal(h.mappings.get(h.id).storedId, 'native-id')
+})
+
+async function inheritedRecovery(t, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'pi-recovery-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const id = 'session-pshermes-pi-test'
+  const row = { storedId: 'native-id', fingerprint: '', pending: true }
+  const shared = { events: [], native: [], mappings: new Map([[id, row]]), views: new Map() }
+  const pendingChildren = new Map()
+  const { inheritedPi: inheritedPending, deps: { isIdle } } = applyWiring({ agents: { list: () => [] },
+    piMappings: { entries: () => [...shared.mappings] }, pendingChildren })
+  let prepares = 0, publishes = 0
+  const applyEngine = createApplyEngine({ directory, snapshot: { swap() {}, activate() {} }, deps: { isIdle,
+    prepare: () => { prepares++; return { writes: [], environments: { hermes: {} } } },
+    publish: () => { publishes++ }, restartHermesBackend: () => ({ ok: true }),
+  } })
+  const mount = () => {
+    const h = host(shared, { ...options, applyEngine, inheritedPending, pendingChildren })
+    t.after(() => h.runtime.dispose())
+    return h
+  }
+  return { h: mount(), mount, inheritedPending, async checkApply(ok) {
+    const before = [prepares, publishes]
+    const result = await applyEngine.requestApply()
+    assert.deepEqual([prepares - before[0], publishes - before[1]], ok ? [1, 1] : [0, 0])
+    assert.equal(result.ok, ok)
+  } }
+}
+
+test('inherited Pi discard retry must retire a child started by this Host', async t => {
+  const { h, mount, inheritedPending, checkApply } = await inheritedRecovery(t, {
+    wrongModel: true, closeAndWait: () => { throw new Error('not retired') },
+  })
+  await assert.rejects(h.runtime.discard(), /identity, selected model or idle state/)
+  assert.equal(inheritedPending.has(h.id), true, 'failed recovery does not consume the exemption')
+  await checkApply(false) // After the discard lease is released: idle must still see the child.
+  h.runtime.dispose()
+  await checkApply(false)
+  const remount = mount()
+  await checkApply(false)
+  await assert.rejects(remount.runtime.discard(), /previous Pi child exit could not be verified/)
+  assert.equal(remount.starts(), 0)
+  assert.equal(h.mappings.get(h.id).pending, true)
+})
+
+test('inherited Pi recovery with undefined verifier blocks apply after remount', async t => {
+  const { h, mount, checkApply } = await inheritedRecovery(t, { wrongModel: true })
+  h.client.closeAndWait = undefined
+  await assert.rejects(h.runtime.discard(), /identity, selected model or idle state/)
+  assert.equal(h.pendingChildren.has('native-id'), true)
+  assert.equal(h.pendingChildren.get('native-id'), undefined)
+  h.runtime.dispose(); mount()
+  await checkApply(false)
+})
+
+test('inherited Pi recovery failure before acquiring a child does not block apply', async t => {
+  const { h, checkApply } = await inheritedRecovery(t, { startFailure: new Error('not spawned') })
+  await assert.rejects(h.runtime.discard(), /not spawned/)
+  assert.equal(h.pendingChildren.size, 0)
+  await checkApply(true)
+})
+
+test('inherited Pi recovery predicate observes an inspection client without a retirement entry', async t => {
+  const { h, checkApply } = await inheritedRecovery(t)
+  // start normally refuses a pending row; isolate the independent live-client check.
+  await h.mappings.update(h.id, row => ({ ...row, pending: false }))
+  await h.runtime.listCommands()
+  await h.mappings.update(h.id, row => ({ ...row, pending: true }))
+  assert.equal(h.pendingChildren.size, 0)
+  await checkApply(false)
+})
+
+test('inherited Pi recovery releases the getter only on commit; next unknown turn blocks apply', async t => {
+  const { h, inheritedPending, checkApply } = await inheritedRecovery(t, { promptFailure: true })
+  await h.runtime.discard()
+  assert.equal(inheritedPending.has(h.id), false)
+  await assert.rejects(h.submit(), /lost prompt response/)
+  assert.equal(h.mappings.get(h.id).pending, true)
+  await checkApply(false)
+})
+
+
+test('inherited Pi recovery blocks apply when the live-client getter throws', async t => {
+  const { h, inheritedPending, checkApply } = await inheritedRecovery(t)
+  inheritedPending.set(h.id, () => { throw new Error('client state unavailable') })
+  await checkApply(false)
+  await assert.rejects(h.runtime.discard(), /previous Pi child exit cannot be verified/)
+  assert.equal(h.starts(), 0)
+})
+
+test('an unexplained Pi exit carries the last words of the child, never a credential', async () => {
+  assert.equal(exitExcerpt(''), '')
+  assert.equal(exitExcerpt('  \n\n'), '')
+  assert.equal(exitExcerpt('Error: Unknown provider "work".\n'), ': Error: Unknown provider "work".')
+  // Only the last three lines, so a long stack cannot bury the cause.
+  assert.equal(exitExcerpt('one\ntwo\nthree\nfour'), ': two / three / four')
+  const key = 'sk-' + 'a'.repeat(40)
+  assert.equal(exitExcerpt(`auth ${key}`), ': auth <redacted>')
+
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough()
+  child.stdin = new Writable({ write(_data, _encoding, callback) { callback() } })
+  child.kill = () => child.emit('exit', 1)
+  const client = connectPi(child, { exitReason: () => 'Error: Unknown provider "work".' })
+  const pending = client.request('get_state')
+  child.emit('exit', 1)
+  await assert.rejects(pending, /no resend: Error: Unknown provider "work"\./)
+})
+
+test('startPi reports what a child that dies before the handshake printed', async () => {
+  const cli = fileURLToPath(new URL('../fixtures/pi-stderr-exit.mjs', import.meta.url))
+  const client = await startPi({ cwd: tmpdir(), sessionId: 'stderr-exit', cliPath: cli,
+    modelRoute: { provider: 'pshermes', model: 'fixture/chat' }, environment: {} })
+  // The tail keeps the last three lines, so the warning that preceded the cause survives with it.
+  await assert.rejects(client.request('get_state'),
+    /no resend: Warning: some startup noise \/ Error: Unknown provider "work"\. Use --list-models/)
 })

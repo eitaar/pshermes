@@ -1,0 +1,100 @@
+import { lstat, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { createCentralAuth } from '@pshermes/provider/central-auth'
+import { prepareModelConfiguration } from './model-configuration.js'
+import { defect } from './model-registry.js'
+
+/** An empty variable names nothing; only a non-empty value can redirect the documented location. */
+export const orUndefined = value => value || undefined
+
+/** A relative location names a different directory per working directory, so only an absolute one is used. */
+const absoluteOr = (value, fallback) => (value && isAbsolute(value) ? value : fallback)
+
+/**
+ * The documented location a fresh install grows into; the CLI used to demand this explicitly.
+ * `%LOCALAPPDATA%\pshermes\config` is what README.md:56 tells the owner to set by hand.
+ */
+export const defaultModelRegistryDir = (env = process.env) => process.platform === 'win32'
+  ? join(absoluteOr(orUndefined(env.LOCALAPPDATA), join(homedir(), 'AppData', 'Local')), 'pshermes', 'config')
+  : join(absoluteOr(orUndefined(env.XDG_CONFIG_HOME), join(homedir(), '.config')), 'pshermes')
+
+function defectText(location, message) {
+  try { defect(location, message) } catch (sanitized) { return sanitized.message }
+}
+
+/** Only the defect channel's own text reaches the dashboard; raw parser errors never do. */
+const sanitizedDefect = error => error?.message?.startsWith('Model configuration: ')
+  ? error.message : defectText('readiness', 'cannot prepare the model configuration')
+
+/** A defect that says the location itself is unclassifiable, so no store may be opened on it.
+ * Shared so the service recognizes it without matching the text privately.
+ */
+export const absoluteDirectoryDefect = defectText('readiness', 'configuration directory must be absolute')
+
+/** The same file named two ways; Windows paths are case-insensitive. */
+export const sameLocation = (left, right) => process.platform === 'win32'
+  ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right)
+
+/**
+ * Refusal for a plan whose dsh target is not the profile this Host is running: the settings seam
+ * persists to the running profile, so publishing a plan aimed elsewhere would rewrite foreign rows.
+ */
+export const foreignProfileRefusal = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
+
+/**
+ * The native Hermes home this machine serves. A projection aimed anywhere else would configure a
+ * second installation, so the CLI preflight and the dashboard's first publish compare against it.
+ */
+export const liveHermesHome = (env = process.env) => env.HERMES_HOME ?? (process.platform === 'win32'
+  ? join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'hermes') : join(homedir(), '.hermes'))
+
+/** A directory entry is not a registry: only a regular file can be read without blocking. */
+async function regularFile(file, stat) {
+  try { return (await stat(file)).isFile() } catch { return false }
+}
+
+/**
+ * The managed ChatGPT providers this plan actually projects. A registered provider no entry names
+ * needs no account: nothing can be routed through it until a model references it.
+ */
+export const referencedChatgptProviders = plan => {
+  const chatgpt = Object.entries(plan.registry.providers)
+    .filter(([, provider]) => provider.auth === 'chatgpt' && provider.enabled !== false)
+    .map(([id]) => id)
+  return chatgpt.filter(id => Object.values(plan.entries).flat().some(entry => entry.providerId === id))
+}
+
+/**
+ * A ChatGPT-backed route cannot serve until its owner is signed in, so the install is not ready yet.
+ * The dashboard's Setup flow leads with sign-in, which is where an uninitialized install already lands.
+ */
+const requiresSignIn = async (plan, status) => referencedChatgptProviders(plan).length > 0
+  && (await status()).state !== 'stored'
+
+/**
+ * What this Host can mount, decided before any service or route is registered.
+ *
+ * Value-based: the registry directory and its pending native publication decide it, so every state
+ * is testable without a dsh binary.
+ */
+export async function readinessOf(config = {}, { prepare = prepareModelConfiguration, env = process.env,
+  stat = lstat, authStatus } = {}) {
+  const directory = config.modelRegistryDir ?? orUndefined(env.PSHERMES_MODEL_CONFIG_DIR)
+  if (directory === undefined) return { state: 'uninitialized' }
+  // A relative location cannot be classified: it names a different directory per working directory.
+  if (!isAbsolute(directory)) return { state: 'validation', defect: absoluteDirectoryDefect }
+  // An absent or unreadable registry is not a defect to repair: the dashboard can still initialize it.
+  const registry = join(directory, 'models.yml')
+  if (!await regularFile(registry, stat)) return { state: 'uninitialized' }
+  // A file this Host cannot read is not a schema defect either; only the registry read reclassifies.
+  try { await readFile(registry) } catch { return { state: 'uninitialized' } }
+  let plan
+  try { plan = await prepare(directory) } catch (error) { return { state: 'validation', defect: sanitizedDefect(error) } }
+  const status = authStatus ?? (async () => (await createCentralAuth({ directory: join(directory, '.pshermes-auth') })).status())
+  // Missing sign-in is not drift: nothing has been published against the account yet.
+  if (await requiresSignIn(plan, status)) return { state: 'uninitialized' }
+  // One axis: does every managed file still hold the bytes this configuration publishes? Nothing is
+  // applied live any more, so a difference is the only thing that can separate published from active.
+  return { state: plan.writes.every(({ content, before }) => content === before) ? 'active' : 'stale' }
+}

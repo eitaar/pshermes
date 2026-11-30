@@ -1,3 +1,4 @@
+import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -16,7 +17,7 @@ test('real Pi Stop ends a waiting extension command but keeps its outcome unknow
     const id = 'session-pshermes-pi-command-stop'
     let saved = { storedId: state.sessionId, fingerprint: '', pending: false }
     const session = { header: { cwd }, append() { assert.fail('An extension command must not fabricate a model turn') } }
-    const mappings = { get: () => saved, put: async (_id, value) => { saved = structuredClone(value) } }
+    const mappings = queuedMappings({ get: () => saved, put: async (_id, value) => { saved = structuredClone(value) } })
     const runtime = createPiRuntime({ sessions: { get: () => session }, sessionQuery: { readSession: async () => ({ events: [] }) } },
       { sessionId: id, modelRoute: { provider: 'pshermes-file-fixture', model: 'scripted', reasoningEffort: 'off' },
         efforts: ['off'] },

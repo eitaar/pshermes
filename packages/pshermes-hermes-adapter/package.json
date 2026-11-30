@@ -6,7 +6,7 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./bridge": "./src/changes-bridge.js",
+    "./provider-host": "./src/local-provider-host.js",
     "./client": "./src/client.js",
     "./managed-default": "./src/managed-default.js",
     "./managed-default-bridge": "./src/managed-default-bridge.js",
@@ -15,12 +15,12 @@
   "scripts": {
     "test": "node --test"
   },
-  "bin": {
-    "pshermes": "src/startup.js"
-  },
   "dependencies": {
-    "openid-client": "6.8.8",
+    "@pshermes/provider": "0.0.1",
     "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@pshermes/provider": "file:../pshermes"
   },
   "files": [
     "src",

@@ -3,8 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { historyFingerprint } from '../src/mapping.js'
 
-test('canonical history must be complete and its fingerprint detects edits', () => {
-  assert.throws(() => historyFingerprint({ count: 2, messages: [] }), /incomplete/)
+test('a history fingerprint covers the projection and detects edits', () => {
+  assert.throws(() => historyFingerprint({ count: 2 }), /no history/)
+  // Hermes hides its own rows from the projection, so a projection shorter than `count` is
+  // the normal case, not missing history.
+  assert.equal(typeof historyFingerprint({ count: 5, messages: [{ row_id: 1, role: 'user', text: 'a' }] }), 'string')
   const original = { count: 1, messages: [{ row_id: 1, role: 'user', text: 'original' }] }
   assert.equal(historyFingerprint(original), historyFingerprint(structuredClone(original)))
   assert.notEqual(historyFingerprint(original), historyFingerprint({ count: 1, messages: [{ ...original.messages[0], text: 'changed' }] }))
@@ -83,12 +86,14 @@ test('mapping declaration is accepted by the installed Host SDK', { skip: !proce
     import assert from 'node:assert/strict';
     import { openMappings } from ${JSON.stringify(new URL('../src/mapping.js', import.meta.url).href)};
     process.argv[1] = process.env.PSHERMES_DSH_ENTRY;
+    const { hostModule } = await import(${JSON.stringify(new URL('../src/host-modules.js', import.meta.url).href)});
+    const { DomainFacility } = await hostModule('@deepseek-ai/dsh-storage-domain');
+    let beforeWrite = async () => {};
+    const facility = new DomainFacility({ emit() {}, storage: { backend: { get: () => ({ kv: { open: async () => ({
+      loadAll: async () => ({ tables: {}, global: null }), putRecord: async (...args) => beforeWrite(...args), close: async () => {},
+    }) } }) } } }, { backend: 'fixture' });
     let spec;
-    const records = new Map();
-    const mappings = await openMappings({ storageDomain: { async open(value) {
-      spec = value;
-      return { table: () => ({ get: key => records.get(key), put: async (key, row) => records.set(key, row), entries: () => records.entries() }), close() {} };
-    } } });
+    const mappings = await openMappings({ storageDomain: { async open(value) { spec = value; return facility.open(value) } } });
     assert.match(spec.name, /^[a-z][a-z0-9_]*$/);
     await mappings.put('test', { storedId: 'stored', fingerprint: 'hash', pending: false });
     assert.equal(mappings.get('test').storedId, 'stored');
@@ -105,6 +110,30 @@ test('mapping declaration is accepted by the installed Host SDK', { skip: !proce
       abandoned: { at: 1, reason: 'abandoned by user', checkpoint: { turn: 2, text: 'x'.repeat(1_000_001) } } }));
     assert.throws(() => mappings.put('oversized', { storedId: 'stored', fingerprint: 'hash', pending: true, checkpoint: { turn: 2, text: 'x'.repeat(1_000_001) } }));
     assert.equal(mappings.get('oversized'), undefined, 'never poison a store that validates only on reopen');
+    const identity = { clientId: 'client', subject: 'subject' };
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    beforeWrite = async (_table, key, value) => {
+      if (key === 'test' && value.accountIdentity && value.fingerprint === 'hash') { entered.resolve(); await release.promise }
+    };
+    const pin = mappings.update('test', current => ({ ...current, accountIdentity: identity }));
+    await entered.promise;
+    const fingerprint = mappings.update('test', current => ({ ...current, fingerprint: 'next' }));
+    assert.equal(mappings.get('test').accountIdentity, undefined);
+    release.resolve();
+    await Promise.all([pin, fingerprint]);
+    assert.deepEqual(mappings.get('test').accountIdentity, identity);
+    assert.equal(mappings.get('test').fingerprint, 'next');
+    await assert.rejects(mappings.update('missing', current => current), { code: 'missing-key' });
+    await assert.rejects(mappings.updateView('missing', current => current), { code: 'missing-key' });
+    await assert.rejects(mappings.update('test', current => ({ ...current, pending: 'invalid' })));
+    assert.equal(mappings.get('test').pending, false);
+    await mappings.update('legacy', current => ({ ...current, fingerprint: 'normalized' }));
+    assert.deepEqual(mappings.get('legacy').abandoned.checkpoint, { turn: 2, text: 'legacy prefix' });
+    assert.equal(mappings.get('legacy').checkpoint, undefined);
+    await mappings.rememberView('view', { cwd: '/work', modelRoute: { provider: 'p', model: 'm' } });
+    await mappings.updateView('view', current => ({ ...current, accountIdentity: identity }));
+    await mappings.updateView('view', current => ({ ...current, modelRoute: { provider: 'p', model: 'next' } }));
+    assert.deepEqual(mappings.views()[0][1], { cwd: '/work', modelRoute: { provider: 'p', model: 'next' }, accountIdentity: identity });
     await mappings.close();
   `
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], { encoding: 'utf8' })

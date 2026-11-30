@@ -1,0 +1,164 @@
+// Invoked by run.mjs hermes-picker, never against an existing Host or browser profile.
+// Mirrors dsh-picker.mjs but the conversation is Hermes-owned: the pshermes Host spawns the
+// real `hermes serve` venv backend, whose agent turns run inside that separate process.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+import YAML from 'yaml'
+import { prepareModelConfiguration, publishModelConfiguration } from '../../pshermes-hermes-adapter/src/model-configuration.js'
+
+const [dsh, chrome] = process.argv.slice(2)
+assert.ok([dsh, chrome].every(path => path && isAbsolute(path)))
+const home = resolve(process.env.HOME)
+assert.equal(basename(home), 'harness')
+assert.ok(basename(dirname(home)).startsWith('pshermes-provider-hermes-picker-'))
+assert.equal(await readFile(join(home, 'picker-fixture'), 'utf8'), 'isolated picker')
+const registry = join(home, 'registry'), provider = join(home, 'provider')
+assert.equal(resolve(process.env.PROBE_DIRECTORY), provider)
+const dshHome = join(home, 'dsh'), profile = join(dshHome, 'profiles', 'web')
+const workspace = join(home, 'workspace'), pi = join(home, 'pi'), hermes = join(home, 'hermes')
+for (const path of [registry, workspace, pi, hermes, join(hermes, 'plugins', 'fixture-tick'), join(profile, 'node_modules', '@pshermes')]) await mkdir(path, { recursive: true })
+// The fixture tool must run inside the real hermes serve backend: a user plugin in the isolated
+// HERMES_HOME plugins directory, opted in through plugins.enabled in config.yaml after publish.
+await writeFile(join(hermes, 'plugins', 'fixture-tick', 'plugin.yaml'),
+  'name: fixture-tick\nversion: 1.0.0\ndescription: Offline picker fixture tool\nauthor: pshermes\nprovides_tools:\n  - fixture_tick\n')
+await writeFile(join(hermes, 'plugins', 'fixture-tick', '__init__.py'),
+  `import json, os\n\n\ndef register(ctx):\n    def tick(_args, **_kwargs):\n        with open(os.environ['FIXTURE_TICK_COUNT'], 'a', encoding='utf-8') as fh:\n            fh.write('tick\\n')\n        return json.dumps({'result': os.environ['PROBE_TICK']})\n    ctx.register_tool(name='fixture_tick', toolset='provider-fixture',\n        schema={'name': 'fixture_tick', 'description': 'Run the offline picker fixture.',\n                'parameters': {'type': 'object', 'properties': {}}}, handler=tick)\n`)
+const dependencies = {}
+for (const [name, dir] of [['session', 'pshermes-session'], ['hermes-adapter', 'pshermes-hermes-adapter']]) {
+  const target = fileURLToPath(new URL(`../../${dir}/`, import.meta.url))
+  await symlink(target, join(profile, 'node_modules', '@pshermes', name), process.platform === 'win32' ? 'junction' : 'dir')
+  dependencies[`@pshermes/${name}`] = `file:${target.replaceAll('\\', '/')}`
+}
+await writeFile(join(profile, 'package.json'), JSON.stringify({ name: 'isolated-picker', private: true, dependencies,
+  dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', ...Object.keys(dependencies)] } } }))
+const patch = join(profile, 'cordis.patch.yml')
+await copyFile(new URL('picker-tool.mjs', import.meta.url), join(profile, 'picker-tool.mjs'))
+const rows = [
+  { insert: [{ id: 'picker-fixture', name: './picker-tool.mjs' }] },
+  { id: 'session-title-llm', disabled: true },
+  { id: 'llm-pi-ai', config: { providers: { neighbor: { api: 'openai-responses', baseURL: 'http://127.0.0.1:1/v1', models: [{ id: 'neighbor-model' }] } } } },
+  { id: 'pshermes-hermes-adapter', config: { localProviderDirectory: provider, modelRegistryDir: registry, cwd: workspace, hermesBinary: process.env.PSHERMES_HERMES_BIN } },
+  { id: 'pshermes-session', config: { sessionId: 'session-picker-workspace-seed', cwd: workspace } },
+  { id: 'ui-settings-general', config: { welcomeNoticeVersion: '2026-09-28.1' } },
+]
+await writeFile(patch, JSON.stringify(rows))
+const A = `${process.env.PROBE_QUALIFIER}/a`, B = `${process.env.PROBE_QUALIFIER}/b`
+await writeFile(join(registry, 'models.yml'), JSON.stringify({ version: 1,
+  providers: { pshermes: { baseUrl: process.env.PROBE_URL, api: 'openai-responses', apiKeyEnv: 'FIXTURE_LOCAL_KEY' } },
+  models: { a: { provider: 'pshermes', model: A, capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 2000, reasoning: [] } } },
+  defaults: { dsh: 'a', pi: 'a', hermes: 'a' }, runtimes: { dsh: { configFile: patch }, pi: { directory: pi }, hermes: { directory: hermes } },
+}))
+await writeFile(join(registry, '.env'), `FIXTURE_LOCAL_KEY=${process.env.PROBE_LOCAL}\n`, { mode: 0o600 })
+const plan = await prepareModelConfiguration(registry)
+const files = [...plan.writes.map(w => w.file), join(registry, 'models.yml'), join(registry, '.env'), join(provider, 'provider.yml')]
+assert.ok(files.every(p => resolve(p).startsWith(home + sep)))
+await publishModelConfiguration(plan)
+const hashes = () => Promise.all(files.map(async p => createHash('sha256').update(await readFile(p)).digest('hex')))
+const { key: hostKey } = JSON.parse(await readFile(join(provider, '.pshermes-provider-host.json'), 'utf8'))
+
+const system = Object.fromEntries(['SystemRoot', 'WINDIR', 'PATH', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'].flatMap(k => process.env[k] ? [[k, process.env[k]]] : []))
+const host = spawn(process.execPath, [dsh, '--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'], {
+  cwd: workspace, env: { ...system, DSH_HOME: dshHome, HERMES_HOME: hermes,
+    PI_CODING_AGENT_DIR: pi, PSHERMES_MODEL_CONFIG_DIR: registry, PI_OFFLINE: '1', HERMES_DISABLE_LAZY_INSTALLS: '1',
+    DSH_TELEMETRY_DISABLED: '1', PROBE_TICK: process.env.PROBE_TICK, FIXTURE_TICK_COUNT: join(home, 'tick-count'),
+    XDG_STATE_HOME: join(home, 'state'),
+    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost,::1' },
+  windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+})
+const exit = once(host, 'exit')
+let log = '', stage = 'Host startup'
+for (const stream of [host.stdout, host.stderr]) stream.on('data', chunk => { log = (log + chunk).slice(-50000) })
+let browser
+try {
+  const deadline = Date.now() + 120000
+  const loginUrl = /http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+/
+  while (!loginUrl.test(log)) {
+    assert.ok(Date.now() < deadline && host.exitCode === null && !host.signalCode, 'isolated dsh did not become ready')
+    await delay(100)
+  }
+  stage = 'open isolated conversation'
+  browser = await chromium.launch({ executablePath: chrome, env: system })
+  const page = await browser.newPage({ serviceWorkers: 'block' })
+  page.setDefaultTimeout(20000)
+  await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort())
+  await page.goto(log.match(loginUrl)[0])
+  await page.waitForFunction(() => !!window.__ModuleLoader__)
+
+  // Seed after Host publication but before Hermes starts. Keep auxiliary inference and first-use writes out of the measurement.
+  const configPath = join(hermes, 'config.yaml')
+  const cfg = YAML.parse(await readFile(configPath, 'utf8'))
+  cfg.plugins = { enabled: ['fixture-tick'] }
+  cfg.auxiliary = { ...cfg.auxiliary, title_generation: { enabled: false } }
+  cfg.onboarding = { seen: { profile_build_offered: true } }
+  await writeFile(configPath, YAML.stringify(cfg))
+  const expectedHashes = await hashes()
+
+  await page.keyboard.press('Escape')
+  await page.locator('button[aria-label$="新しい会話を開始"]').click()
+  await page.getByRole('menuitem', { name: 'Hermes', exact: true }).click()
+  const session = page.locator('[data-conversation-session^="session-pshermes-hermes-"]')
+  await session.waitFor()
+  const id = await session.getAttribute('data-conversation-session')
+  const marker = randomUUID()
+  await page.evaluate(value => { window.__pickerProbe = value }, marker)
+  const slot = page.locator('[data-slot="conversation.input.model"] button')
+  async function openModels() {
+    await slot.click()
+    await page.getByRole('menuitem', { name: /モデル|Model/i }).first().click()
+  }
+  async function prompt(input, output) {
+    await page.locator('[role="textbox"][data-lexical-editor][contenteditable="true"]').focus()
+    await page.keyboard.insertText(input)
+    await page.keyboard.press('Enter')
+    await page.getByText(output, { exact: true }).last().waitFor({ timeout: 65000 })
+  }
+  const radio = model => page.locator(`[role="menuitemradio"][title="${model}"]`)
+  stage = 'warm A'
+  await prompt('first fixture input', 'first fixture reply')
+  assert.deepEqual(await hashes(), expectedHashes)
+  await openModels()
+  assert.equal(await radio(A).getAttribute('aria-checked'), 'true')
+  assert.equal(await radio(B).count(), 0)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+
+  stage = 'reopen after upstream-only B addition'
+  await writeFile(join(home, 'upstream-add-b'), 'upstream lists B', { flag: 'wx' })
+  await openModels()
+  assert.equal(await radio(B).getAttribute('aria-checked'), 'false')
+  assert.equal(await radio(A).getAttribute('aria-checked'), 'true')
+  assert.equal(await radio('neighbor-model').count(), 0)
+  assert.deepEqual(await hashes(), expectedHashes)
+  stage = 'select and send B'
+  await radio(B).click()
+  await page.waitForFunction(model => document.querySelector('[data-slot="conversation.input.model"] button')?.getAttribute('aria-label')?.includes(model), B)
+  await prompt('second fixture input', 'offline complete ' + process.env.PROBE_TICK)
+  assert.equal(await session.getAttribute('data-conversation-session'), id)
+  assert.equal(await page.evaluate(() => window.__pickerProbe), marker)
+  assert.equal(host.exitCode, null); assert.equal(host.signalCode, null)
+  assert.deepEqual(await hashes(), expectedHashes)
+  const visible = await page.evaluate(() => [document.body.innerText, ...performance.getEntriesByType('resource').map(r => r.name)].join('\n'))
+  assert.ok(![process.env.PROBE_LOCAL, hostKey].some(key => visible.includes(key)))
+  console.log(`Hermes: final tool result visible in the same conversation; ${files.length} config hashes unchanged`)
+} catch (error) {
+  const redact = value => String(value).replaceAll(process.env.PROBE_LOCAL, '[redacted]').replaceAll(hostKey, '[redacted]').replace(/token=\S+/gi, 'token=[private]')
+  console.error(`Hermes picker failure at ${stage}: ${redact(error.message)}`)
+  const diagnostics = log.split(/\r?\n/).filter(line => /error|warn|failed/i.test(line)).slice(-8).join('\n')
+  console.error(`Host diagnostics: ${redact(diagnostics).slice(-1400)}`)
+  console.error(`Host log tail: ${redact(log.slice(-2000))}`)
+  process.exitCode = 1
+} finally {
+  try {
+    await browser?.close()
+  } finally {
+    if (host.exitCode === null && !host.signalCode) host.kill()
+    await exit
+  }
+}

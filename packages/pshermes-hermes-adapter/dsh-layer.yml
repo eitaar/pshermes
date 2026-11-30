@@ -3,16 +3,8 @@
 # harness menu.
 - id: ui-brand-official
   disabled: true
-# Keep the official change observer, but in its own service realm: the adapter
-# serves the root workspaceChanges with retained Pi evidence and delegates
-# everything else through the bridge below.
-- id: workspace-changes
-  isolate:
-    workspaceChanges: pshermes-native-changes
+# The stock workspace-changes stays on the root seat: it observes the events
+# pshermes appends for Pi and Hermes, so no pshermes-side change service exists.
 - insert:
-    - id: pshermes-changes-bridge
-      name: '@pshermes/hermes-adapter/bridge'
-      isolate:
-        workspaceChanges: pshermes-native-changes
     - id: pshermes-hermes-adapter
       name: '@pshermes/hermes-adapter'

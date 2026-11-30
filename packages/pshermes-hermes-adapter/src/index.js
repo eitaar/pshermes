@@ -1,77 +1,169 @@
+import { randomBytes } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
+import { createApplyEngine } from './apply-engine.js'
+import { installProviderHostRoutes } from './local-provider-host.js'
+import { createHermesLocalModels } from './hermes-local-models.js'
+import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
 import { mountAgent } from './agent.js'
 import { openMappings } from './mapping.js'
 import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
-import { createPiRuntime } from './pi-runtime.js'
-import { openChangeStore } from './pi-changes-store.js'
-import { createPiChanges } from './pi-changes-service.js'
-import { createPiDeletion } from './pi-deletion.js'
-import { prepareModelConfiguration } from './model-configuration.js'
-import { initializeHostAuthentication } from './native-auth.js'
-import { guardDshAdmission, installDshAuthentication } from './dsh-auth.js'
-import { hostModule } from './host-modules.js'
+import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
+import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
+import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from '@pshermes/provider/local-model-capabilities'
+import { CHAT_ROW } from './model-registry.js'
+// The picker heads one group per connection; the harness still receives its native provider.
+export const grouped = (entry, native) => {
+  const provider = ownedGroup(native, entry.model)
+  const slash = entry.model.indexOf('/')
+  return { ...entry, provider, nativeProvider: native, providerName: ownedGroupName(native, provider),
+    ...(provider === native || slash < 1 ? {} : { displayName: entry.model.slice(slash + 1) }) }
+}
+import { createConfigurationSnapshot, allowedEfforts } from './configuration-snapshot.js'
+export { allowedEfforts } from './configuration-snapshot.js'
+import { installDshManagedKeys } from './dsh-auth.js'
+import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { openStartupLock } from './startup-lock.js'
+import { defaultModelRegistryDir, readinessOf, orUndefined,
+  sameLocation } from './readiness.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
-export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain',
-  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments']
+export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'llm',
+  'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments',
+  'sessionProjections']
 
 /** Keep the native dsh agent loop; managed ChatGPT adds admission guards only. */
-export async function apply(ctx, config = {}) {
-  const registryDirectory = config.modelRegistryDir ?? process.env.PSHERMES_MODEL_CONFIG_DIR
+export async function apply(ctx, initialConfig = {}) {
+  // Resolved once, before anything acquires state on it: an empty value names nothing and a
+  // relative one names a different directory per working directory, so neither may take the lock.
+  const candidate = orUndefined(initialConfig.modelRegistryDir) ?? orUndefined(process.env.PSHERMES_MODEL_CONFIG_DIR)
+  const registryDirectory = candidate ?? defaultModelRegistryDir()
   // One pshermes per configuration directory. A lock whose holder is gone is free,
-  // so a crash, an aborted sign-in and a reboot all start the same way.
-  const startupLock = registryDirectory === undefined ? undefined : await openStartupLock(registryDirectory)
+  // so a crash, an aborted sign-in and a reboot all start the same way. A relative candidate is
+  // never locked: readiness classifies it as a defect and the dashboard shows it.
+  const startupLock = isAbsolute(registryDirectory) ? await openStartupLock(registryDirectory) : undefined
+  // One pshermes per configuration directory, taken by the Host that loaded this plugin; the
+  // launcher-nonce handover died with the CLI, so acquiring is the only path left.
   if (startupLock) {
-    // The pshermes CLI holds the lock for the dsh it launched and hands the nonce over;
-    // a plugin loaded into a dsh started any other way takes the lock itself.
-    const inherited = config.startupLockNonce ?? process.env.PSHERMES_STARTUP_LOCK_NONCE
-    if (inherited) await startupLock.adopt(inherited)
-    else await startupLock.acquire()
+    await startupLock.acquire()
     ctx.effect?.(() => () => startupLock.release(), 'pshermes-startup.lock')
   }
-  let authority
-  const central = registryDirectory === undefined ? undefined : await prepareModelConfiguration(registryDirectory)
-  if (central) {
-    if (central.writes.some(output => output.content !== output.before)) {
-      throw new Error('Model configuration: native files differ from preflight; use the pshermes startup command with stopped runtimes')
-    }
-    if (Object.values(central.registry.providers).some(provider => provider.enabled !== false && provider.auth === 'chatgpt')) {
-      authority = await initializeHostAuthentication(registryDirectory)
-      const models = central.entries.dsh.filter(entry => entry.definition.auth === 'chatgpt').map(entry => entry.model)
-      if (models.length) {
-        const { isAgentLoopRequest } = await hostModule('@deepseek-ai/dsh-llm')
-        installDshAuthentication(ctx, { authority, models, isAgentLoopRequest })
-        ctx.effect(() => guardDshAdmission(ctx, authority), 'pshermes-dsh.admission')
-      }
-    }
-    const unset = Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
-    config = { ...config, pi: { ...config.pi, environment: { ...unset, ...central.environments.pi }, agentDir: central.registry.runtimes.pi.directory,
-        centralAuthentication: false,
-        centralAuthenticationProvider: central.entries.pi.find(entry => entry.definition.auth === 'chatgpt')?.provider } }
+  // Classify before mounting: an unpublished environment must expose no inference at all.
+  let prepared
+  const readiness = await readinessOf({ modelRegistryDir: registryDirectory },
+    { prepare: async directory => (prepared = await prepareModelConfiguration(directory)) })
+  const ready = readiness.state === 'validation' ? { state: readiness.state, defect: readiness.defect } : { state: readiness.state }
+  // The Host's own entry is what dsh modules resolve against, exactly as `host-modules.js` does;
+  // the setup route's native schema preflight needs the same root.
+  const dshEntry = process.argv[1]
+  // F4: dsh's profile boot provides `profileContext` (`patchPath` = this profile's cordis.patch.yml)
+  // before any entry mounts, so the first publish can compare against the profile actually running.
+  // A Host not booted from a profile has no live identity to compare, so the check is skipped there.
+  const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
+  const localDsh = readiness.state === 'active' ? prepared?.localDsh : undefined
+  const { localProviderDirectory } = initialConfig
+  // Hermes has no per-child channel; its live listing is provider-scoped and verified once, then
+  // shared by every owned view. The inference key is the same local key the projection publishes.
+  const hermesLocal = createHermesLocalModels({ directory: localDsh?.directory,
+    inferenceKey: localDsh?.inferenceKey, log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
+  if (localDsh && (localProviderDirectory !== localDsh.directory || (liveLocations.profilePatch
+    && !sameLocation(liveLocations.profilePatch, prepared.targets.dsh)))) throw new Error('Local provider cutover requires its published Host profile')
+  if (!localDsh && localProviderDirectory !== undefined) installProviderHostRoutes(ctx, localProviderDirectory)
+  if (readiness.state !== 'active' && readiness.state !== 'stale') {
+    // Sign-in and initialization start here, so the dashboard is the one service
+    // that exists before a configuration is applied; model routes and admissions wait for it.
+    installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations, localProviderDirectory })
+    return
   }
+  // Declared before any listener consults it: a stream or apply arriving mid-mount must read
+  // `undefined` (no lease yet), not hit an uninitialized binding. Assigned where the engine mounts.
+  let applyEngine
+  const central = prepared
+  const snapshot = createConfigurationSnapshot(central)
+  // A harness never talks to a managed provider itself, so the only secret dsh is answered is the
+  // loopback's inference key; an API-key mount still needs it because dsh cannot see generated/dsh.env.
+  // Read through the gate so a swapped slice answers for the configuration actually in force.
+  const dshEnvironment = () => snapshot.current.dshEnvironment
+  const dshKeysProjected = Object.keys(snapshot.current.dshEnvironment).length > 0
+  if (readiness.state === 'active' && dshKeysProjected) installDshManagedKeys(ctx, { environments: dshEnvironment })
+  if (localDsh) await installProviderHostRoutes(ctx, localDsh.directory, localDsh, dshEntry)
+  const piConfig = initialConfig.pi
+  const config = { ...initialConfig, get pi() {
+    const current = snapshot.current
+    return { ...piConfig, environment: { ...current.unsetEnv, ...current.piEnvironment }, agentDir: current.piAgentDir,
+      // The loopback route is the provider declaration's fact, not any model's.
+      localModels: current.local }
+  } }
+  await registerHermesModelRoutes(ctx, { modelRoutes: config.modelRoutes })
   const mappings = await openMappings(ctx)
   ctx.effect(() => () => mappings.close(), 'pshermes-hermes.mapping')
-  const unset = central && Object.fromEntries(Object.values(central.registry.providers).filter(provider => provider.apiKeyEnv !== undefined).map(provider => [provider.apiKeyEnv, undefined]))
-  const backend = shareBackend(central
-    ? (...args) => startBackend(...args, { ...unset, ...central.environments.hermes }) : startBackend, discoverBackend)
+  const piMappings = await openMappings(ctx, 'pi')
+  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
+  // The backend must read the home the projection wrote: an operator's differing HERMES_HOME would
+  // leave Hermes loading a file pshermes never wrote, which surfaces as "Unknown provider" on the
+  // first model change instead of as a publish error.
+  let hermesEnvironment = { ...snapshot.current.unsetEnv, ...snapshot.current.hermesEnvironment }
+  if (snapshot.current.hermesAgentDir !== undefined) hermesEnvironment.HERMES_HOME = snapshot.current.hermesAgentDir
+  const backend = shareBackend((...args) => startBackend(...args, hermesEnvironment), discoverBackend)
   ctx.effect(() => () => backend.dispose(), 'pshermes-hermes.shared-backend')
-  // The managed route is a native provider row, so the gateway runs in the user's own home with
-  // the ambient environment: no projected home and no scrubbed-environment variant.
-  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings }
+  const pendingChildren = new Map()
+  const restartHermesBackend = async freshEnvironment => {
+    hermesEnvironment = { ...snapshot.current.unsetEnv, ...freshEnvironment }
+    if (snapshot.current.hermesAgentDir !== undefined) hermesEnvironment.HERMES_HOME = snapshot.current.hermesAgentDir
+    try {
+      const started = await backend.restart(config.hermesBinary ?? process.env.PSHERMES_HERMES_BIN,
+        randomBytes(24).toString('hex'), ctx.logger('pshermes'))
+      const gateway = await connectGateway(started)
+      gateway.close()
+      return { ok: true }
+    } catch (error) { return { ok: false, detail: error.message } }
+  }
+  // Snapshot before exposing apply or mounting either harness; a remount is not a new Host lifetime.
+  const pendingAtStartup = table => new Set(table.entries().filter(([, row]) => row.pending).map(([id]) => id))
+  const inheritedHermes = pendingAtStartup(mappings)
+  const inheritedPi = new Map(Array.from(pendingAtStartup(piMappings), id => [id, () => false]))
+  applyEngine = createApplyEngine({ directory: registryDirectory, snapshot,
+    deps: { restartHermesBackend, isIdle: async () => {
+      const agents = ctx.get('agents')
+      if (typeof agents?.list !== 'function' || !agents.list().every(agent => agent.status === 'idle')) return false
+      // A lost adapter promise (or a disposed view) does not establish native settlement.
+      try {
+        return !mappings.entries().some(([id, row]) => row.pending && !inheritedHermes.has(id))
+          && !piMappings.entries().some(([id, row]) => row.pending && !isInheritedPiWorkOnly(id, row, inheritedPi, pendingChildren))
+      } catch { return false }
+    } } })
+  ctx.provide('pshermesApplyEngine', applyEngine)
+  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, dshEntry, liveLocations, localProviderDirectory: config.localProviderDirectory })
+  // The managed route uses a native provider row in the user's own home and ambient environment.
+  const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
   const mount = async options => {
-    const selected = central?.entries.hermes.find(entry => options.modelRoute
-      ? entry.provider === options.modelRoute.provider && entry.model === options.modelRoute.model
-      : entry.id === central.registry.defaults.hermes)
+    const stored = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
+    // A stored route can still name the provider its model was declared on, which a loopback
+    // install cannot start; there the harness always talks to its one native row. An absent route
+    // still resolves inside the runtime, so the caller's value is passed through unchanged.
+    const localRow = localNativeProvider('hermes')
+    // A route that already names one of this install's own rows is the row Hermes resumed on, so it
+    // is kept: rewriting the Chat Completions companion to the Responses row would make
+    // `verifyModel` reject the resumed session and refuse every later prompt.
+    const route = options.modelRoute && snapshot.current.local
+      && options.modelRoute.provider !== localRow && options.modelRoute.provider !== localRow + CHAT_ROW
+      ? { ...options.modelRoute, provider: localRow }
+      : options.modelRoute
+    // A loopback install names its own row on the route while the registry still names the
+    // provider each model was declared on, so only the model identifies the entry there.
+    const selected = snapshot.current.entriesFor('hermes')?.find(entry => entry.model === stored?.model
+      && (snapshot.current.local || entry.provider === stored?.provider))
     // Only a managed ChatGPT route may depend on the central registration: an API-key session
     // must keep working when that registration is missing or revoked.
-    const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'hermes') },
-      needsManagedAuthentication(selected) && authority ? { ...deps, authentication: authority } : deps)
+    // The managed credential follows the route: a conversation that switches to an API-key
+    // provider must stop depending on the ChatGPT admission gate.
+    const authenticationDeps = { ...deps, nativeSkillResolution: true }
+    const handle = await mountAgent(ctx, { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
   }
@@ -84,43 +176,101 @@ export async function apply(ctx, config = {}) {
     // An explicit route on the plugin row wins, then the conversation's own durable mapping,
     // then the registry default; with none of those it keeps whatever Hermes defaults to.
     const seat = config.modelRoute ?? storedSeat?.modelRoute
-      ?? seatRoute(central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes))
-    await mount({ ...config, modelRoute: seat })
+      ?? snapshot.current.defaultEntryFor('hermes')
+    const handle = await mount({ ...config, modelRoute: seat })
+    // Direct mounts need the same durable ownership row as published conversations for recovery.
+    if (!storedSeat) await mappings.rememberView(config.sessionId, { cwd: handle.agent.session.header.cwd,
+      ...(seat ? { modelRoute: seat } : {}) })
   }
   // Which model a new manual conversation starts on is the registry's decision, and the provider
   // travels with it: the same wire model can be reachable through more than one provider.
-  const hermesDefault = central?.entries.hermes.find(entry => entry.id === central.registry.defaults.hermes)
-  await installConversations(ctx, config, { mappings, mount, catalog: entryCatalog(central?.entries.hermes, 'hermes'),
-    defaultEntry: hermesDefault === undefined ? undefined : { model: hermesDefault.model, provider: hermesDefault.provider },
+  // Hermes speaks one protocol per provider row, so the row follows what the model advertises: a
+  // Chat-Completions-only model goes through the companion row, and an unverified listing falls back
+  // to the SIWC test it always used. The picker and the create route share this rule, or a
+  // conversation would start on a row whose protocol the model does not speak.
+  const hermesNamespace = () => snapshot.current.entriesFor('hermes')
+    ?.find(entry => entry.providerId === 'pshermes')?.provider
+    ?? (snapshot.current.local ? localNativeProvider('hermes') : undefined)
+  const hermesNativeRow = (model, row) => {
+    const chatOnly = Array.isArray(row?.endpoints) ? !row.endpoints.includes('/v1/responses') : !siwcName(model)
+    return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
+  }
+  await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),
+    isLocal: () => snapshot.current.local,
+    nativeProviderFor: async model => {
+      // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
+      // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
+      const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)
+      const row = rows?.find(entry => (entry.id ?? entry) === model)
+      return row === undefined ? hermesNamespace() : hermesNativeRow(model, row)
+    },
+    // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
+    // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
+    // bare registry id. An unverified listing leaves the applied rows unchanged.
+    async getSessionCatalog(_id, refresh) {
+      const catalog = snapshot.current.catalogFor('hermes')
+      const ids = await hermesLocal.read(refresh)
+      if (ids === undefined) return catalog
+      const namespace = hermesNamespace()
+      if (!namespace) return catalog
+      const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
+      return [...catalog.filter(entry => entry.provider !== namespace),
+        ...ids.map(row => {
+          const model = row.id ?? row
+          return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }),
+            hermesNativeRow(model, row))
+        })]
+    },
+    getDefaultEntry: () => snapshot.current.defaultEntryFor('hermes'),
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
-    setReasoning: (id, effort) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort) : undefined,
+    setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort, levels) : undefined,
+    setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
+    compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
-  const piMappings = await openMappings(ctx, 'pi')
-  ctx.effect(() => () => piMappings.close(), 'pshermes-pi.mapping')
-  const changeStore = await openChangeStore(ctx)
-  ctx.effect(() => () => changeStore.close(), 'pshermes-pi.changes')
-  const changes = createPiChanges({ store: changeStore,
-    native: ctx.get('pshermesNativeChanges') ?? { summary: () => undefined, diff: async () => undefined },
-    log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
-  // The official observer is isolated by the layer patch; root stays free for us.
-  if (ctx.get('workspaceChanges') === undefined) ctx.provide('workspaceChanges', changes)
   const piHandles = new Map()
-  const pi = await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
-    catalog: entryCatalog(central?.entries.pi, 'pi'),
-    defaultEntry: central === undefined ? undefined
-      : (entry => ({ model: entry.model, provider: entry.provider }))(central.entries.pi.find(entry => entry.id === central.registry.defaults.pi)),
+  await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
+    isLocal: () => snapshot.current.local,
+    getCatalog: () => snapshot.current.catalogFor('pi'),
+    async getSessionCatalog(id, refresh) {
+      const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined
+      const catalog = snapshot.current.catalogFor('pi')
+      if (!ids) return catalog.map(entry => entry.provider === 'pshermes' ? grouped(localPickerEntry(entry.model, entry), 'pshermes') : entry)
+      const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
+      return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(row => {
+        const model = row.id ?? row
+        return grouped(localPickerEntry(row, local.get(model) ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }), 'pshermes')
+      })]
+    },
+    getDefaultEntry: () => snapshot.current.defaultEntryFor('pi'),
     mount: async options => {
-      const selected = central?.entries.pi.find(entry => entry.model === options.modelRoute?.model
-        && entry.provider === options.modelRoute?.provider)
-      const handle = await mountAgent(ctx, { ...options, efforts: allowedEfforts(selected, 'pi') },
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', changes })
+      // The same repair as Hermes: a persisted route from before the loopback cutover names the
+      // upstream provider, and Pi would be launched with a provider it cannot resolve.
+      const route = snapshot.current.local && options.modelRoute
+        ? { ...options.modelRoute, provider: localNativeProvider('pi') }
+        : options.modelRoute
+      const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === route?.model
+        && (snapshot.current.local || entry.provider === route?.provider))
+      const piOptions = { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'pi'),
+        // Declared capabilities travel to the child with every catalog read: its own rows name only
+        // the default model, so nothing else can tell it what a declared model accepts.
+        get pi() {
+          const capabilities = Object.fromEntries((snapshot.current.entriesFor('pi') ?? [])
+            .filter(entry => entry.capabilities !== undefined)
+            .map(entry => [entry.model, entry.capabilities]))
+          return { ...config.pi, ...(Object.keys(capabilities).length ? { capabilities } : {}) }
+        },
+      }
+      const handle = await mountAgent(ctx, piOptions,
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi })
       piHandles.set(options.sessionId, handle)
       return handle
     },
     readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
-    setReasoning: (id, effort) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort) : undefined,
+    setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort, levels) : undefined,
+    setModel: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.setModel(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
+    compact: id => ctx.sessions.get(id) ? piHandles.get(id)?.compact?.() : undefined,
     respondUI: async (id, input) => {
       const handle = ctx.sessions.get(id) && piHandles.get(id)
       if (!handle) return false
@@ -128,9 +278,8 @@ export async function apply(ctx, config = {}) {
       return true
     },
   })
-  ctx.provide('pshermesSessionDeletion', createPiDeletion(ctx, {
-    mappings: piMappings, handles: piHandles, release: id => pi.release(id), changes: changeStore,
-  }))
+  // Archive is dsh's own: it hides the conversation and keeps every artifact, so an archived Pi
+  // view needs no coordinator and the product makes no deletion promise it would have to keep.
 }
 
 /**
@@ -139,24 +288,6 @@ export async function apply(ctx, config = {}) {
  */
 export const seatRoute = selected => selected === undefined ? undefined
   : { model: selected.model, provider: selected.provider }
-
-/** The reasoning levels one eligible model accepts on its own harness. */
-/** The reasoning levels one eligible model accepts on its own harness. */
-export const allowedEfforts = (entry, harness) => entry === undefined ? undefined : Object.keys(entry.reasoning)
-  // Hermes declares `none: null` to mean "no reasoning", so every declared level is usable there;
-  // Pi maps an unavailable level to null, and only a representable level may be offered.
-  .filter(level => harness === 'hermes' || entry.reasoning[level] !== null
-    || !Object.values(entry.reasoning).some(value => value !== null))
-
-/** What a harness can run: the registry's eligible entries, with the efforts each accepts. */
-const entryCatalog = (entries, harness) => (entries ?? []).map(entry => ({
-  model: entry.model, provider: entry.provider,
-  reasoning: { efforts: allowedEfforts(entry, harness)
-    .map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) },
-}))
-
-/** Only a ChatGPT entry carries the managed credential; everything else brings its own key. */
-export const needsManagedAuthentication = entry => entry?.definition?.auth === 'chatgpt'
 
 /** Historical agentless fixtures/tests only; the installed entry uses mountAgent. */
 export function install(ctx, config, deps) {
