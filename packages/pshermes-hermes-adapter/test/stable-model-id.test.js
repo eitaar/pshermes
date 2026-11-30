@@ -117,6 +117,23 @@ test('an undeclared ChatGPT default keeps the plan provider, not the connection 
   assert.equal(parse(output(plan, 'config.yaml')).model.provider, 'custom:pshermes')
 })
 
+test('an undeclared default whose connection lives outside models.yml keeps the plan provider', async t => {
+  // docs/install.md's catalog-only layout: connections are configured on the local provider, so
+  // models.yml holds no connection to ask about. Only the SIWC connection ever minted a
+  // registration-qualified id, which is the remaining evidence that this default is a plan offering.
+  const f = await fixture(t, {
+    providers: { pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' } },
+    models: {},
+    defaults: { pi: 'plan@reg-1/org/m', hermes: 'plan@reg-1/org/m', dsh: 'plan@reg-1/org/m' },
+  })
+  const plan = await prepareModelConfiguration(f.directory)
+  const row = parse(output(plan, 'cordis.patch.yml')).find(patch => patch.id === 'agent-default-model').config
+  assert.equal(row.model, 'plan/org/m')
+  assert.equal(row.provider, 'pshermes', 'the plan group is the one the catalog rows are published under')
+  assert.equal(JSON.parse(output(plan, 'settings.json')).defaultProvider, 'pshermes')
+  assert.equal(parse(output(plan, 'config.yaml')).model.provider, 'custom:pshermes')
+})
+
 test('a saved session route is rewritten in place on open and stays canonical', { skip: !process.env.PSHERMES_DSH_ENTRY }, () => {
   const source = `
     import assert from 'node:assert/strict';

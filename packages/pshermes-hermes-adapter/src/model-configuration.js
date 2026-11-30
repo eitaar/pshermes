@@ -266,7 +266,13 @@ export async function prepareModelConfiguration(requested) {
   const directory = resolve(requested)
   const registryFile = join(directory, 'models.yml')
   const registrySource = await read(registryFile, 'registry')
-  const registry = canonicalRegistry(parseRegistry(registrySource))
+  const savedRegistry = parseRegistry(registrySource)
+  // Only a SIWC connection ever minted a registration-qualified id, and canonicalizing the registry
+  // erases that evidence, so the saved form is read first: a connection configured on the local
+  // provider rather than declared here leaves this as the only sign the default is a plan offering.
+  const legacyPlanDefaults = new Set(harnesses.filter(harness =>
+    modelIdParts(savedRegistry?.defaults?.[harness])?.registration !== undefined))
+  const registry = canonicalRegistry(savedRegistry)
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
@@ -396,10 +402,13 @@ export async function prepareModelConfiguration(requested) {
     // ChatGPT offering stays in the one pshermes collection its registration scopes; Pi and Hermes
     // read the single hook pshermes projects for them.
     // The plan provider follows the connection's authentication, never the id's shape: a stable id
-    // cannot state it, and an undeclared default has no declaration to ask.
-    const connection = modelIdParts(registry.defaults[harness])?.connection
+    // cannot state it, and an undeclared default has no declaration to ask. A registration-qualified
+    // id is the one exception, because only a SIWC connection minted one and its connection may be
+    // configured on the local provider rather than named here.
+    const parts = modelIdParts(registry.defaults[harness])
     const planDefault = declared?.definition?.auth === 'chatgpt'
-      || registry.providers[connection]?.auth === 'chatgpt'
+      || registry.providers[parts?.connection]?.auth === 'chatgpt'
+      || (legacyPlanDefaults.has(harness) && registry.providers[parts?.connection] === undefined)
     const dshProvider = planDefault
       ? localNativeProvider('dsh') : catalogProvider(registry.defaults.dsh)
     return [harness, { provider: harness === 'dsh' ? dshProvider : localNativeProvider(harness),
