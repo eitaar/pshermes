@@ -920,6 +920,24 @@ test('Pi RPC closeAndWait does not equate a closed transport with process exit',
   assert.equal(exited, true)
 })
 
+test('Pi catalog IPC accepts plan rows without levels in a mixed catalog but still rejects malformed rows', async () => {
+  const child = new EventEmitter()
+  child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
+  const client = connectPi(child, { timeoutMs: 1000 })
+  const readCatalog = models => {
+    child.send = ({ id, type }) => child.emit('message', { id, type, models: structuredClone(models) })
+    return client.request('pshermes/pi-models')
+  }
+  const plan = { id: 'plan/plain', siwc: true }
+  const mixed = ['work/plain', { id: 'work/reasoning', levels: ['low'] }, plan,
+    { id: 'plan/reasoning', siwc: true, levels: ['high'] }]
+  assert.deepEqual(await readCatalog(mixed), mixed)
+  for (const invalid of [{ id: 'work/plain' }, { ...plan, siwc: 'true' }, { siwc: true },
+    { ...plan, levels: null }, { ...plan, levels: 'high' }, { ...plan, levels: ['ultra'] }]) {
+    await assert.rejects(readCatalog(['work/valid', invalid]), /Pi local catalog unavailable/)
+  }
+})
+
 test('Pi transport preserves Unicode separators and correlates out-of-order responses; exit rejects pending requests', async () => {
   const child = new EventEmitter()
   child.stdout = new PassThrough(); child.stderr = new PassThrough()

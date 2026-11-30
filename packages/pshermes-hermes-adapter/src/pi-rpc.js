@@ -140,8 +140,12 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
     if (request?.type !== message.type) return
     pending.delete(message.id)
     clearTimeout(request.timer)
-    if (Array.isArray(message.models) && message.models.every(row => typeof row === 'string' || (typeof row?.id === 'string' && Array.isArray(row.levels)
-      && row.levels.every(level => ['minimal','low','medium','high','xhigh','max'].includes(level))))) request.resolve(message.models)
+    if (Array.isArray(message.models) && message.models.every(row => {
+      if (typeof row === 'string') return true
+      if (typeof row?.id !== 'string') return false
+      if (row.levels === undefined) return row.siwc === true
+      return Array.isArray(row.levels) && row.levels.every(level => ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(level))
+    })) request.resolve(message.models)
     else request.reject(new Error('Pi local catalog unavailable'))
   })
   // The child's own last words are the only explanation of an unexplained exit, so the refusal
