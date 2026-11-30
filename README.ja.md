@@ -2,9 +2,7 @@
 
 # <img src=".github/assets/pshermes-header.svg" alt="pshermes" width="520">
 
-**dsh、Pi、HermesをいつものWebUIで**
-
-ハーネスを切り替えても、同じ入力欄とセッション一覧を使えます。
+**同じ設定を3回コピペする儀式は廃止されました。**
 
 [English](README.md) · 日本語
 
@@ -31,19 +29,19 @@ pshermesはdsh WebUIからHermesやPiも使えるようにするプラグイン�
 
 [Windowsでの導入記録（英語）](docs/verification/2026-11-12-ordinary-install.md)では、npmでインストールしたdsh `0.2.2-rc.1`を使っています。
 
-このリポジトリのルートで、まず配布用のパッケージを作ります。
+このリポジトリのルートで、Local Providerと2つのプラグインをパッケージにします。
 
 ```sh
-npm pack ./packages/pshermes-session ./packages/pshermes-hermes-adapter
+npm pack ./packages/pshermes ./packages/pshermes-session ./packages/pshermes-hermes-adapter
 ```
 
-続いて、できあがった2つのファイルをdshのプロファイルにインストールします。
+続いて、できあがった3つのファイルをdshのプロファイルにインストールします。
 以下はPowerShellで`web`プロファイルを使う例です。
 
 ```powershell
 $pshermesDshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME ".dsh" }
 $pshermesProfile = Join-Path $pshermesDshHome "profiles/web"
-npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-hermes-adapter-0.0.1.tgz
+npm install --prefix "$pshermesProfile" ./pshermes-provider-0.0.1.tgz ./pshermes-session-0.0.1.tgz ./pshermes-hermes-adapter-0.0.1.tgz
 ```
 
 プロファイルの`package.json`を開き、`dsh.profile.bundles`の末尾に`@pshermes/session`、`@pshermes/hermes-adapter`の順で追加してください。
@@ -55,99 +53,36 @@ bundleへの追加だけではこの行は作られません）。
 
 ## 設定と起動
 
-使うモデルとログイン情報は、Gitの管理対象外に置く専用のフォルダにまとめます。
-保存先の既定値はWindowsでは`%LOCALAPPDATA%\pshermes\config`です。
-アダプタの設定で`modelRegistryDir`を指定すれば、別の場所にもできます。
+1. [導入ガイド（英語）](docs/install.md#3-configure-the-local-provider)に沿ってLocal Providerを設定し、起動します。Local Providerは接続先からモデル一覧を取得します。各ハーネスの既定モデルを指定すれば、ローカル接続の設定では `models: {}` のまま使えます。
+2. 作業したいフォルダでdshを起動します。以下は `web` プロファイルの例です。
 
-```powershell
-$env:PSHERMES_MODEL_CONFIG_DIR = Join-Path $env:LOCALAPPDATA "pshermes/config"
-```
+   ```powershell
+   dsh web --profile web
+   ```
 
-あとは普段どおりdshを起動します。この例は`web`プロファイルです。
-
-```powershell
-dsh web --profile web
-```
-
-WebUIのサイドバーの`pshermes`パネルは、まだ何も公開されていないとき**Setup**タブを表示します。
-設定はローカルのファイルで編集し、ログインと設定の公開はダッシュボードで行います。
-
-1. **使うモデルを登録します。**
-   上で指定したフォルダに、[テンプレート](docs/examples/central-models.yml)を参考に`models.yml`を用意してください。
-   プロバイダのURL、モデルID、対応機能、各ハーネスの設定先を実際の環境に合わせて記入します。
-   `defaults.dsh`、`defaults.pi`、`defaults.hermes`には、それぞれで使える既定モデルを指定します。
-   APIキーは同じフォルダの`.env`に保存し、`models.yml`からキーの名前で参照します。
-   テンプレートの例示用URLはそのまま使えないので、忘れずに置き換えてください。
-2. **ChatGPTを使う場合は、一度ログインします。**
-   `models.yml`のプロバイダ`openai`に`auth: chatgpt`、`api: openai-responses`、`baseUrl: https://api.openai.com/v1`を設定してください。
-   このプロバイダには`apiKeyEnv`を指定しません。
-   Setupタブ（またはOverview）の**Sign in**からブラウザ認証を済ませます。
-   初回サインインで、pshermesはちょうど1つのregistrationを作成します。
-   APIキーだけを使う場合は、この手順を飛ばせます。
-3. **設定を生成して公開します。**
-   Setupタブの**「設定を生成して適用」**を押してください。
-   pshermesはネイティブのスキーマに対して計画を検証し、各ハーネスのファイルを書き込み、ハーネスごとの保留ホールドを発行します。
-4. **Hostを再起動して、各ランタイムを適用します。**
-   dshは起動時に限って公開された Generation を採用するため、公開後は`dsh web`を再起動してください。
-   再起動後はSetupタブは消え、OverviewとRuntimesが残ります。
-   PiとHermesは、それぞれのランタイムが設定を取り込むまで保留ホールドが残ります。
-   **Runtimes**タブで**Apply**を押すと、Hermesは再起動し、Piは次の起動で適用されます。
-   各ホールドは、該当ランタイムへの反映が確認できた時点で消えます。
-   その後の設定変更も、同じRuntimesタブのApplyで反映します。
-5. **会話を始めます。**
-   dshが表示したアドレスを開き、サイドバーのメニューから「Hermes」「Pi」「DeepSeek Harness」を選んでください。
-   あとは入力欄でモデルを選び、メッセージを送れます。
-
-使うハーネスはこのメニューで決まります。
-両方で使えるモデルでも、Hermesを選べばHermes、Piを選べばPiで会話します。
-通常の「New session」から作るのはdshの会話です。
+3. dshが表示したアドレスを開き、サイドバーで「pshermes」を選びます。ChatGPTを使う場合は「Sign in」からブラウザでログインしてください。初回はSetupで「設定を生成して適用」を押し、画面の案内に従って `dsh web` を再起動します。後から設定ファイルを変更した場合は、実行中の応答が終わってから、Overviewに表示される「適用」を押してください。
+4. サイドバーで「Pi」「Hermes」「DeepSeek Harness」のいずれかを選び、入力欄でモデルを選んでメッセージを送ります。「New session」からはdshの会話を始められます。
 
 ## 会話中の操作
 
-応答が流れてくる様子や思考過程、ツールの出力は、いつものチャット画面で確認できます。
-途中で止めたくなったら「Stop」を使います。
-ハーネスのコマンドを実行しているときも停止できます。
+応答やツールの出力はチャット画面に順次表示されます。「Stop」を押すと、応答や実行中のコマンドを止められます。履歴を開き直すと、元のハーネスで同じ会話を続けられます。
 
-HermesとPiでは、設定したモデルと、そのモデルが対応する推論強度を選べます。
-別のモデルを選ぶと新しい会話になり、推論強度だけを変えるなら今の会話を続けられます。
-dshのモデル選択はdsh標準の動作です。
+PiとHermesでは、応答が終わった後にモデルを選び直して、そのまま同じ履歴で会話を続けられます。前の処理の結果が不明な場合は、先にその状態を解消してください。Hermesで高額なモデルを選ぶと確認を求められることがあります。推論強度は、選んだモデルで利用できるものから選べます。
 
-履歴を開き直すと、元のハーネスで同じ会話に戻ります。
-入力欄からスキルや各ハーネスのコマンドも呼び出せます。
-Piの対応する質問には同じ入力欄で回答でき、直接のファイル書き込みや編集については、記録された変更を確認できます。
+入力欄からスキルや各ハーネスのコマンドを呼び出せます。Gitの作業ツリー内では、Piが変更したファイルもdshの差分表示で確認できます。
 
 ## 設定の保存先
 
-普段編集するのは、使うモデルを書く`models.yml`と、APIキーを保存する`.env`です。
-ログイン情報はダッシュボードのサインインで保存されます。
+設定はGitの管理対象外のフォルダにまとめます。保存先はアダプタの `modelRegistryDir` または環境変数 `PSHERMES_MODEL_CONFIG_DIR` で指定できます。同じ設定フォルダを使えるのは、同時に1つのpshermesだけです。
 
-| ファイルや設定 | 役割 |
+| ファイル | 内容 |
 | --- | --- |
-| `PSHERMES_MODEL_CONFIG_DIR` | プラグインが使う設定フォルダ。アダプタの`modelRegistryDir`でも指定できます。 |
-| `models.yml` | プロバイダ、モデル、推論強度、各ハーネスの既定モデル。使わせないハーネスはモデルの`exclude`で指定します。 |
-| `.env` | `apiKeyEnv`で参照するAPIキー。Gitの管理対象外に置きます。 |
-| `.pshermes-auth/` | ダッシュボードのサインインで保存したChatGPTのログイン情報。 |
+| `models.yml` | Local ProviderのURL、各ハーネスの既定モデルと設定先。必要に応じてモデルの対応機能も指定できます。 |
+| `provider.yml` | Local Providerが使うポートと上流プロバイダへの接続設定。 |
+| `.env` | ローカル接続用のキーなど、`models.yml` から参照するキー。 |
+| `.pshermes-auth/` | ChatGPTのログイン情報。アカウントの状態確認とログアウトはダッシュボードから行えます。 |
 
-アカウントの状態はOverviewで確認できます。トークンそのものは表示されません。
-ローカルのログイン情報を削除する場合も、Overviewからログアウトします。
-
-設定を変えたときは、対象のハーネスを停止してから**RuntimesタブのApply**で反映してください。
-確認や反映だけをする専用CLIはもうありません。
-`models.yml`で参照する管理APIキーは、dshが起動時に採用した世代からプラグイン自身が解決するため、起動時のシェル環境に設定する必要はありません
-（中央に追加した新しいキーは、次回の公開とHost再起動後から有効になります。dsh自身の資格情報設定に保存した値は、その間優先されます）。
-同じ設定フォルダを使って、複数のpshermesを同時に起動することはできません。
-
-<details>
-<summary>Hermesの設定との関係</summary>
-
-Hermesはもともとのホームディレクトリを使います。
-ChatGPTのトークンは、Hermes標準の`key_cmd`を通じて取得します。
-
-pshermesの既定モデルにChatGPTを選んでも、Hermes本来の既定モデルは変わりません。
-APIキーを使うモデルを選んだ場合は、Hermesの設定にも既定モデルを反映します。
-pshermesから始めた各会話では、その会話で選んだモデルを使います。
-
-</details>
+各ハーネスは共通のキーでLocal Providerに接続します。上流プロバイダの認証とChatGPTのトークン更新はLocal Providerが担当します。
 
 ## できることと制限
 
@@ -161,9 +96,7 @@ Windowsでは導入から実際の応答まで確認した記録があります�
 - アーカイブはdsh本来の動作で、一覧から外れるだけで成果物はディスクに残ります。
   製品の中に「完全削除」はありません。Piの履歴を消す場合は手動で削除してください。
 
-以前の設計文書や検証記録には、当時の仕様も残っています。
-現在はハーネスを直接選ぶ方式で、`pshermes`モードや`modelRoutes`は使いません。
-経緯は[ハーネス選択についての設計メモ（英語）](docs/adr/0142-the-harness-is-chosen-explicitly.md)を参照してください。
+動作を確認した環境やハーネスごとの制限は[検証記録（英語）](docs/STATUS.md)にまとめています。
 
 ## ライセンス
 
