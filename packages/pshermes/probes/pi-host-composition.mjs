@@ -135,7 +135,8 @@ host.stderr.on('data', chunk => { hostLog += chunk })
 
 const base = `http://127.0.0.1:${port}`
 let token
-for (let tries = 0; tries < 120 && !token; tries += 1) {
+// A cold dsh start on this machine prints its token in 30-60s; the window has to outlast that.
+for (let tries = 0; tries < 300 && !token; tries += 1) {
   token = hostLog.match(/token=([\w-]+)/)?.[1]
   if (!token) await new Promise(done => setTimeout(done, 250))
 }
