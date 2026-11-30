@@ -1,28 +1,10 @@
-# Installing pshermes into an existing dsh
+# Installing pshermes into an existing dsh WebUI
 
-pshermes is a dsh plugin. It gives the dsh WebUI three things:
+Install the Local Provider and both plugins into your existing dsh WebUI profile. You choose the harness in the sidebar and the model in the composer. Pi and Hermes each keep their native conversation history.
 
-- a model picker that offers dsh, Pi and Hermes models, and starts the harness a model maps to
-- one managed ChatGPT sign-in shared by those harnesses
-- Pi and Hermes sessions that behave like dsh sessions (questions, skills, runtime commands, change cards, archive)
+## 1. Install the packages
 
-Nothing else is required: no launcher, no second dsh installation, no ownership store.
-
-## 1. Install the package
-
-From the repository:
-
-```text
-npm --prefix packages/pshermes-session pack
-npm --prefix packages/pshermes-hermes-adapter pack
-npm install --prefix <profile-dir> path/to/pshermes-session-0.0.1.tgz path/to/pshermes-hermes-adapter-0.0.1.tgz
-```text
-
-Both packages are needed: `@pshermes/session` inserts the harness-selector seat and
-`@pshermes/hermes-adapter` patches it. Installing the adapter alone fails composition with
-`patch: entry "pshermes-session" not found`.
-
-The tarballs have no runtime peer on dsh itself; they depend on `openid-client` and `yaml` only.
+Follow the [PowerShell install commands in the README](../README.md#install) from the repository root. Install all three tarballs together. The adapter depends on `@pshermes/provider`. Add only `@pshermes/session` and `@pshermes/hermes-adapter` to the dsh bundle list, in that order.
 
 ## 2. Mount the plugin rows
 
@@ -41,79 +23,62 @@ If your profile uses an explicit patch file, copy the rows into it:
 - `pshermes-hermes-adapter` — the plugin itself
 - the isolate and insert rows in the file, unchanged
 
-## 3. Choose a configuration directory
+Set the adapter row's `modelRegistryDir` and `localProviderDirectory` to the same absolute configuration directory for the setup below. Keep it outside Git. Use your existing Hermes home, managed Pi agent directory and web profile patch.
 
-The plugin reads its configuration from `modelRegistryDir`, falling back to
-`PSHERMES_MODEL_CONFIG_DIR`. Point it at a directory you own, for example
-`%LOCALAPPDATA%\pshermes\config`. The directory holds:
+## 3. Configure the Local Provider
 
-- `models.yml` — the model/provider inventory
-- `.env` — adjacent keys for any provider that needs one
-- `.pshermes-auth/` — the managed ChatGPT credential store (created by the first status read or sign-in)
-- `.pshermes-startup/` — the startup lock
+The two YAML files below go in that directory. This example uses an API-key connection called `work`. Replace the upstream URL with your provider's API base URL and replace `work/MODEL_ID` with the connection name followed by an actual model ID from that provider.
 
-Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
-written by the plugin's publish step (the Setup tab on an uninitialized/stale mount, or the
-Overview's Apply when settings are pending), never by hand.
-
-There is no model-to-harness routing table. A harness carries every model whose
-`native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
-starts on:
+**provider.yml** tells the Local Provider where to listen and which upstream to contact.
 
 ```yaml
+port: 43120
+connections:
+  work:
+    baseUrl: https://example.invalid/v1
+    apiKeyEnv: WORK_KEY
+```
+
+**models.yml** tells the harnesses how to reach that listener. Replace all three runtime paths with absolute paths for your installation.
+
+```yaml
+version: 1
+providers:
+  pshermes:
+    baseUrl: http://127.0.0.1:43120/v1
+    api: openai-responses
+    apiKeyEnv: LOCAL_INFERENCE
+models: {}
 defaults:
-  pi: gpt-6-luna
-  hermes: gpt-6-sol
-  dsh: gpt-6.1-sol
+  pi: work/MODEL_ID
+  hermes: work/MODEL_ID
+  dsh: work/MODEL_ID
+runtimes:
+  pi: { directory: 'C:/path/to/pi/agent' }
+  hermes: { directory: 'C:/path/to/hermes/home' }
+  dsh: { configFile: 'C:/path/to/profiles/web/cordis.patch.yml' }
 ```
 
-The harness is therefore chosen explicitly (the brand menu, or
-`POST /api/pshermes/<harness>/sessions`), and the harness decides which models and reasoning levels
-it accepts. The shared ChatGPT credential and the shared model inventory are unaffected: every
-harness projects the models it declares from the same `models.yml`.
+Keep the listener port and the URL in sync. The live catalog supplies model IDs. Use `models` if you need to override a model's capabilities.
 
-## 4. Sign in once
+Create a random local inference key of at least 16 characters. In the configuration directory's `.env`, set `LOCAL_INFERENCE` to that key. In the PowerShell session that will run the Local Provider, set `PSHERMES_INFERENCE_KEY` to the same value and `WORK_KEY` to the upstream API key. The keys serve different connections.
 
-```text
-dsh web --profile <profile>
+From the PowerShell session used for installation, run the installed provider in the foreground. This example uses the directory configured on the adapter and the profile variable from the README:
+
+```powershell
+$pshermesConfig = Join-Path $env:LOCALAPPDATA "pshermes/config"
+& (Join-Path $pshermesProfile "node_modules/.bin/pshermes-provider.cmd") (Join-Path $pshermesConfig "provider.yml")
 ```
 
-Open the pshermes dashboard and use its sign-in (it opens the browser with explicit
-consent) to store the ChatGPT credential in `<dir>/.pshermes-auth`. The Overview shows
-the redacted registration without tokens, and logout removes local credentials. The
-plugin reads that same store at request time and the credential never leaves it except
-as an access token for one managed request. With the CLI gone there is no second
-surface for account operations.
+Keep this process running. For ChatGPT, see the [provider connection example](../packages/pshermes/README.md) for the `auth: siwc` connection and use the dashboard to sign in. For each default, use the exact ID returned by the local catalog.
 
-Then publish from the dashboard's Setup tab: its publish checks the projection and
-validates installed Pi/dsh schemas before writing anything. Restart the Host so dsh
-adopts the published generation.
+## 4. Publish and start a conversation
 
-## 5. Start dsh
+1. Open a second terminal in the workspace you want to use. Run `dsh web --profile web` and open the address it prints.
+2. In **pshermes**, complete **Sign in** if you use ChatGPT. Initial publication checks the installed schemas and the target profile and Hermes home. Stop a separately running Hermes backend before publishing.
+3. In **Setup**, select **設定を生成して適用**. If prompted, restart the dsh Host using the same profile and workspace. Later, when Overview offers **適用**, finish active turns before applying file changes.
+4. Select a harness in the sidebar, choose a model and send a message. To refresh after adding an API-key connection through Overview, reopen the model picker.
 
-Start dsh the way you normally do. The plugin takes the startup lock in the configuration directory and
-releases it on dispose. Two instances against one configuration directory are refused; a lock whose
-holder is gone (a crash, an aborted sign-in, a reboot) is taken by the next start without any repair
-command.
+Only one Host can use the configuration directory at a time. Pi records its default on its local provider entry. Hermes uses the local Responses entry and its Chat Completions companion. The harnesses share the local inference key. The Local Provider handles upstream authentication and ChatGPT token renewal.
 
-Two facts about the first start:
-
-- **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
-  to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
-  that happens anyway, the error names the session id and the directory to remove.
-- **Every harness gets one loopback row, and nothing per model.** pshermes writes
-  `providers.pshermes` pointing at the Local Provider (`http://127.0.0.1:<port>/v1`) plus the
-  harness default; Hermes additionally gets the `pshermes-chat` companion because it needs a Chat
-  Completions row beside the Responses one. Pi's row names its default model, because Pi's CLI drops
-  a provider row that declares none. No credential helper and no `key_cmd` are installed: the
-  harnesses hold one shared inference key and the upstream tokens stay inside the Local Provider
-  process (ADR-0147). Your `model.default` and every other provider stay yours.
-
-## What pshermes does not do
-
-- It does not track whether a managed request completed remotely. If a turn's outcome is unknown, the
-  harness reports it; decide yourself whether to send again.
-- It does not protect the credential store with ACL verification. The store is an owner-only file inside
-  your own configuration directory.
-- It does not replace dsh's own model selection: a model outside the routing table stays a native dsh
-  selection.
+See [implementation status](STATUS.md) for the environments and behavior verified so far.
