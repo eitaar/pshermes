@@ -2,9 +2,7 @@
 
 # <img src=".github/assets/pshermes-header.svg" alt="pshermes" width="520">
 
-**Use dsh, Pi and Hermes from the same dsh WebUI**
-
-Switch harnesses without leaving your chat window.
+**cba syncing stuff across three harnesses? i fixed that for you. ur welcome.**
 
 English · [日本語](README.ja.md)
 
