@@ -170,6 +170,63 @@ async function host(shared = state(), overrides = {}, config = {}) {
 }
 const tick = () => new Promise(setImmediate)
 
+for (const label of ['Hermes', 'Pi']) test(`${label} maintenance holds followups without reporting a running turn`, async () => {
+  const h = await host(state(), { label, lazyStart: true })
+  const gate = Promise.withResolvers()
+  const job = h.agent.runMaintenance(signal => {
+    assert.ok(signal instanceof AbortSignal)
+    assert.throws(() => h.agent.runMaintenance(() => {}), /active work/)
+    return gate.promise
+  })
+  assert.equal(h.agent.status, 'idle')
+  h.agent.followup(message('held'))
+  let settled = false
+  const idle = h.agent.whenIdle().then(() => { settled = true })
+  await tick()
+  assert.equal(settled, false)
+  assert.deepEqual(h.agent.inbox.nextTurn, [message('held')])
+  assert.deepEqual(h.shared.requests, [])
+  gate.resolve(42)
+  assert.equal(await job, 42)
+  await tick()
+  assert.equal(settled, false)
+  assert.throws(() => h.agent.runMaintenance(() => {}), /active work/)
+  assert.equal(h.shared.requests.filter(r => r.method === 'prompt.submit').length, 1)
+  h.complete()
+  await idle
+  await h.dispose()
+})
+
+test('a failed maintenance job does not wake a restored queue on its own', async () => {
+  const shared = state()
+  shared.inbox['next-turn'].push(message('restored'))
+  const h = await host(shared, { lazyStart: true })
+  try {
+    await assert.rejects(h.agent.runMaintenance(() => { throw new Error('failed job') }), /failed job/)
+    assert.equal(await h.agent.runMaintenance(() => 'available'), 'available')
+    await h.agent.whenIdle()
+    assert.deepEqual(h.agent.inbox.nextTurn, [message('restored')])
+    assert.deepEqual(shared.requests, [])
+  } finally { await h.dispose() }
+})
+
+test('maintenance Stop cancels queued input; disposal aborts without replay', async () => {
+  const h = await host(state(), { lazyStart: true })
+  const waitForAbort = signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+  const stopped = h.agent.runMaintenance(waitForAbort)
+  h.agent.followup(message('cancelled'))
+  h.agent.cancel({ kind: 'user' })
+  await assert.rejects(stopped, { kind: 'user' })
+  assert.deepEqual(h.agent.inbox.nextTurn, [])
+  const disposed = assert.rejects(h.agent.runMaintenance(waitForAbort), { kind: 'disposed' })
+  h.agent.followup(message('preserved'))
+  await h.dispose()
+  await disposed
+  assert.deepEqual(h.agent.inbox.nextTurn, [message('preserved')])
+  assert.deepEqual(h.shared.requests, [])
+  assert.throws(() => h.agent.runMaintenance(() => {}), /disposed/i)
+})
+
 test('the gateway binary falls back to PATH when the packaged path does not exist', async () => {
   const saved = process.env.LOCALAPPDATA
   process.env.LOCALAPPDATA = join(tmpdir(), 'pshermes-no-such-profile')
@@ -826,6 +883,8 @@ test('a queued message is a durable inbox splice, not adapter-private state', as
     const splices = h.shared.events.filter(event => event.type === 'agent/inbox/spliced')
     assert.deepEqual(splices.map(event => event.data.inserted.map(m => m.id)), [['m-second']])
     assert.equal(h.shared.inbox['next-turn'].length, 1, 'only the undelivered message is pending')
+    h.complete()
+    await tick()
     h.complete()
     await h.agent.whenIdle()
   } finally { await h.dispose() }

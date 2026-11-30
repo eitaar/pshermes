@@ -23,6 +23,7 @@ export async function mountAgent(ctx, config, deps) {
     read: () => ctx.sessionProjections.snapshot(session, ['inbox']).values.inbox?.['next-turn'] })
   let idle = Promise.resolve()
   let disposed = false
+  let wakeAfterMaintenance = false
   let cancellation
   let refreshCommands
   let commandCatalog
@@ -102,20 +103,34 @@ export async function mountAgent(ctx, config, deps) {
     id: session.id, session, options: {},
     // dsh validates image modality against the session's model before admission.
     model: { current: () => config.modelRoute ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined },
-    get status() { return status },
+    get status() { return status === 'maintenance' ? 'idle' : status },
     // dsh renders and mutates the same durable queue this Agent will dispatch.
     inbox,
     followup(message) {
       if (disposed) throw new Error(`${label} Agent disposed`)
       validate(message)
-      if (status !== 'idle') { inbox.append('next-turn', message); return }
+      if (status !== 'idle') {
+        inbox.append('next-turn', message)
+        if (status === 'maintenance') wakeAfterMaintenance = true
+        return
+      }
       // A restored queue drains first, so a fresh message cannot overtake it.
       if (inbox.nextTurn.length) { inbox.append('next-turn', message); dispatchNext(); return }
       // A refused admission must leave no durable pending state behind.
       begin(message)
     },
-    cancel: cause => { if (status === 'running') cancellation.abort(cause) },
-    whenIdle: () => idle,
+    cancel(cause, { keepInbox } = {}) {
+      if (status === 'maintenance' && !keepInbox) {
+        try { inbox.clear() } finally { wakeAfterMaintenance = false; cancellation.abort(cause) }
+      } else if (status !== 'idle') cancellation.abort(cause)
+    },
+    async whenIdle() {
+      let observed
+      do {
+        observed = idle
+        await observed
+      } while (observed !== idle)
+    },
     send(message, target, wakeup) {
       if (target !== 'next-turn' || !wakeup) unsupported()
       agent.followup(message)
@@ -128,7 +143,25 @@ export async function mountAgent(ctx, config, deps) {
       Promise.resolve(runtime.steer({ requestId: message.source?.rpcId ?? message.id, content: message.content }))
         .catch(error => dispatch.emit('agent/error', { error }))
     },
-    inject: unsupported, runMaintenance: unsupported,
+    inject: unsupported,
+    runMaintenance(job) {
+      if (disposed) throw new Error(`${label} Agent disposed`)
+      if (status !== 'idle') throw new Error(`agent "${session.id}" already has active work`)
+      const done = Promise.withResolvers()
+      idle = done.promise
+      status = 'maintenance'
+      cancellation = new AbortController()
+      const { signal } = cancellation
+      wakeAfterMaintenance = false
+      return (async () => {
+        try { return await job(signal) }
+        finally {
+          status = 'idle'
+          try { if (wakeAfterMaintenance && signal.reason?.kind !== 'disposed') dispatchNext() }
+          finally { done.resolve() }
+        }
+      })()
+    },
   }
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
@@ -186,8 +219,8 @@ export async function mountAgent(ctx, config, deps) {
           finally {
             signal?.removeEventListener('abort', abort)
             status = 'idle'
-            if (!disposed && inbox.nextTurn.length) { dispatchNext(); return }
-            dispatch.emit('agent/status', { status })
+            if (!disposed && inbox.nextTurn.length) dispatchNext()
+            else dispatch.emit('agent/status', { status })
           }
         },
       })
