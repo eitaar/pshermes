@@ -2,9 +2,7 @@
 
 # <img src=".github/assets/pshermes-header.svg" alt="pshermes" width="520">
 
-**dsh、Pi、HermesをいつものWebUIで**
-
-ハーネスを切り替えても、同じ入力欄とセッション一覧を使えます。
+**同じ設定を3回コピペする儀式は廃止されました。**
 
 [English](README.md) · 日本語
 
