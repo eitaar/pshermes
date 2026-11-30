@@ -133,7 +133,9 @@ export function canonicalRegistry(registry) {
   const models = {}
   for (const [key, model] of Object.entries(registry.models ?? {})) {
     const id = canonicalModelId(key)
-    if (Object.hasOwn(models, id) && id !== key) defect('models', 'two declarations differ only by registration')
+    // A legacy key and its stable spelling are two declarations of one model; which one survives
+    // must not depend on YAML order, so any repeat is refused instead of overwritten.
+    if (Object.hasOwn(models, id)) defect('models', 'two declarations resolve to the same model id')
     models[id] = model
   }
   const defaults = Object.fromEntries(Object.entries(registry.defaults ?? {})

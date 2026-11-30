@@ -30,13 +30,22 @@ test('the registry is read under stable identity, refusing two declarations that
   assert.deepEqual(Object.keys(canonical.models), ['example/basic', 'work/other'])
   assert.deepEqual(canonical.defaults, { pi: 'example/basic', hermes: 'work/other', dsh: 'work/other' })
   assert.deepEqual(canonicalRegistry(canonical), canonical, 'canonicalizing again changes nothing')
-  assert.throws(() => canonicalRegistry({ ...registry, models: {
+  // Both orders collide: which declaration survived must not depend on YAML order.
+  const legacyFirst = {
     'example@reg-a/basic': { provider: 'example', model: 'basic' },
-    'example@reg-b/basic': { provider: 'example', model: 'basic' },
-  } }), /models: two declarations differ only by registration/)
+    'example/basic': { provider: 'example', model: 'basic' },
+  }
+  const stableFirst = {
+    'example/basic': { provider: 'example', model: 'basic' },
+    'example@reg-a/basic': { provider: 'example', model: 'basic' },
+  }
+  for (const models of [legacyFirst, stableFirst,
+    { 'example@reg-a/basic': { provider: 'example', model: 'basic' }, 'example@reg-b/basic': { provider: 'example', model: 'basic' } }]) {
+    assert.throws(() => canonicalRegistry({ ...registry, models }), /models: two declarations resolve to the same model id/)
+  }
 })
 
-async function fixture(t) {
+async function fixture(t, registryOverrides = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pshermes-stable-id-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const directory = join(root, 'central')
@@ -55,6 +64,7 @@ async function fixture(t) {
       capabilities: { input: ['text'], contextWindow: 64000, maxTokens: 4096, reasoning: [] } } },
     defaults: { pi: 'example@reg-old/basic', hermes: 'example@reg-old/basic', dsh: 'example@reg-old/basic' },
     runtimes: { pi: { directory: pi }, hermes: { directory: hermes }, dsh: { configFile: dsh } },
+    ...registryOverrides,
   }))
   await writeFile(join(directory, '.env'),
     'LOCAL_INFERENCE=local-inference-key\nEXAMPLE_API_KEY=stable-id-secret\n', { mode: 0o600 })
@@ -85,6 +95,26 @@ test('the one-time migration rewrites every persisted reference to the stable id
   const drifted = again.writes.filter(write => write.content !== write.before).map(write => write.file)
   assert.deepEqual(drifted, [], 'the migration is complete, not pending')
   assert.equal(parse(await readFile(f.dsh, 'utf8')).find(row => row.id === 'agent-default-model').config.model, 'example/basic')
+})
+
+test('an undeclared ChatGPT default keeps the plan provider, not the connection group', async t => {
+  // A catalog-only install declares no models: the default names the live catalog id, so the plan
+  // fact the provider needs can only come from the connection's authentication.
+  const f = await fixture(t, {
+    providers: {
+      pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
+      openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' },
+    },
+    models: {},
+    defaults: { pi: 'openai@reg-1/gpt-6.2-sol', hermes: 'openai@reg-1/gpt-6.2-sol', dsh: 'openai@reg-1/gpt-6.2-sol' },
+  })
+  const plan = await prepareModelConfiguration(f.directory)
+  const dsh = parse(output(plan, 'cordis.patch.yml'))
+  const row = dsh.find(patch => patch.id === 'agent-default-model').config
+  assert.equal(row.model, 'openai/gpt-6.2-sol')
+  assert.equal(row.provider, 'pshermes', 'the adapter publishes this model under the one plan route')
+  assert.equal(JSON.parse(output(plan, 'settings.json')).defaultProvider, 'pshermes')
+  assert.equal(parse(output(plan, 'config.yaml')).model.provider, 'custom:pshermes')
 })
 
 test('a saved session route is rewritten in place on open and stays canonical', { skip: !process.env.PSHERMES_DSH_ENTRY }, () => {
