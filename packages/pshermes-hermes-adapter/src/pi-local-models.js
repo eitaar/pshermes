@@ -1,6 +1,6 @@
 import { discoverProviderModels } from '@pshermes/provider/model-discovery'
 
-import { siwcName, nativeThinking, planCompat } from '@pshermes/provider/local-model-capabilities'
+import { isPlanModel, nativeThinking, planCompat, siwcName } from '@pshermes/provider/local-model-capabilities'
 
 const provider = 'pshermes'
 const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
@@ -44,7 +44,8 @@ export default function (pi) {
       const rows = result.ok ? result.candidates : []
       const unique = new Set()
       const models = []
-      for (const { model: id, endpoints: paths, levels } of rows) {
+      for (const { model: id, endpoints: paths, levels, siwc } of rows) {
+        const plan = siwc === true || isPlanModel(id)
         if (!/^[^/\s]+\/.+$/u.test(id) || unique.has(id)) {
           last = []
           return last
@@ -55,8 +56,9 @@ export default function (pi) {
         const configuredRow = configured.get(id)
         const known = declaredDescriptor(declared.get(id), configuredRow) ?? configuredRow
         const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
-        if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl,
-          ...nativeThinking(levels), ...(siwcName(id) ? { compat: { ...known?.compat, ...planCompat } } : {}) })
+        const planName = siwcName(id) ?? (plan ? `openai/${id.slice(id.indexOf('/') + 1)}` : undefined)
+        if (api) models.push({ ...(known ?? defaults), id, name: planName ?? known?.name ?? id, api, baseUrl,
+          ...nativeThinking(levels), ...(plan ? { compat: { ...known?.compat, ...planCompat } } : {}) })
       }
       last = models
       return last

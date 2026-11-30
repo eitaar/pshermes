@@ -1,3 +1,5 @@
+import { canonicalModelId } from '@pshermes/provider/model-id'
+
 export const harnesses = ['pi', 'hermes', 'dsh']
 // The one provider a harness may name without declaring any of its models: the local
 // provider serves its catalog live, so its default resolves through the provider row alone.
@@ -117,4 +119,24 @@ export function validateRegistry(registry, secrets, incomplete) {
     if (!localProvider) defect(`defaults.${harness}`, `no declared model and no ${LOOPBACK_PROVIDER} loopback provider`)
   }
   return entries
+}
+
+/**
+ * The registry under stable model identity.
+ *
+ * A saved `models` key or `defaults` value may still carry the SIWC registration it was minted
+ * under. Rewriting them is a pure read-time migration and therefore idempotent; two keys that differ
+ * only by registration would collapse into one entry, so that case is refused instead of merged.
+ */
+export function canonicalRegistry(registry) {
+  if (!record(registry)) return registry
+  const models = {}
+  for (const [key, model] of Object.entries(registry.models ?? {})) {
+    const id = canonicalModelId(key)
+    if (Object.hasOwn(models, id) && id !== key) defect('models', 'two declarations differ only by registration')
+    models[id] = model
+  }
+  const defaults = Object.fromEntries(Object.entries(registry.defaults ?? {})
+    .map(([harness, id]) => [harness, typeof id === 'string' ? canonicalModelId(id) : id]))
+  return { ...registry, models, defaults }
 }

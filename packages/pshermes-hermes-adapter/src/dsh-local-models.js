@@ -7,11 +7,12 @@ const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
 // Only SIWC offering IDs carry a registration before the first slash.
-import { siwcName as planModel, catalogLevels, nativeThinking, planCompat, localProvider, localProviderName } from '@pshermes/provider/local-model-capabilities'
+import { isPlanModel, catalogLevels, nativeThinking, planCompat, localProvider, localProviderName } from '@pshermes/provider/local-model-capabilities'
 const planInstructions = body => ({ ...body, input: body.input.map(item =>
   item.role === 'system' ? { ...item, role: 'developer' } : item) })
 
 function descriptor(row, baseUrl, entry, defaults) {
+  const plan = isPlanModel(row)
   const preferred = entry?.definition.api
   const supports = api => Object.hasOwn(endpoints, api) && row.supported_endpoints.includes(endpoints[api])
   const api = supports(preferred) ? preferred : Object.keys(endpoints).find(supports)
@@ -20,10 +21,10 @@ function descriptor(row, baseUrl, entry, defaults) {
   const efforts = entry?.reasoning
   const reasoning = !!efforts && Object.values(efforts).some(value => value !== null)
   return {
-    ...(planModel(row.id) ? { compat: planCompat } : {}),
-    provider: localProvider(row.id), id: row.id, api, baseUrl, cost, reasoning,
+    ...(plan ? { compat: planCompat, siwc: true } : {}),
+    provider: localProvider(row.id, plan), id: row.id, api, baseUrl, cost, reasoning,
     // The SIWC group is headed openai, so its rows drop the repeated prefix.
-    name: planModel(row.id)?.slice('openai/'.length) ?? entry?.name ?? row.id.slice(row.id.indexOf('/') + 1),
+    name: plan ? row.id.slice(row.id.indexOf('/') + 1) : entry?.name ?? row.id.slice(row.id.indexOf('/') + 1),
     ...(reasoning ? { thinkingLevelMap: Object.fromEntries(thinkingLevels
       .filter(level => efforts[level] !== null).map(level => [level, efforts[level] ?? null])) } : {}),
     ...nativeThinking(catalogLevels(row.supported_reasoning_levels)),
@@ -58,7 +59,7 @@ export async function registerLocalSender(ctx, { entries, inferenceKey }, readLi
   }
   const noRedirect = (input, init) => fetch(input, { ...init, redirect: 'error' })
   const dispatch = method => (model, context, opts) => protocols[model.api][method](model, context, {
-    ...opts, fetch: noRedirect, ...(planModel(model.id) ? { temperature: undefined, onPayload: planInstructions } : {}),
+    ...opts, fetch: noRedirect, ...(model.siwc === true || isPlanModel(model.id) ? { temperature: undefined, onPayload: planInstructions } : {}),
   })
   const senders = new Map()
   const senderFor = id => {

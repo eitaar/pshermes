@@ -45,7 +45,9 @@ export async function discoverProviderModels({ provider, apiKey, accessToken, fe
       // names no chat protocol must survive as empty so the model is never advertised as speakable.
       const declared = Array.isArray(model.supported_endpoints)
       const endpoints = declared ? ['/v1/responses', '/v1/chat/completions'].filter(path => model.supported_endpoints.includes(path)) : undefined
-      return { model: model.id, name: model.id, ...(Array.isArray(model.supported_reasoning_levels) ? { levels: catalogLevels(model.supported_reasoning_levels) } : {}), ...(declared ? { endpoints } : {}) }
+      // The plan marker is the catalog's own claim about the route's authentication, never a
+      // property of the model id, whose shape carries no credential information.
+      return { model: model.id, name: model.id, ...(model.siwc === true ? { siwc: true } : {}), ...(Array.isArray(model.supported_reasoning_levels) ? { levels: catalogLevels(model.supported_reasoning_levels) } : {}), ...(declared ? { endpoints } : {}) }
     })
   }
   // Any supplied credential, not just the one this request used: a catalog field that echoes either escapes.

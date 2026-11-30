@@ -4,7 +4,7 @@ import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { stagePrivateFile } from '@pshermes/provider/private-file'
 import { localProvider as catalogProvider } from '@pshermes/provider/local-model-capabilities'
-import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
+import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, canonicalRegistry, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
@@ -231,7 +231,7 @@ function ownedPaths(value) {
 /** Read-only diagnostics; a missing key is reported by name, never supplied to a runtime. */
 export async function inspectRegistry(directory) {
   try {
-    const registry = parseRegistry(await read(join(directory, 'models.yml'), 'registry'))
+    const registry = canonicalRegistry(parseRegistry(await read(join(directory, 'models.yml'), 'registry')))
     const secrets = environment(await read(join(directory, '.env'), 'adjacent .env', true, true) ?? '', 'adjacent .env')
     const incomplete = []
     const entries = validateRegistry(registry, secrets, incomplete)
@@ -265,7 +265,7 @@ export async function prepareModelConfiguration(requested) {
   const directory = resolve(requested)
   const registryFile = join(directory, 'models.yml')
   const registrySource = await read(registryFile, 'registry')
-  const registry = parseRegistry(registrySource)
+  const registry = canonicalRegistry(parseRegistry(registrySource))
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)

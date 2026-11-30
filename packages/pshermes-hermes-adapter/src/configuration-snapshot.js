@@ -48,6 +48,9 @@ export const allowedEfforts = (entry, harness) => entry === undefined ? undefine
 /** What a harness can run: the registry's eligible entries, with the efforts each accepts. */
 const entryCatalog = (entries, harness) => (entries ?? []).map(entry => ({
   model: entry.model, provider: entry.provider,
+  // The plan flag travels with the catalog row so a picker group keeps the connection's identity
+  // after the registration left the model id.
+  ...(entry.definition?.auth === 'chatgpt' ? { siwc: true } : {}),
   reasoning: { efforts: allowedEfforts(entry, harness)
     .map(id => ({ id, name: ['none', 'off'].includes(id) ? 'Off' : id[0].toUpperCase() + id.slice(1) })) },
 }))
