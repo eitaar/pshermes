@@ -4,7 +4,8 @@ import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { stagePrivateFile } from '@pshermes/provider/private-file'
 import { localProvider as catalogProvider } from '@pshermes/provider/local-model-capabilities'
-import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
+import { modelIdParts } from '@pshermes/provider/model-id'
+import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, canonicalRegistry, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
@@ -231,7 +232,7 @@ function ownedPaths(value) {
 /** Read-only diagnostics; a missing key is reported by name, never supplied to a runtime. */
 export async function inspectRegistry(directory) {
   try {
-    const registry = parseRegistry(await read(join(directory, 'models.yml'), 'registry'))
+    const registry = canonicalRegistry(parseRegistry(await read(join(directory, 'models.yml'), 'registry')))
     const secrets = environment(await read(join(directory, '.env'), 'adjacent .env', true, true) ?? '', 'adjacent .env')
     const incomplete = []
     const entries = validateRegistry(registry, secrets, incomplete)
@@ -265,7 +266,13 @@ export async function prepareModelConfiguration(requested) {
   const directory = resolve(requested)
   const registryFile = join(directory, 'models.yml')
   const registrySource = await read(registryFile, 'registry')
-  const registry = parseRegistry(registrySource)
+  const savedRegistry = parseRegistry(registrySource)
+  // Only a SIWC connection ever minted a registration-qualified id, and canonicalizing the registry
+  // erases that evidence, so the saved form is read first: a connection configured on the local
+  // provider rather than declared here leaves this as the only sign the default is a plan offering.
+  const legacyPlanDefaults = new Set(harnesses.filter(harness =>
+    modelIdParts(savedRegistry?.defaults?.[harness])?.registration !== undefined))
+  const registry = canonicalRegistry(savedRegistry)
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
@@ -394,7 +401,15 @@ export async function prepareModelConfiguration(requested) {
     // dsh publishes an API-key offering under its connection-scoped collection, while a managed
     // ChatGPT offering stays in the one pshermes collection its registration scopes; Pi and Hermes
     // read the single hook pshermes projects for them.
-    const dshProvider = declared?.definition?.auth === 'chatgpt'
+    // The plan provider follows the connection's authentication, never the id's shape: a stable id
+    // cannot state it, and an undeclared default has no declaration to ask. A registration-qualified
+    // id is the one exception, because only a SIWC connection minted one and its connection may be
+    // configured on the local provider rather than named here.
+    const parts = modelIdParts(registry.defaults[harness])
+    const planDefault = declared?.definition?.auth === 'chatgpt'
+      || registry.providers[parts?.connection]?.auth === 'chatgpt'
+      || (legacyPlanDefaults.has(harness) && registry.providers[parts?.connection] === undefined)
+    const dshProvider = planDefault
       ? localNativeProvider('dsh') : catalogProvider(registry.defaults.dsh)
     return [harness, { provider: harness === 'dsh' ? dshProvider : localNativeProvider(harness),
       model: registry.defaults[harness],

@@ -20,7 +20,9 @@ export function createHermesLocalModels({ directory, inferenceKey, log }) {
         // provider that speaks them; dropping them made every API-key model look like a
         // Chat Completions model.
         verified = data.map(row => {
+          // The plan flag travels with the row: a catalog-only install has no declaration to state it.
           const entry = { id: row.id,
+            ...(row.siwc === true ? { siwc: true } : {}),
             ...(Array.isArray(row.supported_endpoints) ? { endpoints: row.supported_endpoints } : {}) }
           return Array.isArray(row.supported_reasoning_levels)
             ? { ...entry, levels: catalogLevels(row.supported_reasoning_levels) } : entry

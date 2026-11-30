@@ -12,7 +12,7 @@ const openai = 'https://api.openai.com/v1'
 const inferenceKey = 'fixture-inference-key-only'
 const hostKey = 'h'.repeat(43)
 const listing = () => Response.json({ models: [{ slug: 'm', display_name: 'Model', visibility: 'list' }] })
-const validInput = { model: 'plan@r/m', stream: true, store: false, input: [] }
+const validInput = { model: 'plan/m', stream: true, store: false, input: [] }
 const sse = value => new Response(value, { headers: { 'content-type': 'text/event-stream' } })
 const event = type => `event: ${type}\ndata: ${JSON.stringify({ type })}\n\n`
 async function setup(t, baseUrl = openai) {
@@ -32,7 +32,7 @@ test('SIWC offers only recognized reasoning levels on the qualified model', asyn
     fetch: async () => Response.json({models:[{slug:'m', display_name:'M', visibility:'list',
       supported_reasoning_levels:[{effort:'high'}, {effort:'fixture-access'}, {effort:'max'}]}]}) })
   const { data } = await (await app.request('/v1/models', { headers:{authorization:'Bearer '+inferenceKey} })).json()
-  assert.equal(data[0].id,'plan@r/m')
+  assert.equal(data[0].id,'plan/m')
   assert.deepEqual(data[0].supported_reasoning_levels,['high','max'])
 })
 

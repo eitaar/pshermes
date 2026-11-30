@@ -14,6 +14,7 @@
     "./control-file": "./src/control-file.js",
     "./local-model-capabilities": "./src/local-model-capabilities.js",
     "./model-discovery": "./src/model-discovery.js",
+    "./model-id": "./src/model-id.js",
     "./private-file": "./src/private-file.js",
     "./siwc-auth-provider": "./src/siwc-auth-provider.js",
     "./package.json": "./package.json"

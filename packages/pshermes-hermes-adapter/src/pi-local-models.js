@@ -1,6 +1,6 @@
 import { discoverProviderModels } from '@pshermes/provider/model-discovery'
 
-import { siwcName, nativeThinking, planCompat } from '@pshermes/provider/local-model-capabilities'
+import { isPlanModel, nativeThinking, planCompat, siwcName } from '@pshermes/provider/local-model-capabilities'
 
 const provider = 'pshermes'
 const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
@@ -28,6 +28,9 @@ export default function (pi) {
     if (!/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(source?.baseUrl)) return
     const configured = new Map(source.getModels().map(model => [model.id, model]))
     let last, key
+    // The plan flag only exists on the catalog rows, so it has to be remembered here to reach the
+    // catalog channel below: a catalog-only install has no declaration to carry it.
+    const planIds = new Set()
     pi.registerProvider(provider, { async refreshModels({ allowNetwork, credential, baseUrl, signal }) {
       if (baseUrl !== source.baseUrl) return []
       // Pi recomposes this provider cache-only before it asks for a network refresh.
@@ -44,19 +47,23 @@ export default function (pi) {
       const rows = result.ok ? result.candidates : []
       const unique = new Set()
       const models = []
-      for (const { model: id, endpoints: paths, levels } of rows) {
+      for (const { model: id, endpoints: paths, levels, siwc } of rows) {
+        const plan = siwc === true || isPlanModel(id)
         if (!/^[^/\s]+\/.+$/u.test(id) || unique.has(id)) {
           last = []
+          planIds.clear()
           return last
         }
         unique.add(id)
+        if (plan) planIds.add(id)
         // The default model always has a bootstrap row, so a declaration has to overlay it rather
         // than stand in for it, or the published model keeps the generic limits.
         const configuredRow = configured.get(id)
         const known = declaredDescriptor(declared.get(id), configuredRow) ?? configuredRow
         const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
-        if (api) models.push({ ...(known ?? defaults), id, name: siwcName(id) ?? known?.name ?? id, api, baseUrl,
-          ...nativeThinking(levels), ...(siwcName(id) ? { compat: { ...known?.compat, ...planCompat } } : {}) })
+        const planName = siwcName(id) ?? (plan ? `openai/${id.slice(id.indexOf('/') + 1)}` : undefined)
+        if (api) models.push({ ...(known ?? defaults), id, name: planName ?? known?.name ?? id, api, baseUrl,
+          ...nativeThinking(levels), ...(plan ? { compat: { ...known?.compat, ...planCompat } } : {}) })
       }
       last = models
       return last
@@ -76,8 +83,13 @@ export default function (pi) {
         }
         const result = await refreshing
         if (result?.aborted || result?.errors.size) throw new Error('Pi catalog refresh failed')
-        models = registry.getAvailable().filter(model => model.provider === provider).map(model => model.reasoning && model.thinkingLevelMap
-          ? { id:model.id, levels:Object.keys(model.thinkingLevelMap).filter(level => level !== 'off' && model.thinkingLevelMap[level] != null) } : model.id)
+        models = registry.getAvailable().filter(model => model.provider === provider).map(model => {
+          const plan = planIds.has(model.id) || isPlanModel(model.id)
+          const levels = model.reasoning && model.thinkingLevelMap
+            ? Object.keys(model.thinkingLevelMap).filter(level => level !== 'off' && model.thinkingLevelMap[level] != null) : undefined
+          if (levels === undefined && !plan) return model.id
+          return { id: model.id, ...(levels === undefined ? {} : { levels }), ...(plan ? { siwc: true } : {}) }
+        })
       } catch { /* Never expose a credential or a native error over this channel. */ }
       if (process.connected) process.send({ type: message.type, id: message.id, models }, () => {})
     }

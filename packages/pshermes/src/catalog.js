@@ -1,7 +1,10 @@
 import { discoverProviderModels } from './model-discovery.js'
+import { modelIdParts } from './model-id.js'
 
 // The issued ID, not configuration order, carries the billing choice through every harness.
-// Model IDs may themselves contain slashes. A new SIWC registration is a new offering.
+// Model IDs may themselves contain slashes. The id is `<connection>/<model>`: the SIWC registration
+// a request must be authorized under lives in the snapshot, never in the identity, because it is a
+// new record on every login.
 export function createCatalog({ connections, siwc, transport }) {
   const snapshots = new Map(), loading = new Map()
   async function read(connection) {
@@ -18,11 +21,13 @@ export function createCatalog({ connections, siwc, transport }) {
       if (result.reason === 'unreachable' && previous && previous.registrationId === registrationId) return { ...previous, failure: result.reason }
       return { models: [], registrationId, failure: result.reason, confirmedAt: null }
     }
-    const prefix = registrationId ? `${connection.id}@${registrationId}` : connection.id
     const models = new Map()
     for (const { model, endpoints, levels } of result.candidates) {
       const declared = registrationId ? levels : levels ?? connection.reasoningLevels
-      if (model) models.set(model, { id: `${prefix}/${model}`, model, ...(declared ? { levels: declared } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? ['/v1/chat/completions'] })
+      // `siwc` marks the plan offering a harness must treat as ChatGPT-backed; the id no longer
+      // says it, so the row does.
+      if (model) models.set(model, { id: `${connection.id}/${model}`, model, ...(registrationId === undefined ? {} : { siwc: true }),
+        ...(declared ? { levels: declared } : {}), endpoints: registrationId ? ['/v1/responses'] : endpoints ?? ['/v1/chat/completions'] })
     }
     return { models: [...models.values()], registrationId, confirmedAt: Date.now(), failure: null }
   }
@@ -37,13 +42,14 @@ export function createCatalog({ connections, siwc, transport }) {
     refreshConnection: refresh,
     async refresh() { await Promise.all(Object.values(connections).map(refresh)); return status() },
     async resolve(id) {
-      const slash = id.indexOf('/')
-      if (slash < 1) return undefined
-      const name = id.slice(0, slash).split('@')[0]
-      if (!Object.hasOwn(connections, name)) return undefined
-      const connection = connections[name]
-      const snapshot = await (loading.get(name) ?? snapshots.get(name) ?? refresh(connection))
-      const offer = snapshot.models.find(m => m.id === id)
+      const parts = modelIdParts(id)
+      if (parts === undefined || !Object.hasOwn(connections, parts.connection)) return undefined
+      const connection = connections[parts.connection]
+      const snapshot = await (loading.get(parts.connection) ?? snapshots.get(parts.connection) ?? refresh(connection))
+      // A legacy id names the registration it was minted under. Only the live binding may authorize
+      // a request, so a stale one is refused here rather than resolved against another snapshot.
+      if (parts.registration !== undefined && parts.registration !== snapshot.registrationId) return undefined
+      const offer = snapshot.models.find(m => m.model === parts.model)
       if (offer) return { ...offer, connection, registrationId: snapshot.registrationId, snapshot }
     },
     refuse(target) {

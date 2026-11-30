@@ -13,11 +13,11 @@ import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
 import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
-import { localPickerEntry, ownedGroup, ownedGroupName, siwcName } from '@pshermes/provider/local-model-capabilities'
+import { localPickerEntry, ownedGroup, ownedGroupName, isPlanModel } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
 export const grouped = (entry, native) => {
-  const provider = ownedGroup(native, entry.model)
+  const provider = ownedGroup(native, entry.model, entry.siwc === true || isPlanModel(entry.model))
   const slash = entry.model.indexOf('/')
   return { ...entry, provider, nativeProvider: native, providerName: ownedGroupName(native, provider),
     ...(provider === native || slash < 1 ? {} : { displayName: entry.model.slice(slash + 1) }) }
@@ -192,7 +192,8 @@ export async function apply(ctx, initialConfig = {}) {
     ?.find(entry => entry.providerId === 'pshermes')?.provider
     ?? (snapshot.current.local ? localNativeProvider('hermes') : undefined)
   const hermesNativeRow = (model, row) => {
-    const chatOnly = Array.isArray(row?.endpoints) ? !row.endpoints.includes('/v1/responses') : !siwcName(model)
+    const chatOnly = Array.isArray(row?.endpoints) ? !row.endpoints.includes('/v1/responses')
+      : !(row?.siwc === true || isPlanModel(model))
     return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
   }
   await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),

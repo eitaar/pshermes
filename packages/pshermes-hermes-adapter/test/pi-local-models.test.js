@@ -9,7 +9,7 @@ import { piChildArgs } from '../src/pi-rpc.js'
 import { declaredDescriptor } from '../src/pi-local-models.js'
 
 test('the Host supplies declared capabilities over the catalog channel', async t => {
-  const server = createServer((req, res) => {
+  const server = createServer((_request, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify({ data: [{ id: 'con/b', supported_endpoints: ['/v1/chat/completions'] },
         { id: 'con/c', supported_endpoints: ['/v1/chat/completions'] }] }))
@@ -52,6 +52,51 @@ test('the Host supplies declared capabilities over the catalog channel', async t
   assert.equal(declared.contextWindow, 200000)
   assert.equal(declared.maxTokens, 8192)
   assert.equal(models.find(model => model.id === 'con/c').contextWindow, 32000, 'a model with no row still reads its declaration')
+})
+
+test('the catalog channel reports the plan flag a catalog-only install relies on', async t => {
+  const planModel = 'plan/org/m'
+  const server = createServer((_request, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ data: [
+        { id: planModel, siwc: true, supported_endpoints: ['/v1/responses'], supported_reasoning_levels: ['high'] },
+        { id: 'work/alpha', supported_endpoints: ['/v1/chat/completions'] }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1'
+  const originalOn = process.on, originalSend = process.send
+  let listener
+  const sent = []
+  process.on = function (name, fn) {
+    if (name === 'message') { listener = fn; return process }
+    return originalOn.call(process, name, fn)
+  }
+  process.send = (message, done) => { sent.push(message); done?.() }
+  // Only a forked child answers the channel, so the test has to claim that state.
+  Object.defineProperty(process, 'connected', { value: true, configurable: true })
+  t.after(() => {
+    process.on = originalOn
+    if (originalSend === undefined) delete process.send
+    else process.send = originalSend
+    delete process.connected
+  })
+  let refresh
+  const events = {}
+  const pi = { on: (name, fn) => { events[name] = fn }, registerProvider: (_name, config) => { refresh = config.refreshModels } }
+  const install = (await import(pathToFileURL(resolve(new URL('.', import.meta.url).pathname.slice(1), '../src/pi-local-models.js')).href)).default
+  await install(pi)
+  await events.session_start({}, { modelRegistry: { getProvider: () => ({ baseUrl, getModels: () => [] }),
+    refresh: async () => ({}),
+    getAvailable: () => [{ id: planModel, provider: 'pshermes', reasoning: true, thinkingLevelMap: { off: null, high: 'high' } },
+      { id: 'alpha', provider: 'pshermes' }] } })
+  t.after(() => events.session_shutdown?.())
+  await refresh({ allowNetwork: true, baseUrl, credential: { type: 'api_key', key: 'fixture-inference-key' }, signal: AbortSignal.timeout(2000) })
+  listener({ type: 'pshermes/pi-models', id: 'two', refresh: false, capabilities: null })
+  await new Promise(done => setTimeout(done, 20))
+  // Grouping reads the flag off the row: a bare id would land the plan model in the connection group.
+  assert.deepEqual(sent.at(-1).models, [{ id: planModel, levels: ['high'], siwc: true }, 'alpha'])
 })
 
 test('a declared capability override shapes the live Pi descriptor it belongs to', () => {

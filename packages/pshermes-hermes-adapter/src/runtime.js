@@ -9,6 +9,7 @@ import { appendReferences, omittedNotice } from './session-reference.js'
 import { askHermesClarify, askHermesApproval } from './hermes-questions.js'
 import { prepareContent } from './attachments.js'
 import { turnUsageDelta } from './diagnostics.js'
+import { canonicalModelId } from '@pshermes/provider/model-id'
 
 /**
  * Request methods Hermes lets a non-owning client decline with 4404 without settling anything:
@@ -203,7 +204,12 @@ export function createRuntime(ctx, config, deps, emit) {
   }
   const verifyModel = info => {
     const route = config.modelRoute
-    if (route && (info?.model !== route.model || (info.provider && info.provider !== route.provider))) {
+    // A conversation created before model ids were stable still spells the registration inside its
+    // native route. That is the same model, so the check compares identities: refusing here would
+    // make every existing conversation unusable, and the native route adopts the canonical spelling
+    // at the next explicit selection.
+    if (route && (canonicalModelId(info?.model) !== canonicalModelId(route.model)
+      || (info.provider && info.provider !== route.provider))) {
       throw new Error('Hermes did not preserve the selected model route; no prompt was sent')
     }
   }

@@ -262,6 +262,43 @@ test('a model-routed Hermes session applies its pin at creation and preserves it
   } finally { await resumed.dispose() }
 })
 
+test('a resumed Hermes session accepts the same model under its legacy spelling', async () => {
+  // The view was migrated to the stable id; the native session still names the registration it was
+  // created under. Both are one model, and the conversation must stay usable.
+  const route = { model: 'openai/gpt-6.2-sol', provider: 'custom:pshermes' }
+  const legacy = { model: 'openai@reg-1/gpt-6.2-sol', provider: 'custom:pshermes' }
+  const first = await host(state(), { nativeInfo: route }, { modelRoute: route })
+  first.agent.followup(message('model route'))
+  await tick()
+  first.complete()
+  await first.agent.whenIdle()
+  await first.dispose()
+  const resumed = await host(first.shared, { nativeInfo: legacy }, { modelRoute: route })
+  try {
+    assert.equal((await resumed.readSettings()).status, 'ready')
+    assert.equal(resumed.shared.requests.filter(request => request.method === 'session.resume').length, 1)
+    resumed.agent.followup(message('after migration'))
+    for (let i = 0; i < 30 && !resumed.shared.requests.some(request => request.method === 'prompt.submit'); i++) await tick()
+    assert.ok(resumed.shared.requests.some(request => request.method === 'prompt.submit'), 'the conversation still sends')
+    resumed.complete()
+    await resumed.agent.whenIdle()
+  } finally { await resumed.dispose() }
+})
+
+test('a resumed Hermes session still refuses a genuinely different model', async () => {
+  const route = { model: 'openai/gpt-6.2-sol', provider: 'custom:pshermes' }
+  const first = await host(state(), { nativeInfo: route }, { modelRoute: route })
+  first.agent.followup(message('model route'))
+  await tick()
+  first.complete()
+  await first.agent.whenIdle()
+  await first.dispose()
+  const resumed = await host(first.shared, { nativeInfo: { model: 'openai/gpt-5.6-sol', provider: 'custom:pshermes' } }, { modelRoute: route })
+  try {
+    await assert.rejects(resumed.readSettings(), /did not preserve the selected model route/)
+  } finally { await resumed.dispose() }
+})
+
 for (const change of ['an unrelated row appeared', 'the projected text changed']) {
   test(`a history change is refused when ${change}`, async () => {
     const shared = state()

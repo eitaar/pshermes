@@ -72,6 +72,13 @@ The harness is therefore chosen explicitly (the brand menu, or
 it accepts. The shared ChatGPT credential and the shared model inventory are unaffected: every
 harness projects the models it declares from the same `models.yml`.
 
+A dsh default also selects a picker group, which a stable model id does not state: a ChatGPT-backed
+model is published in the shared plan group, while an API-key connection gets its own. Declaring no
+models at all leaves nothing to ask, so declare the ChatGPT connection you use as a default under
+`providers:` in this file — `openai: { baseUrl: "https://api.openai.com/v1", api: openai-responses,
+  auth: chatgpt }` — or keep the registration-qualified id pshermes migrated from, which still names
+its connection. API-key defaults need no declaration: their group is the connection the id names.
+
 ## 4. Sign in once
 
 ```text
