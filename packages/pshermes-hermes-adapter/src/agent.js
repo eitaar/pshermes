@@ -53,13 +53,15 @@ export async function mountAgent(ctx, config, deps) {
       .then(async () => {
         // A selection that landed with this message has to finish switching before the turn starts;
         // both runtimes refuse a submit while they are changing route.
-        const awaited = switching
-        // A refused switch is a pre-dispatch refusal: the message must stay replayable, not vanish.
-        if (awaited) await awaited.catch(cause => {
-          const refusal = cause instanceof Error ? cause : new Error(String(cause))
-          refusal.notDispatched = true
-          throw refusal
-        })
+        // Re-read the chain after every settle: a selection queued while this waited owns the route now.
+        for (let awaited = switching; awaited !== undefined; awaited = switching) {
+          // A refused switch is a pre-dispatch refusal: the message must stay replayable, not vanish.
+          await awaited.catch(cause => {
+            const refusal = cause instanceof Error ? cause : new Error(String(cause))
+            refusal.notDispatched = true
+            throw refusal
+          })
+        }
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
         // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself
@@ -157,9 +159,17 @@ export async function mountAgent(ctx, config, deps) {
           // legal, or an effort from the replaced model would be accepted or refused by mistake.
           const provider = await deps.nativeProviderFor?.(next.model) ?? route?.provider
           const efforts = await deps.effortsFor?.(next.model)
-          return runtime.setModel?.({ model: next.model, provider,
+          const confirmed = await runtime.setModel?.({ model: next.model, provider,
             ...(Array.isArray(efforts) && efforts.length ? { efforts } : {}),
             ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) })
+          // A harness that confirmed a different effort than requested is the truth; recording the
+          // request instead would leave dsh showing an effort the session never ran.
+          const effort = confirmed?.reasoningEffort
+          if (typeof effort === 'string' && effort !== next.reasoningEffort
+            && sameSelection(recordedSelection(), next)) {
+            recordSelection({ provider: next.provider, model: next.model, reasoningEffort: effort })
+          }
+          return confirmed
         })
         switching = chained
         void chained.catch(error => {

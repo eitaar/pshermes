@@ -37,9 +37,11 @@ async function harness({ setModel, nativeProviderFor, effortsFor } = {}) {
     readSettings: async () => ({ status: 'ready' }),
     // The native runtimes move config.modelRoute on success; a queued switch depends on that.
     setModel: async value => { calls.push(value)
-      await setModel?.(value)
-      config.modelRoute = { model: value.model, provider: value.provider,
-        ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: value.reasoningEffort }) } },
+      const confirmed = await setModel?.(value)
+      const route = confirmed && typeof confirmed === 'object' ? confirmed : value
+      config.modelRoute = { model: route.model, provider: route.provider,
+        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }) }
+      return confirmed },
     dispose() {} }
   const handle = await mountAgent(ctx, config, {
     label: 'Hermes', lazyStart: true, skillCatalog: false, runtimeCommands: false, nativeSkillResolution: true,
@@ -204,4 +206,33 @@ test('an endpoint-applied change records the selection without switching again',
   assert.deepEqual(events, [{ type: 'model/selection', data: { provider: 'pshermes', model: 'openai/gpt-6.2-astra' } }])
   assert.deepEqual(calls, [])
   assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+})
+
+test('a message waits for the whole switch chain, including a selection queued while waiting', async () => {
+  const gates = []
+  const { agent, submits } = await harness({
+    setModel: value => new Promise((resolve, reject) => { gates.push({ value, resolve, reject }) }) })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  agent.followup({ id: 'm1', source: { rpcId: 'r1' }, content: [{ type: 'text', text: 'hi' }] })
+  // The turn is already waiting on the first switch when the next selection arrives.
+  await tick()
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.1-terra' })
+  gates[0].resolve()
+  await tick()
+  await tick()
+  // The second switch is still changing the route, so the turn must not submit yet.
+  assert.deepEqual(submits, [])
+  gates[1].resolve()
+  await tick()
+  await tick()
+  assert.equal(submits.length, 1)
+})
+
+test('a confirmed effort replaces the requested one in the recording', async () => {
+  const { agent, events } = await harness({ setModel: async value => ({ ...value, reasoningEffort: 'medium' }) })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'high' })
+  await tick()
+  await tick()
+  assert.deepEqual(events.map(event => event.data.reasoningEffort), ['high', 'medium'])
+  assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'medium' })
 })
