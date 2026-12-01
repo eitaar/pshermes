@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mountAgent } from '../src/agent.js'
 
+const route = { provider: 'custom:pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' }
+
 // dsh's Model contract is current() + select(selection): void. Its session controller calls
 // select synchronously, then reads the modelSelection projection it recorded.
-async function harness({ setModel = async () => {} } = {}) {
+async function harness({ setModel } = {}) {
   const events = []
   const notifications = []
+  const submits = []
   const session = { id: 'session-a', header: { cwd: process.cwd() }, append: (type, data) => { events.push({ type, data }) } }
   const selection = () => {
     const last = events.filter(event => event.type === 'model/selection').at(-1)?.data
@@ -29,17 +32,19 @@ async function harness({ setModel = async () => {} } = {}) {
     },
   }
   const calls = []
-  const runtime = { submit: async () => {}, steer: async () => {}, readSettings: async () => ({ status: 'ready' }),
-    setModel: async value => { calls.push(value); return setModel(value) }, dispose() {} }
-  const handle = await mountAgent(ctx, { sessionId: session.id,
-    modelRoute: { provider: 'custom:pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' } }, {
+  const runtime = { submit: async request => { submits.push(request) }, steer: async () => {},
+    readSettings: async () => ({ status: 'ready' }),
+    setModel: async value => { calls.push(value); return setModel?.(value) }, dispose() {} }
+  const handle = await mountAgent(ctx, { sessionId: session.id, modelRoute: { ...route } }, {
     label: 'Hermes', lazyStart: true, skillCatalog: false, runtimeCommands: false, nativeSkillResolution: true,
     createRuntime: () => runtime,
     scope: { createScope: () => ({ ctx, rawDispose() {} }) },
     events: { agentEvents: () => ({ emit: (name, payload) => notifications.push({ name, ...payload }) }) },
   })
-  return { agent: handle.agent, events, calls, notifications }
+  return { agent: handle.agent, events, calls, submits, notifications }
 }
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('a dsh model selection is recorded where dsh reads it', async () => {
   const { agent, events } = await harness()
@@ -53,7 +58,7 @@ test('recording the same selection twice appends one event', async () => {
   const { agent, events } = await harness()
   agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
   agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
-  assert.equal(events.length, 1)
+  assert.deepEqual(events, [{ type: 'model/selection', data: { provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' } }])
 })
 
 test('an unmatched shape is ignored instead of recorded', async () => {
@@ -66,21 +71,51 @@ test('an unmatched shape is ignored instead of recorded', async () => {
 test('a different model reaches the native route and keeps the harness provider', async () => {
   const { agent, calls } = await harness()
   agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
-  await new Promise(resolve => setImmediate(resolve))
+  await tick()
   assert.deepEqual(calls, [{ model: 'openai/gpt-6.2-astra', provider: 'custom:pshermes', reasoningEffort: 'low' }])
 })
 
-test('selecting the route the harness already runs starts no second switch', async () => {
+test('an effort-only change reaches the native route', async () => {
+  const { agent, calls } = await harness()
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'low' })
+  await tick()
+  assert.deepEqual(calls, [{ model: 'openai/gpt-6.2-sol', provider: 'custom:pshermes', reasoningEffort: 'low' }])
+})
+
+test('selecting the route the harness already runs starts no switch', async () => {
   const { agent, calls } = await harness()
   agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
-  await new Promise(resolve => setImmediate(resolve))
+  await tick()
   assert.deepEqual(calls, [])
 })
 
-test('a refused native switch surfaces as an Agent error', async () => {
-  const { agent, notifications } = await harness({ setModel: async () => { throw new Error('Hermes is busy running a turn') } })
-  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
-  await new Promise(resolve => setImmediate(resolve))
+test('a refused switch returns the recording to the confirmed route and can be retried', async () => {
+  const { agent, events, calls, notifications } = await harness({
+    setModel: async () => { throw new Error('Hermes is busy running a turn') } })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
+  await tick()
+  assert.deepEqual(events.map(event => event.data), [
+    { provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' },
+    { provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' },
+  ])
+  assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
   assert.equal(notifications.at(-1).name, 'agent/error')
   assert.match(notifications.at(-1).error.message, /busy/)
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
+  await tick()
+  assert.equal(calls.length, 2)
+})
+
+test('a message sent during a switch waits for the switch instead of being refused', async () => {
+  let release
+  const { agent, submits } = await harness({ setModel: () => new Promise(resolve => { release = resolve }) })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
+  agent.followup({ id: 'm1', source: { rpcId: 'r1' }, content: [{ type: 'text', text: 'hi' }] })
+  await tick()
+  assert.deepEqual(submits, [])
+  release()
+  await tick()
+  await tick()
+  assert.equal(submits.length, 1)
+  assert.equal(submits[0].requestId, 'r1')
 })

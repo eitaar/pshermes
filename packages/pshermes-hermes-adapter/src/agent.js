@@ -22,6 +22,8 @@ export async function mountAgent(ctx, config, deps) {
   const inbox = createInbox({ session, label,
     read: () => ctx.sessionProjections.snapshot(session, ['inbox']).values.inbox?.['next-turn'] })
   let idle = Promise.resolve()
+  // One native model switch at a time: a turn must not start while the route is still changing.
+  let switching
   let disposed = false
   let wakeAfterMaintenance = false
   let cancellation
@@ -49,6 +51,10 @@ export async function mountAgent(ctx, config, deps) {
     // the native pre-step hook that normally does this never runs here.
     idle = Promise.resolve()
       .then(async () => {
+        // A selection that landed with this message has to finish switching before the turn starts;
+        // both runtimes refuse a submit while they are changing route.
+        const awaited = switching
+        await awaited
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
         // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself
@@ -121,14 +127,24 @@ export async function mountAgent(ctx, config, deps) {
         if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return
         const next = { provider: selection.provider, model: selection.model,
           ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
-        if (sameSelection(recordedSelection(), next)) return
+        const previous = recordedSelection()
+        if (sameSelection(previous, next)) return
         session.append('model/selection', next)
-        const native = config.modelRoute?.provider
-        if (!native || next.model === config.modelRoute.model) return
-        Promise.resolve()
-          .then(() => runtime.setModel?.({ model: next.model, provider: native,
+        const route = config.modelRoute
+        // An omitted effort means "keep the running one", so only an explicit change re-routes.
+        const effortChanged = next.reasoningEffort !== undefined && next.reasoningEffort !== route?.reasoningEffort
+        if (!route?.provider || (next.model === route.model && !effortChanged)) return
+        switching = Promise.resolve()
+          .then(() => runtime.setModel?.({ model: next.model, provider: route.provider,
             ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) }))
-          .catch(error => dispatch.emit('agent/error', { error }))
+          .catch(error => {
+            // The native route did not change, so the recording must not claim it did; a retry then
+            // differs from the recorded route again instead of being deduplicated away.
+            session.append('model/selection', previous
+              ?? { provider: next.provider, model: route.model, ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }) })
+            dispatch.emit('agent/error', { error })
+          })
+          .finally(() => { switching = undefined })
       },
     },
     get status() { return status === 'maintenance' ? 'idle' : status },
@@ -157,6 +173,8 @@ export async function mountAgent(ctx, config, deps) {
       do {
         observed = idle
         await observed
+        // A select that arrived with no turn behind it still owns the native route.
+        await switching
       } while (observed !== idle)
     },
     send(message, target, wakeup) {
