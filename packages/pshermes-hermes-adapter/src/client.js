@@ -631,6 +631,7 @@ window.__ModuleLoader__.load({
         adapted.add(directory)
         const nativeCatalog = directory.catalog
         const nativeProjected = directory.projected
+        const nativeSelect = directory.selectModel
         const nativeSessions = directory.sessions
         let catalog = []
         let current
@@ -674,7 +675,7 @@ window.__ModuleLoader__.load({
             }
           },
         }
-        directory.sessions = { async selectModel(selection) {
+        const selectModel = async selection => {
           try {
             const entry = entryFor(selection)
             if (!entry) return { ok: false, error: { code: 'pshermes/model-selection', message: 'このハーネスでは選べないモデルです' } }
@@ -721,11 +722,15 @@ ${entry.model} に切り替えますか？`)
           } catch (error) {
             return { ok: false, error: { code: 'pshermes/model-selection', message: error.message } }
           }
-        } }
+        }
+        // dsh 0.2.3 invokes a callback; 0.2.2 invokes the sessions service.
+        if (typeof nativeSelect === 'function') directory.selectModel = selectModel
+        else directory.sessions = { selectModel }
         ctx.sessions.scope(sessionId).effect(() => () => {
           directory.catalog = nativeCatalog
           directory.projected = nativeProjected
-          directory.sessions = nativeSessions
+          if (typeof nativeSelect === 'function') directory.selectModel = nativeSelect
+          else directory.sessions = nativeSessions
           adapted.delete(directory)
         }, 'pshermes.native-model-directory')
         directory.store.update(state => { state.current = null; state.status = 'loading'; state.routable = null })
