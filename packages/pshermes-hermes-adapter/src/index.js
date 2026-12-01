@@ -192,7 +192,7 @@ export async function apply(ctx, initialConfig = {}) {
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
-    const authenticationDeps = { ...deps, nativeSkillResolution: true }
+    const authenticationDeps = { ...deps, nativeSkillResolution: true, nativeProviderFor }
     const handle = await mountAgent(ctx, { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
@@ -226,15 +226,15 @@ export async function apply(ctx, initialConfig = {}) {
       : !(row?.siwc === true || isPlanModel(model))
     return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
   }
+  const nativeProviderFor = async model => {
+    // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
+    // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
+    const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)
+    const row = rows?.find(entry => (entry.id ?? entry) === model)
+    return row === undefined ? hermesNamespace() : hermesNativeRow(model, row)
+  }
   await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),
-    isLocal: () => snapshot.current.local,
-    nativeProviderFor: async model => {
-      // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
-      // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
-      const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)
-      const row = rows?.find(entry => (entry.id ?? entry) === model)
-      return row === undefined ? hermesNamespace() : hermesNativeRow(model, row)
-    },
+    isLocal: () => snapshot.current.local, nativeProviderFor,
     // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
     // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
     // bare registry id. An unverified listing leaves the applied rows unchanged.

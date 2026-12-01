@@ -6,7 +6,7 @@ const route = { provider: 'custom:pshermes', model: 'openai/gpt-6.2-sol', reason
 
 // dsh's Model contract is current() + select(selection): void. Its session controller calls
 // select synchronously, then reads the modelSelection projection it recorded.
-async function harness({ setModel } = {}) {
+async function harness({ setModel, nativeProviderFor } = {}) {
   const events = []
   const notifications = []
   const submits = []
@@ -38,6 +38,7 @@ async function harness({ setModel } = {}) {
   const handle = await mountAgent(ctx, { sessionId: session.id, modelRoute: { ...route } }, {
     label: 'Hermes', lazyStart: true, skillCatalog: false, runtimeCommands: false, nativeSkillResolution: true,
     createRuntime: () => runtime,
+    ...(nativeProviderFor === undefined ? {} : { nativeProviderFor }),
     scope: { createScope: () => ({ ctx, rawDispose() {} }) },
     events: { agentEvents: () => ({ emit: (name, payload) => notifications.push({ name, ...payload }) }) },
   })
@@ -118,4 +119,33 @@ test('a message sent during a switch waits for the switch instead of being refus
   await tick()
   assert.equal(submits.length, 1)
   assert.equal(submits[0].requestId, 'r1')
+})
+
+test('the target model decides which native row the switch names', async () => {
+  const { agent, calls } = await harness({ nativeProviderFor: async model => model === 'openai/gpt-6.2-astra' ? 'custom:pshermes-chat' : 'custom:pshermes' })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  await tick()
+  assert.deepEqual(calls, [{ model: 'openai/gpt-6.2-astra', provider: 'custom:pshermes-chat' }])
+})
+
+test('a second selection waits for the running switch instead of racing it', async () => {
+  const gates = []
+  const { agent, calls, events } = await harness({
+    setModel: value => new Promise((resolve, reject) => { gates.push({ value, resolve, reject }) }) })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.1-terra' })
+  await tick()
+  assert.equal(calls.length, 1)
+  gates[0].resolve()
+  await tick()
+  await tick()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].model, 'openai/gpt-6.1-terra')
+  gates[1].reject(new Error('Hermes is busy running a turn'))
+  await tick()
+  // The first switch landed, so the failed second one reports that confirmed route rather than
+  // leaving the harness on a model the UI would not show.
+  assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  assert.deepEqual(events.filter(event => event.type === 'model/selection').map(event => event.data.model),
+    ['openai/gpt-6.2-astra', 'openai/gpt-6.1-terra', 'openai/gpt-6.2-astra'])
 })

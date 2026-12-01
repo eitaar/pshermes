@@ -134,17 +134,25 @@ export async function mountAgent(ctx, config, deps) {
         // An omitted effort means "keep the running one", so only an explicit change re-routes.
         const effortChanged = next.reasoningEffort !== undefined && next.reasoningEffort !== route?.reasoningEffort
         if (!route?.provider || (next.model === route.model && !effortChanged)) return
-        switching = Promise.resolve()
-          .then(() => runtime.setModel?.({ model: next.model, provider: route.provider,
-            ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) }))
-          .catch(error => {
-            // The native route did not change, so the recording must not claim it did; a retry then
-            // differs from the recorded route again instead of being deduplicated away.
-            session.append('model/selection', previous
-              ?? { provider: next.provider, model: route.model, ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }) })
-            dispatch.emit('agent/error', { error })
-          })
-          .finally(() => { switching = undefined })
+        // Consecutive selections queue behind the running switch: both runtimes refuse a second
+        // setModel while the first is still changing route.
+        const chained = (switching ?? Promise.resolve()).catch(() => {}).then(async () => {
+          // Hermes speaks one protocol per provider row, so the target model - not the route being
+          // replaced - decides which row the switch names.
+          const provider = await deps.nativeProviderFor?.(next.model) ?? route.provider
+          return runtime.setModel?.({ model: next.model, provider,
+            ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) })
+        })
+        switching = chained
+        void chained.catch(error => {
+          // A later selection superseded this one, so its own outcome owns the recording now.
+          if (!sameSelection(recordedSelection(), next)) return
+          // The native route did not change, so the recording must not claim it did; a retry then
+          // differs from the recorded route again instead of being deduplicated away.
+          session.append('model/selection', previous
+            ?? { provider: next.provider, model: route.model, ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }) })
+          dispatch.emit('agent/error', { error })
+        }).finally(() => { if (switching === chained) switching = undefined })
       },
     },
     get status() { return status === 'maintenance' ? 'idle' : status },
