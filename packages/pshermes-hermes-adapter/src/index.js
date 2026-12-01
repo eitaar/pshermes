@@ -167,7 +167,7 @@ export async function apply(ctx, initialConfig = {}) {
       } catch { return false }
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
-  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, liveLocations, localProviderDirectory: config.localProviderDirectory })
+  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, liveLocations, localProviderDirectory })
   // The managed route uses a native provider row in the user's own home and ambient environment.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()

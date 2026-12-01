@@ -107,10 +107,13 @@ test('index dsh startup seeds the dsh default once through the configuration edi
 test('an install whose adapter row names no local provider directory still mounts', async t => {
   const f = await fixture(t)
   const routes = []
+  const dashboards = []
   // The shipped bundle row carries no config, and pshermes no longer writes one into it.
-  await start(t, f.directory, { installProviderHostRoutes: (_ctx, directory) => routes.push(directory) },
-    { localProviderDirectory: undefined })
+  await start(t, f.directory, { installProviderHostRoutes: (_ctx, directory) => routes.push(directory),
+    installDashboardService: (_ctx, input) => dashboards.push(input) }, { localProviderDirectory: undefined })
   assert.deepEqual(routes, [f.directory], 'the registry directory is the loopback this Host serves')
+  // The dashboard offers provider additions from that same resolved directory, not the absent setting.
+  assert.equal(dashboards[0].localProviderDirectory, f.directory)
 })
 
 test('index dsh startup mounts a drifted configuration for inspection instead of failing', async t => {
