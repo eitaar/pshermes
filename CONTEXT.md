@@ -130,7 +130,7 @@ The subset of a provider's reasoning controls that can be expressed exactly by a
 
 ### Per-Runtime Default Model
 
-The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation. Selecting a model within a pshermes-managed session does not redefine this default. A valid default must remain eligible for distribution to that runtime.
+The centrally designated default model for one agent runtime, independent of the default route or model selection used to start a pshermes conversation. Selecting a model within a pshermes-managed session does not redefine this default. A valid default must remain eligible for distribution to that runtime. For dsh, pshermes seeds this default once and dsh owns it afterwards: a model chosen in dsh's own picker becomes the default for new conversations, and pshermes never rewrites it.
 
 ### Session Model Selection
 

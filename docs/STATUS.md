@@ -11,9 +11,10 @@ SIWC bridge), `9fb09b4` (no apply generations, activation evidence or pending ho
 What that leaves:
 
 - **One native write per wire protocol per harness.** Pi gets `providers.pshermes` and
-  Hermes gets its loopback row plus the `-chat` companion; dsh keeps only
-  `agent-default-model {provider: pshermes, model}`. Pi's row also names the current default
-  model, because its CLI refuses `--provider pshermes` for a provider row that declares no
+  Hermes gets its loopback row plus the `-chat` companion. dsh gets no write at all: pshermes
+  registers its provider in the Host at runtime, seeds `agent-default-model` once through dsh's
+  own configuration editor, and dsh owns it afterwards (ADR-0151). Pi's row also names the current
+  default model, because its CLI refuses `--provider pshermes` for a provider row that declares no
   model (amendment in ADR-0147, measured against Pi 1.6.1). Nothing else is written per
   model, so a registry edit changes native bytes only when the provider declaration or a
   default changes.
@@ -130,8 +131,8 @@ a live write would clear the restart the owner is still waiting on. Runtimes sho
 difference, because only `pending-host-restart` now means the raw fallback.
 
 What remains, stated plainly: the first Setup publication still adopts at the next Host
-restart, because it writes the non-volatile rows — the adapter row, the
-`pshermes-managed-default` bridges, isolate — that the settings seam cannot express. The
+restart for the files it writes; the dsh profile is no longer among them, so a Host restart adopts
+only the Pi and Hermes reads (ADR-0151). The
 same raw fallback is taken when a plan carries a row-level difference, when the Host has
 no settings service (it resolves only on a profile-backed boot), when the plan
 projects only one of the two namespaces — the ordinary live path requires both — when a
