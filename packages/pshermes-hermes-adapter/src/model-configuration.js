@@ -246,8 +246,11 @@ export async function prepareModelConfiguration(requested) {
     if (previous?.version !== 1 || !object(previous.targets) || !object(previous.paths) || !object(previous.envKeys)) defect('ownership', 'invalid manifest')
     // The dsh patch is no longer an owned target: a manifest written by an older release names it,
     // and that must read as the migration this change performs rather than as a moved location.
-    const { dsh: retiredDsh, ...owned } = previous.targets
-    if (retiredDsh !== undefined) previous.targets = owned
+    // Both retired targets go: the previous release owned the dsh patch and the generated env file.
+    const owned = { ...previous.targets }
+    delete owned.dsh
+    delete owned.dshEnv
+    previous.targets = owned
     if (!isDeepStrictEqual(owned, targets)) defect('runtimes', 'native locations changed; explicit manual migration required')
   }
   const conflicts = new Set()

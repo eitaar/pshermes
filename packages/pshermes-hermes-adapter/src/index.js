@@ -89,14 +89,19 @@ export async function apply(ctx, initialConfig = {}) {
     }
   }
   const localDsh = readiness.state === 'active' ? prepared?.localDsh : undefined
-  const { localProviderDirectory } = initialConfig
+  // The shipped bundle row carries no configuration, and this release no longer writes one into it,
+  // so an unset value means "the loopback this registry declares" rather than "the cutover failed".
+  const { localProviderDirectory: configuredProviderDirectory } = initialConfig
+  const localProviderDirectory = configuredProviderDirectory ?? localDsh?.directory
   // Hermes has no per-child channel; its live listing is provider-scoped and verified once, then
   // shared by every owned view. The inference key is the same local key the projection publishes.
   const hermesLocal = createHermesLocalModels({ directory: localDsh?.directory,
     inferenceKey: localDsh?.inferenceKey, log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
   // dsh's profile patch is no longer a projection target, so the cutover only checks that the
   // loopback this Host serves is the one the registry declares.
-  if (localDsh && localProviderDirectory !== localDsh.directory) throw new Error('Local provider cutover requires its published Host profile')
+  if (localDsh && configuredProviderDirectory !== undefined && configuredProviderDirectory !== localDsh.directory) {
+    throw new Error('Local provider cutover requires its published Host profile')
+  }
   if (!localDsh && localProviderDirectory !== undefined) installProviderHostRoutes(ctx, localProviderDirectory)
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in and initialization start here, so the dashboard is the one service

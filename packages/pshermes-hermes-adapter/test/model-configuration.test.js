@@ -447,3 +447,19 @@ test('a declared ChatGPT route projects no native reference to the managed acces
   assert.ok(plan.localDsh.entries.some(entry => entry.id === 'openai/sol'),
     'the declared override reaches the dsh catalog under its id')
 })
+
+test('a manifest written by an older release migrates its retired dsh targets', async t => {
+  const f = await fixture(t)
+  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
+  const manifest = join(f.directory, '.pshermes-model-ownership.json')
+  const owned = JSON.parse(await readFile(manifest, 'utf8'))
+  // The previous release owned the dsh patch and the generated env file it wrote there.
+  await writeFile(manifest, JSON.stringify({ ...owned,
+    targets: { ...owned.targets, dsh: f.dsh, dshEnv: join(f.directory, 'generated', 'dsh.env') } }, null, 2))
+  // Upgrading must read that manifest as the migration it performs, not as a moved location.
+  const plan = await prepareModelConfiguration(f.directory)
+  assert.equal(plan.targets.dsh, undefined)
+  await publishModelConfiguration(plan)
+  const migrated = JSON.parse(await readFile(manifest, 'utf8'))
+  assert.deepEqual(Object.keys(migrated.targets).sort(), ['hermes', 'hermesEnv', 'pi', 'piEnv', 'piSettings'])
+})

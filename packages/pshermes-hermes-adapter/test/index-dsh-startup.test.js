@@ -104,6 +104,15 @@ test('index dsh startup seeds the dsh default once through the configuration edi
   assert.deepEqual(edits, [{ provider: 'pshermes', model: 'sol' }])
 })
 
+test('an install whose adapter row names no local provider directory still mounts', async t => {
+  const f = await fixture(t)
+  const routes = []
+  // The shipped bundle row carries no config, and pshermes no longer writes one into it.
+  await start(t, f.directory, { installProviderHostRoutes: (_ctx, directory) => routes.push(directory) },
+    { localProviderDirectory: undefined })
+  assert.deepEqual(routes, [f.directory], 'the registry directory is the loopback this Host serves')
+})
+
 test('index dsh startup mounts a drifted configuration for inspection instead of failing', async t => {
   const f = await fixture(t)
   // dsh's patch is no longer a target, so the drift that still means something is a Pi file.
