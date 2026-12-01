@@ -77,12 +77,23 @@ const RETIRED_ISOLATE = 'pshermesManagedDefault'
 export function repairManagedDefault(document) {
   const changed = []
   if (!isSeq(document?.contents)) return { document, changed }
+  // The retired isolate sat on the same row the old projection wrote, and that lookup was
+  // recursive: a profile that carries the row inside an `insert` sequence keeps it there.
+  const retireIsolate = item => {
+    if (!isMap(item) || item.get('id') !== 'agent-default-model') return
+    const isolate = item.get('isolate')
+    if (!isMap(isolate) || isolate.get('agentDefaultModel') !== RETIRED_ISOLATE) return
+    isolate.delete('agentDefaultModel')
+    if (isolate.items.length === 0) item.delete('isolate')
+    changed.push('isolate')
+  }
   const prune = rows => {
     for (let index = rows.items.length - 1; index >= 0; index -= 1) {
       const item = rows.items[index]
       if (!isMap(item)) continue
       const id = item.get('id')
       if (RETIRED_ROWS.includes(id)) { rows.items.splice(index, 1); changed.push(id); continue }
+      retireIsolate(item)
       const inserted = item.get('insert')
       if (!isSeq(inserted)) continue
       prune(inserted)
@@ -91,14 +102,6 @@ export function repairManagedDefault(document) {
     }
   }
   prune(document.contents)
-  for (const item of document.contents.items) {
-    if (!isMap(item) || item.get('id') !== 'agent-default-model') continue
-    const isolate = item.get('isolate')
-    if (!isMap(isolate) || isolate.get('agentDefaultModel') !== RETIRED_ISOLATE) continue
-    isolate.delete('agentDefaultModel')
-    if (isolate.items.length === 0) item.delete('isolate')
-    changed.push('isolate')
-  }
   return { document, changed }
 }
 

@@ -87,3 +87,14 @@ test('the patch repair writes only when something was retired', async () => {
   assert.deepEqual(await repairProfilePatch({ patchPath: '/profile/cordis.patch.yml', read: clean, write }), [])
   assert.equal(writes.length, 1)
 })
+
+test('repair reaches an agent-default-model row nested in an insert sequence', () => {
+  const input = parseDocument(['- insert:', '    - id: agent-default-model', '      isolate:', '        agentDefaultModel: pshermesManagedDefault',
+    '      config: { provider: pshermes, model: plan/org/m }', '- id: pshermes-hermes-adapter', '  config: {}'].join('\n'))
+  const { document, changed } = repairManagedDefault(input)
+  assert.deepEqual(changed, ['isolate'])
+  const rows = document.toJSON()
+  const nested = rows[0].insert.find(row => row.id === 'agent-default-model')
+  assert.equal(nested.isolate, undefined, 'the native default service must not stay isolated')
+  assert.equal(nested.config.provider, 'pshermes')
+})
