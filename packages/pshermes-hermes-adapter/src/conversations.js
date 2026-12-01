@@ -7,7 +7,7 @@ export const CREATE_PATH = '/api/pshermes/hermes/sessions'
 export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 
 /** Publish independent owned views; never reuse a native dsh blank or its factory. */
-export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel,
+export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel, recordSelection,
   harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact,
   getCatalog = () => catalog, getSessionCatalog = getCatalog, getDefaultEntry = () => defaultEntry,
   isLocal = () => false, nativeProviderFor, localProviderFor = harness => (harness === 'hermes' ? 'custom:pshermes' : 'pshermes') }) {
@@ -203,6 +203,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       try {
         const result = await setReasoning?.(input.sessionId, input.reasoningEffort, route.reasoning.efforts.map(({ id }) => id))
         if (!result) throw new Error('Hermes view is unavailable')
+        // The effort changed on the harness; dsh's record has to name the new one too.
+        recordSelection?.(input.sessionId, { provider: route.provider, model: route.model,
+          ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) })
         return Response.json(result, { headers })
       } catch {
         return Response.json({ error: `Could not confirm ${harness} effort; no prompt was sent` }, { status: 503, headers })
@@ -246,6 +249,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
           confirmExpensive: input.confirmExpensive === true })
         if (!selected) throw new Error(`${harness} view is unavailable`)
+        // dsh keeps its own selection record; without this it would keep naming the previous model.
+        recordSelection?.(input.sessionId, { provider: entry.provider, model: entry.model,
+          ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) })
         return Response.json({ selected: { ...selected, provider: entry.provider } }, { headers })
       } catch (error) {
         // Hermes asks before an expensive model; that answer is a refusal, not a switch.

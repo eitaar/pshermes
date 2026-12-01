@@ -6,7 +6,7 @@ const route = { provider: 'custom:pshermes', model: 'openai/gpt-6.2-sol', reason
 
 // dsh's Model contract is current() + select(selection): void. Its session controller calls
 // select synchronously, then reads the modelSelection projection it recorded.
-async function harness({ setModel, nativeProviderFor } = {}) {
+async function harness({ setModel, nativeProviderFor, effortsFor } = {}) {
   const events = []
   const notifications = []
   const submits = []
@@ -45,10 +45,11 @@ async function harness({ setModel, nativeProviderFor } = {}) {
     label: 'Hermes', lazyStart: true, skillCatalog: false, runtimeCommands: false, nativeSkillResolution: true,
     createRuntime: () => runtime,
     ...(nativeProviderFor === undefined ? {} : { nativeProviderFor }),
+    ...(effortsFor === undefined ? {} : { effortsFor }),
     scope: { createScope: () => ({ ctx, rawDispose() {} }) },
     events: { agentEvents: () => ({ emit: (name, payload) => notifications.push({ name, ...payload }) }) },
   })
-  return { agent: handle.agent, events, calls, submits, notifications, config }
+  return { agent: handle.agent, recordSelection: handle.recordSelection, events, calls, submits, notifications, config }
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -186,4 +187,21 @@ test('a message whose awaited switch fails stays replayable', async () => {
   assert.deepEqual(submits, [])
   const failure = notifications.findLast(entry => entry.name === 'agent/error')
   assert.equal(failure.error.notDispatched, true)
+})
+
+test('the target model supplies the reasoning levels the switch validates against', async () => {
+  const { agent, calls } = await harness({ effortsFor: async () => ['none', 'high'] })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'high' })
+  await tick()
+  assert.deepEqual(calls, [{ model: 'openai/gpt-6.2-astra', provider: 'custom:pshermes', efforts: ['none', 'high'], reasoningEffort: 'high' }])
+})
+
+test('an endpoint-applied change records the selection without switching again', async () => {
+  const { agent, recordSelection, calls, events } = await harness()
+  recordSelection({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  recordSelection({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  await tick()
+  assert.deepEqual(events, [{ type: 'model/selection', data: { provider: 'pshermes', model: 'openai/gpt-6.2-astra' } }])
+  assert.deepEqual(calls, [])
+  assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
 })

@@ -120,6 +120,15 @@ export async function mountAgent(ctx, config, deps) {
   }
   const sameSelection = (a, b) => a !== undefined && a.provider === b.provider && a.model === b.model
     && a.reasoningEffort === b.reasoningEffort
+  // Recording without switching: a harness endpoint that already applied the change only needs dsh's
+  // selection to stop naming the previous model.
+  const recordSelection = selection => {
+    if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return
+    const next = { provider: selection.provider, model: selection.model,
+      ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
+    if (sameSelection(recordedSelection(), next)) return
+    session.append('model/selection', next)
+  }
   const agent = {
     id: session.id, session, options: {},
     // dsh validates image modality against the session's model before admission.
@@ -133,7 +142,7 @@ export async function mountAgent(ctx, config, deps) {
         const next = { provider: selection.provider, model: selection.model,
           ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
         if (sameSelection(recordedSelection(), next)) return
-        session.append('model/selection', next)
+        recordSelection(next)
         if (!config.modelRoute?.provider) return
         // Consecutive selections queue behind the running switch: both runtimes refuse a second
         // setModel while the first is still changing route.
@@ -144,9 +153,12 @@ export async function mountAgent(ctx, config, deps) {
           const effortChanged = next.reasoningEffort !== undefined && next.reasoningEffort !== route?.reasoningEffort
           if (next.model === route?.model && !effortChanged) return
           // Hermes speaks one protocol per provider row, so the target model - not the route being
-          // replaced - decides which row the switch names.
+          // replaced - decides which row the switch names. Its own levels decide what effort is
+          // legal, or an effort from the replaced model would be accepted or refused by mistake.
           const provider = await deps.nativeProviderFor?.(next.model) ?? route?.provider
+          const efforts = await deps.effortsFor?.(next.model)
           return runtime.setModel?.({ model: next.model, provider,
+            ...(Array.isArray(efforts) && efforts.length ? { efforts } : {}),
             ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) })
         })
         switching = chained
@@ -311,6 +323,6 @@ export async function mountAgent(ctx, config, deps) {
     // Opening the active view starts Pi; discovery need not wait for a paid model turn.
     if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
     return value
-  }, readLocalModels: runtime.readLocalModels, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
+  }, recordSelection, readLocalModels: runtime.readLocalModels, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
     discard: runtime.discard?.bind(runtime), compact: runtime.compact?.bind(runtime), respondUI: runtime.respondUI }
 }

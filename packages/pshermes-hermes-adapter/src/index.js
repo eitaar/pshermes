@@ -192,7 +192,8 @@ export async function apply(ctx, initialConfig = {}) {
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
-    const authenticationDeps = { ...deps, nativeSkillResolution: true, nativeProviderFor }
+    const authenticationDeps = { ...deps, nativeSkillResolution: true, nativeProviderFor,
+      effortsFor: model => allowedEfforts(snapshot.current.entriesFor('hermes')?.find(entry => entry.model === model), 'hermes') }
     const handle = await mountAgent(ctx, { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
@@ -257,6 +258,9 @@ export async function apply(ctx, initialConfig = {}) {
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
+    // A model or effort changed through this harness endpoint moved no dsh selection, so dsh would
+    // keep reporting the previous model; the endpoint records what it actually applied.
+    recordSelection: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.recordSelection(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
@@ -294,13 +298,15 @@ export async function apply(ctx, initialConfig = {}) {
         },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi })
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi,
+          effortsFor: model => allowedEfforts(snapshot.current.entriesFor('pi')?.find(entry => entry.model === model), 'pi') })
       piHandles.set(options.sessionId, handle)
       return handle
     },
     readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.setModel(selection) : undefined,
+    recordSelection: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.recordSelection(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? piHandles.get(id)?.compact?.() : undefined,
     respondUI: async (id, input) => {
