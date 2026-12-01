@@ -119,6 +119,10 @@ Two facts about the first start:
   harnesses hold one shared inference key and the upstream tokens stay inside the Local Provider
   process (ADR-0147). Your `model.default` and every other provider stay yours.
 
+### Serving dsh behind Cloudflare Access
+
+If the app opens but `/manifest.webmanifest` redirects to the Access login page, inspect the manifest link in the served HTML. dsh `0.2.3-alpha.3` omits `crossorigin="use-credentials"`, so the browser requests the manifest without the Access cookie. Apply [the one-line HTML patch](patches/dsh-0.2.3-alpha.3-manifest-credentials.patch) from the installed `@deepseek-ai/dsh-web-frontend` package directory (`patch -p1 < /path/to/the.patch`). Reload the page and check the manifest request returns JSON, not a login page. Recheck the HTML after dsh upgrades; no Access bypass or CORS exception is needed.
+
 ## What pshermes does not do
 
 - It does not track whether a managed request completed remotely. If a turn's outcome is unknown, the

@@ -474,13 +474,17 @@ test('native picker opens share one Host refresh without changing selection or w
   assert.equal(directory.load, original)
 })
 
-test('an owned view keeps dsh selection identity and serves its harness catalogue', async () => {
+for (const direct of [true, false]) test(`owned picker routes model and effort through the harness (${direct ? 'callback' : 'sessions'} API)`, async () => {
   const id = 'session-pshermes-hermes-owned'
   const calls = []
+  const nativeSelect = () => assert.fail('owned picker called dsh session/selectModel')
+  const sessions = { selectModel: nativeSelect }
   const directory = {
+    ...(direct ? { selectModel: nativeSelect, select(selection) { return this.selectModel(selection) } }
+      : { sessions, select(selection) { return this.sessions.selectModel({ sessionId: id, ...selection }) } }),
     catalog: { load: async () => {}, reasoningFor: () => undefined,
       store: { getSnapshot: () => ({ status: 'ready', value: { default: { model: 'native', provider: 'p' }, groups: [] } }) } },
-    projected: { getSnapshot: () => ({ next: null }) }, sessions: {},
+    projected: { getSnapshot: () => ({ next: null }) },
     store: { update() {} }, async load() { await this.catalog.load() },
   }
   const h = await load({ sessions: { [id]: { id, projectionValues: { agentPreset: 'pshermes-hermes-owned' } } },
@@ -504,14 +508,14 @@ test('an owned view keeps dsh selection identity and serves its harness catalogu
   assert.equal(choice.id, 'plan@registration/gpt-6.1-sol')
   assert.equal(directory.projected.getSnapshot().next.model, 'solar')
   // An effort change on the current model stays in the conversation.
-  assert.equal((await directory.sessions.selectModel({ sessionId: id, model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
+  assert.equal((await directory.select({ model: 'solar', provider: 'nous', reasoningEffort: 'high' })).ok, true)
   assert(calls.some(call => call.url === '/api/pshermes/hermes/reasoning'))
-  assert.ok((await directory.sessions.selectModel({ model: choice.id, provider: 'custom:pshermes' })).ok)
+  assert.ok((await directory.select({ model: choice.id, provider: 'custom:pshermes' })).ok)
   assert.equal(calls.find(call => call.url === '/api/pshermes/hermes/model').body.model, choice.id)
   assert.ok(calls.every(call => call.url !== '/api/pshermes/provider/models'))
   assert.deepEqual(h.opened, [])
   h.dispose()
-  assert.equal(directory.sessions, directory.sessions)
+  assert.equal(direct ? directory.selectModel : directory.sessions, direct ? nativeSelect : sessions)
 })
 
 for (const [answer, ok, pattern] of [[{ selected: { model: 'luna', provider: 'nous' } }, true, null],
