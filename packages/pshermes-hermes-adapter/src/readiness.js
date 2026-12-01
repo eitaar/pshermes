@@ -37,12 +37,6 @@ export const sameLocation = (left, right) => process.platform === 'win32'
   ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right)
 
 /**
- * Refusal for a plan whose dsh target is not the profile this Host is running: the settings seam
- * persists to the running profile, so publishing a plan aimed elsewhere would rewrite foreign rows.
- */
-export const foreignProfileRefusal = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
-
-/**
  * The native Hermes home this machine serves. A projection aimed anywhere else would configure a
  * second installation, so the CLI preflight and the dashboard's first publish compare against it.
  */

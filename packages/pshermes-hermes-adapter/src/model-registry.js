@@ -44,10 +44,15 @@ export function validateRegistry(registry, secrets, incomplete) {
   // An install on the local provider declares connections, not models: an empty inventory is
   // ordinary there, and every harness default resolves through the loopback provider row.
   if (!record(registry.models) || Object.keys(registry.models).some(key => !safeKey(key))) defect('models', 'expected a keyed inventory')
-  shape(registry.runtimes, harnesses, 'runtimes')
-  for (const harness of harnesses) {
-    shape(registry.runtimes[harness], [harness === 'dsh' ? 'configFile' : 'directory'], `runtimes.${harness}`)
-    if (!word(registry.runtimes[harness][harness === 'dsh' ? 'configFile' : 'directory'])) defect(`runtimes.${harness}`, 'native location required')
+  // A retired dsh location is tolerated and ignored: pshermes no longer projects the dsh profile,
+  // so an existing models.yml must keep loading without the owner editing it.
+  if (!record(registry.runtimes) || Object.keys(registry.runtimes).some(key => ![...harnesses, 'dsh'].includes(key))) {
+    defect('runtimes', 'invalid object or unknown field')
+  }
+  if (registry.runtimes.dsh !== undefined && !record(registry.runtimes.dsh)) defect('runtimes.dsh', 'expected an object')
+  for (const harness of harnesses.filter(name => name !== 'dsh')) {
+    shape(registry.runtimes[harness], ['directory'], `runtimes.${harness}`)
+    if (!word(registry.runtimes[harness].directory)) defect(`runtimes.${harness}`, 'native location required')
   }
   const providers = new Map()
   Object.entries(registry.providers).forEach(([id, provider], index) => {

@@ -52,9 +52,10 @@ The plugin reads its configuration from `modelRegistryDir`, falling back to
 - `.pshermes-auth/` — the managed ChatGPT credential store (created by the first status read or sign-in)
 - `.pshermes-startup/` — the startup lock
 
-Projected native configuration (Pi `models.json`, Hermes `config.yaml`, the dsh profile patch) is
-written by the plugin's publish step (the Setup tab on an uninitialized/stale mount, or the
-Overview's Apply when settings are pending), never by hand.
+Projected native configuration (Pi `models.json`, Hermes `config.yaml`) is written by the plugin's
+publish step (the Setup tab on an uninitialized/stale mount, or the Overview's Apply when settings
+are pending), never by hand. dsh's profile patch is not projected: pshermes writes nothing into it,
+and dsh keeps the default model you choose in its own picker.
 
 There is no model-to-harness routing table. A harness carries every model whose
 `native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
@@ -108,11 +109,13 @@ Two facts about the first start:
 - **Start dsh inside the workspace you want the pshermes seat to live in.** dsh attaches a session only
   to the workspace of the cwd it was created in, and refuses a stored session whose cwd has moved. If
   that happens anyway, the error names the session id and the directory to remove.
-- **Every harness gets one loopback row, and nothing per model.** pshermes writes
+- **Pi and Hermes get one loopback row each, and nothing per model.** pshermes writes
   `providers.pshermes` pointing at the Local Provider (`http://127.0.0.1:<port>/v1`) plus the
   harness default; Hermes additionally gets the `pshermes-chat` companion because it needs a Chat
   Completions row beside the Responses one. Pi's row names its default model, because Pi's CLI drops
-  a provider row that declares none. No credential helper and no `key_cmd` are installed: the
+  a provider row that declares none. dsh needs no row at all: pshermes registers its provider in the
+  Host at runtime, seeds dsh's default once through dsh's own configuration editor, and leaves the
+  profile patch alone after that. No credential helper and no `key_cmd` are installed: the
   harnesses hold one shared inference key and the upstream tokens stay inside the Local Provider
   process (ADR-0147). Your `model.default` and every other provider stay yours.
 

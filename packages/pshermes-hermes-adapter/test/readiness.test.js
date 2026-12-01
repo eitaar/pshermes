@@ -68,14 +68,6 @@ test('any drift from the registry is stale, including one edited native file', a
 })
 
 // A live Apply lets dsh serialize its own profile, so equal meaning in different bytes is not drift.
-test('a dsh profile with real semantic drift is still stale', async t => {
-  const f = await fixture(t)
-  await publishModelConfiguration(await prepareModelConfiguration(f.directory))
-  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: basic', 'model: other'))
-  assert.deepEqual(await readinessOf({ modelRegistryDir: f.directory }, { env: {} }), { state: 'stale' })
-})
-
-// The fallback is for the dsh profile alone: another runtime's drift is never rescued by it.
 test('non-dsh drift keeps readiness stale even when only its bytes changed', async t => {
   const f = await fixture(t)
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))

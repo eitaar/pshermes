@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse, stringify } from 'yaml'
@@ -80,10 +80,8 @@ const output = (plan, suffix) => plan.writes.find(write => write.file.endsWith(s
 test('the one-time migration rewrites every persisted reference to the stable id, and only once', async t => {
   const f = await fixture(t)
   const plan = await prepareModelConfiguration(f.directory)
-  const dsh = parse(output(plan, 'cordis.patch.yml'))
-  assert.equal(dsh.find(row => row.id === 'agent-default-model').config.model, 'example/basic')
-  // An API-key connection keeps its own picker group, so the provider travels with the id.
-  assert.equal(dsh.find(row => row.id === 'agent-default-model').config.provider, 'pshermes-example')
+  // The dsh profile is no longer written; what the migration has to reach is the two harnesses
+  // that cannot register a runtime adapter, and nothing may still carry the old registration.
   assert.deepEqual(JSON.parse(output(plan, 'models.json')).providers.pshermes.models, [{ id: 'example/basic' }])
   assert.equal(JSON.parse(output(plan, 'settings.json')).defaultModel, 'example/basic')
   assert.equal(parse(output(plan, 'config.yaml')).model.default, 'example/basic')
@@ -94,44 +92,6 @@ test('the one-time migration rewrites every persisted reference to the stable id
   const again = await prepareModelConfiguration(f.directory)
   const drifted = again.writes.filter(write => write.content !== write.before).map(write => write.file)
   assert.deepEqual(drifted, [], 'the migration is complete, not pending')
-  assert.equal(parse(await readFile(f.dsh, 'utf8')).find(row => row.id === 'agent-default-model').config.model, 'example/basic')
-})
-
-test('an undeclared ChatGPT default keeps the plan provider, not the connection group', async t => {
-  // A catalog-only install declares no models: the default names the live catalog id, so the plan
-  // fact the provider needs can only come from the connection's authentication.
-  const f = await fixture(t, {
-    providers: {
-      pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' },
-      openai: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', auth: 'chatgpt' },
-    },
-    models: {},
-    defaults: { pi: 'openai@reg-1/gpt-6.2-sol', hermes: 'openai@reg-1/gpt-6.2-sol', dsh: 'openai@reg-1/gpt-6.2-sol' },
-  })
-  const plan = await prepareModelConfiguration(f.directory)
-  const dsh = parse(output(plan, 'cordis.patch.yml'))
-  const row = dsh.find(patch => patch.id === 'agent-default-model').config
-  assert.equal(row.model, 'openai/gpt-6.2-sol')
-  assert.equal(row.provider, 'pshermes', 'the adapter publishes this model under the one plan route')
-  assert.equal(JSON.parse(output(plan, 'settings.json')).defaultProvider, 'pshermes')
-  assert.equal(parse(output(plan, 'config.yaml')).model.provider, 'custom:pshermes')
-})
-
-test('an undeclared default whose connection lives outside models.yml keeps the plan provider', async t => {
-  // docs/install.md's catalog-only layout: connections are configured on the local provider, so
-  // models.yml holds no connection to ask about. Only the SIWC connection ever minted a
-  // registration-qualified id, which is the remaining evidence that this default is a plan offering.
-  const f = await fixture(t, {
-    providers: { pshermes: { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses', apiKeyEnv: 'LOCAL_INFERENCE' } },
-    models: {},
-    defaults: { pi: 'plan@reg-1/org/m', hermes: 'plan@reg-1/org/m', dsh: 'plan@reg-1/org/m' },
-  })
-  const plan = await prepareModelConfiguration(f.directory)
-  const row = parse(output(plan, 'cordis.patch.yml')).find(patch => patch.id === 'agent-default-model').config
-  assert.equal(row.model, 'plan/org/m')
-  assert.equal(row.provider, 'pshermes', 'the plan group is the one the catalog rows are published under')
-  assert.equal(JSON.parse(output(plan, 'settings.json')).defaultProvider, 'pshermes')
-  assert.equal(parse(output(plan, 'config.yaml')).model.provider, 'custom:pshermes')
 })
 
 test('a saved session route is rewritten in place on open and stays canonical', { skip: !process.env.PSHERMES_DSH_ENTRY }, () => {
