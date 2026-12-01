@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mountAgent } from '../src/agent.js'
+
+// dsh's Model contract is current() + select(selection): void. Its session controller calls
+// select synchronously, then reads the modelSelection projection it recorded.
+async function harness({ setModel = async () => {} } = {}) {
+  const events = []
+  const notifications = []
+  const session = { id: 'session-a', header: { cwd: process.cwd() }, append: (type, data) => { events.push({ type, data }) } }
+  const selection = () => {
+    const last = events.filter(event => event.type === 'model/selection').at(-1)?.data
+    return last === undefined ? undefined : { lastUsed: last, next: last }
+  }
+  const ctx = {
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+    get: () => undefined,
+    plugin: () => ({ dispose: () => {} }),
+    sessions: { get: () => session },
+    sessionProjections: { snapshot: (_session, keys) => ({ asOfSeq: events.length,
+      values: keys.includes('modelSelection') && selection() !== undefined ? { modelSelection: selection() } : {} }) },
+    sessionQuery: { readSession: async () => ({ events: [] }) },
+    agents: { get: () => undefined, enter: () => () => {}, announce: async () => {} },
+    on() {},
+    async effect(factory) {
+      const cleanup = []
+      for await (const dispose of factory()) cleanup.push(dispose)
+      return async () => { for (const dispose of cleanup.reverse()) await dispose() }
+    },
+  }
+  const calls = []
+  const runtime = { submit: async () => {}, steer: async () => {}, readSettings: async () => ({ status: 'ready' }),
+    setModel: async value => { calls.push(value); return setModel(value) }, dispose() {} }
+  const handle = await mountAgent(ctx, { sessionId: session.id,
+    modelRoute: { provider: 'custom:pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' } }, {
+    label: 'Hermes', lazyStart: true, skillCatalog: false, runtimeCommands: false, nativeSkillResolution: true,
+    createRuntime: () => runtime,
+    scope: { createScope: () => ({ ctx, rawDispose() {} }) },
+    events: { agentEvents: () => ({ emit: (name, payload) => notifications.push({ name, ...payload }) }) },
+  })
+  return { agent: handle.agent, events, calls, notifications }
+}
+
+test('a dsh model selection is recorded where dsh reads it', async () => {
+  const { agent, events } = await harness()
+  assert.equal(agent.model.current().model, 'openai/gpt-6.2-sol')
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
+  assert.deepEqual(events, [{ type: 'model/selection', data: { provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' } }])
+  assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
+})
+
+test('recording the same selection twice appends one event', async () => {
+  const { agent, events } = await harness()
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
+  assert.equal(events.length, 1)
+})
+
+test('an unmatched shape is ignored instead of recorded', async () => {
+  const { agent, events } = await harness()
+  agent.model.select({ model: 'openai/gpt-6.2-astra' })
+  agent.model.select(null)
+  assert.deepEqual(events, [])
+})
+
+test('a different model reaches the native route and keeps the harness provider', async () => {
+  const { agent, calls } = await harness()
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra', reasoningEffort: 'low' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [{ model: 'openai/gpt-6.2-astra', provider: 'custom:pshermes', reasoningEffort: 'low' }])
+})
+
+test('selecting the route the harness already runs starts no second switch', async () => {
+  const { agent, calls } = await harness()
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [])
+})
+
+test('a refused native switch surfaces as an Agent error', async () => {
+  const { agent, notifications } = await harness({ setModel: async () => { throw new Error('Hermes is busy running a turn') } })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(notifications.at(-1).name, 'agent/error')
+  assert.match(notifications.at(-1).error.message, /busy/)
+})

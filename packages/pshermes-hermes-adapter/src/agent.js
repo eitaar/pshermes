@@ -99,10 +99,38 @@ export async function mountAgent(ctx, config, deps) {
         dispatch.emit('agent/status', { status }) })
     dispatch.emit('agent/status', { status })
   }
+  // dsh keeps its picker selection in its own modelSelection projection and expects this Agent to
+  // record it there; a selection dsh never recorded cannot be sent or shown.
+  const recordedSelection = () => {
+    let value
+    try { value = ctx.sessionProjections.snapshot(session, ['modelSelection']).values.modelSelection } catch { return undefined }
+    const choice = value?.next ?? value?.lastUsed
+    return choice && typeof choice.provider === 'string' && typeof choice.model === 'string' ? choice : undefined
+  }
+  const sameSelection = (a, b) => a !== undefined && a.provider === b.provider && a.model === b.model
+    && a.reasoningEffort === b.reasoningEffort
   const agent = {
     id: session.id, session, options: {},
     // dsh validates image modality against the session's model before admission.
-    model: { current: () => config.modelRoute ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined },
+    model: {
+      current: () => recordedSelection() ?? (config.modelRoute
+        ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined),
+      // dsh calls select synchronously and never awaits it, so the route change is started here and
+      // a failure is reported as an Agent error instead of disappearing.
+      select(selection) {
+        if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return
+        const next = { provider: selection.provider, model: selection.model,
+          ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
+        if (sameSelection(recordedSelection(), next)) return
+        session.append('model/selection', next)
+        const native = config.modelRoute?.provider
+        if (!native || next.model === config.modelRoute.model) return
+        Promise.resolve()
+          .then(() => runtime.setModel?.({ model: next.model, provider: native,
+            ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) }))
+          .catch(error => dispatch.emit('agent/error', { error }))
+      },
+    },
     get status() { return status === 'maintenance' ? 'idle' : status },
     // dsh renders and mutates the same durable queue this Agent will dispatch.
     inbox,
