@@ -10,6 +10,7 @@ import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import { grouped } from '../src/index.js'
 import { localPickerEntry, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
+import { dshDefaultRoute, seedDshDefault } from '../src/dsh-default.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDshManagedKeys } from '../src/dsh-auth.js'
 import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
@@ -19,19 +20,20 @@ import { queuedMappings } from '../fixtures/queued-mappings.mjs'
 const source = (await readFile(new URL('../src/index.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 const body = source.slice(source.indexOf('export async function apply('), source.indexOf('\n/**\n * The seat'))
   .replace('export async function apply', 'async function apply')
-async function start(t, directory, overrides = {}, config = {}) {
+async function start(t, directory, overrides = {}, config = {}, services = {}) {
   let stream
   const disposers = []
   t.after(async () => { for (const dispose of disposers.reverse()) await dispose?.() })
-  const services = { credentials: { resolve: async () => undefined }, agents: { list: () => [], get: () => ({ status: 'running' }) },
-    sessions: { get: () => ({ header: { cwd: 'fixture' } }) } }
-  const ctx = { get: key => services[key], provide: (key, value) => { services[key] = value },
+  const host = { credentials: { resolve: async () => undefined }, agents: { list: () => [], get: () => ({ status: 'running' }) },
+    sessions: { get: () => ({ header: { cwd: 'fixture' } }) }, ...services }
+  const ctx = { get: key => host[key], provide: (key, value) => { host[key] = value },
     on: (_event, callback) => { stream = callback; return () => {} }, effect: setup => disposers.push(setup()), logger: () => ({ warn() {} }) }
   const mappings = queuedMappings({ entries: () => [], views: () => [], rememberView: async () => {} })
   mappings.close = () => {}
   // Installed fixtures model an owner who already signed in; P1-3 classifies a missing sign-in as uninitialized.
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
+    dshDefaultRoute, seedDshDefault,
     localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', CHAT_ROW: '-chat', grouped, localPickerEntry, siwcName,
     allowedEfforts: () => ['off'],
     createPiRuntime: () => ({ dispose() {}, start: async () => {} }),
@@ -89,6 +91,19 @@ async function fixture(t, configure) {
 }
 
 // A drifted native file records no hold any more: readiness reports it and the Host still mounts.
+test('index dsh startup seeds the dsh default once through the configuration editor', async t => {
+  const f = await fixture(t)
+  const edits = []
+  const configEditor = {
+    configuration: () => [{ entry: { options: { id: 'agent-default-model' } },
+      inherited: { provider: 'deepseek-official', model: 'deepseek-flash' }, override: {} }],
+    edit: async (_entry, change) => { edits.push(change({}, {})) },
+  }
+  await start(t, f.directory, {}, {}, { configEditor })
+  // The registry's dsh default is a declared ChatGPT model, so it lands in the one plan group.
+  assert.deepEqual(edits, [{ provider: 'pshermes', model: 'sol' }])
+})
+
 test('index dsh startup mounts a drifted configuration for inspection instead of failing', async t => {
   const f = await fixture(t)
   await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: sol', 'model: other'))

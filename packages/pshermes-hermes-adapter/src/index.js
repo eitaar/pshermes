@@ -13,6 +13,7 @@ import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
 import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
+import { dshDefaultRoute, seedDshDefault } from './dsh-default.js'
 import { localPickerEntry, ownedGroup, ownedGroupName, isPlanModel } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
@@ -57,6 +58,20 @@ export async function apply(ctx, initialConfig = {}) {
   const readiness = await readinessOf({ modelRegistryDir: registryDirectory },
     { prepare: async directory => (prepared = await prepareModelConfiguration(directory)) })
   const ready = readiness.state === 'validation' ? { state: readiness.state, defect: readiness.defect } : { state: readiness.state }
+  // dsh owns its default after the first seed: an existing override is the owner's choice, so the
+  // seed runs once and `apply` never writes that row again.
+  if (prepared !== undefined && (readiness.state === 'active' || readiness.state === 'stale')) {
+    const route = dshDefaultRoute({ registry: prepared.registry, entries: prepared.entries.dsh,
+      defaultId: prepared.savedDefaults?.dsh ?? prepared.registry.defaults.dsh })
+    try {
+      if (await seedDshDefault({ editor: ctx.get?.('configEditor'), route }) === 'seeded') {
+        ctx.logger?.('pshermes')?.info?.('%s', 'seeded the dsh default model')
+      }
+    } catch (error) {
+      // A Host without a writable profile still starts: the owner picks a model in the picker.
+      ctx.logger?.('pshermes')?.warn?.('dsh default seed skipped: %s', error?.message ?? 'unknown')
+    }
+  }
   // The Host's own entry is what dsh modules resolve against, exactly as `host-modules.js` does;
   // the setup route's native schema preflight needs the same root.
   const dshEntry = process.argv[1]

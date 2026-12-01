@@ -38,3 +38,24 @@ export function dshDefaultRoute({ registry, entries = [], defaultId = registry?.
  * @param override - the row's own config, empty while the owner has never edited it.
  */
 export const shouldSeed = ({ override } = {}) => Object.keys(override ?? {}).length === 0
+
+/**
+ * Seed dsh's default model once, through dsh's own configuration editor.
+ *
+ * dsh persists a selection through `configEditor.edit`, so the seed writes the same way any native
+ * choice would: an override on the `agent-default-model` row. It never runs once the owner has an
+ * override, never touches the profile patch itself, and reports instead of throwing when dsh cannot
+ * be edited, so a Host still starts without a seeded default.
+ *
+ * @param editor - the `configEditor` service, absent on a Host that does not compose it.
+ * @param route - the pair `dshDefaultRoute` decided, or undefined when the registry names no default.
+ * @returns `seeded` when the override was written, `kept` when one already existed, `unavailable`
+ *   when there is nothing to seed or no editor to seed through.
+ */
+export async function seedDshDefault({ editor, route } = {}) {
+  if (editor === undefined || route === undefined) return 'unavailable'
+  const row = editor.configuration?.().find(({ entry }) => entry?.options?.id === 'agent-default-model')
+  if (row === undefined || !shouldSeed(row)) return 'kept'
+  await editor.edit(row.entry, current => ({ ...current, provider: route.provider, model: route.model }))
+  return 'seeded'
+}

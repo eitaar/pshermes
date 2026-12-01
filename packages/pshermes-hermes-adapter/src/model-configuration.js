@@ -465,7 +465,7 @@ export async function prepareModelConfiguration(requested) {
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: `${JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2)}\n`, before: saved })
-  return { registry, entries, environments, writes, targets, localDsh, conflicts: [...conflicts], directory,
+  return { registry, savedDefaults: { ...(savedRegistry?.defaults ?? {}) }, entries, environments, writes, targets, localDsh, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
       { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
   }
