@@ -106,3 +106,11 @@ test('configuration without a matching default returns undefined', () => {
   prepared.registry.defaults.hermes = 'missing'
   assert.equal(createConfigurationSnapshot(prepared).current.defaultEntryFor('hermes'), undefined)
 })
+
+// apply() mounts a configured session before it reaches the resolver's line, so only a hoisted
+// declaration is safe there; a const arrow threw ReferenceError for that very path.
+test('the Hermes native provider resolver is hoisted above the configured-session mount', async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.ok(source.includes('const handle = await mount('), 'a configured session is mounted during apply')
+  assert.match(source, /async function nativeProviderFor\(/u)
+})

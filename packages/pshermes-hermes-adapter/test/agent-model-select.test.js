@@ -32,17 +32,23 @@ async function harness({ setModel, nativeProviderFor } = {}) {
     },
   }
   const calls = []
+  const config = { sessionId: session.id, modelRoute: { ...route } }
   const runtime = { submit: async request => { submits.push(request) }, steer: async () => {},
     readSettings: async () => ({ status: 'ready' }),
-    setModel: async value => { calls.push(value); return setModel?.(value) }, dispose() {} }
-  const handle = await mountAgent(ctx, { sessionId: session.id, modelRoute: { ...route } }, {
+    // The native runtimes move config.modelRoute on success; a queued switch depends on that.
+    setModel: async value => { calls.push(value)
+      await setModel?.(value)
+      config.modelRoute = { model: value.model, provider: value.provider,
+        ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: value.reasoningEffort }) } },
+    dispose() {} }
+  const handle = await mountAgent(ctx, config, {
     label: 'Hermes', lazyStart: true, skillCatalog: false, runtimeCommands: false, nativeSkillResolution: true,
     createRuntime: () => runtime,
     ...(nativeProviderFor === undefined ? {} : { nativeProviderFor }),
     scope: { createScope: () => ({ ctx, rawDispose() {} }) },
     events: { agentEvents: () => ({ emit: (name, payload) => notifications.push({ name, ...payload }) }) },
   })
-  return { agent: handle.agent, events, calls, submits, notifications }
+  return { agent: handle.agent, events, calls, submits, notifications, config }
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -148,4 +154,36 @@ test('a second selection waits for the running switch instead of racing it', asy
   assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
   assert.deepEqual(events.filter(event => event.type === 'model/selection').map(event => event.data.model),
     ['openai/gpt-6.2-astra', 'openai/gpt-6.1-terra', 'openai/gpt-6.2-astra'])
+})
+
+test('switching back before the first switch lands still ends on the newest model', async () => {
+  const gates = []
+  const { agent, calls, config } = await harness({
+    setModel: value => new Promise((resolve, reject) => { gates.push({ value, resolve, reject }) }) })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-sol' })
+  await tick()
+  assert.equal(calls.length, 1)
+  gates[0].resolve()
+  await tick()
+  await tick()
+  assert.deepEqual(calls.map(call => call.model), ['openai/gpt-6.2-astra', 'openai/gpt-6.2-sol'])
+  gates[1].resolve()
+  await tick()
+  await tick()
+  assert.equal(config.modelRoute.model, 'openai/gpt-6.2-sol')
+  assert.deepEqual(agent.model.current(), { provider: 'pshermes', model: 'openai/gpt-6.2-sol' })
+})
+
+test('a message whose awaited switch fails stays replayable', async () => {
+  const { agent, submits, notifications } = await harness({
+    setModel: async () => { throw new Error('Hermes is busy running a turn') } })
+  agent.model.select({ provider: 'pshermes', model: 'openai/gpt-6.2-astra' })
+  agent.followup({ id: 'm1', source: { rpcId: 'r1' }, content: [{ type: 'text', text: 'hi' }] })
+  await tick()
+  await tick()
+  await tick()
+  assert.deepEqual(submits, [])
+  const failure = notifications.findLast(entry => entry.name === 'agent/error')
+  assert.equal(failure.error.notDispatched, true)
 })

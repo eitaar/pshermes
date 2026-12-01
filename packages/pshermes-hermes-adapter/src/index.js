@@ -226,7 +226,8 @@ export async function apply(ctx, initialConfig = {}) {
       : !(row?.siwc === true || isPlanModel(model))
     return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
   }
-  const nativeProviderFor = async model => {
+  // Hoisted: the configured-session mount above can run before this line during apply().
+  async function nativeProviderFor(model) {
     // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
     // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
     const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)

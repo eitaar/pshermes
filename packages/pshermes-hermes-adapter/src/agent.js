@@ -54,7 +54,12 @@ export async function mountAgent(ctx, config, deps) {
         // A selection that landed with this message has to finish switching before the turn starts;
         // both runtimes refuse a submit while they are changing route.
         const awaited = switching
-        await awaited
+        // A refused switch is a pre-dispatch refusal: the message must stay replayable, not vanish.
+        if (awaited) await awaited.catch(cause => {
+          const refusal = cause instanceof Error ? cause : new Error(String(cause))
+          refusal.notDispatched = true
+          throw refusal
+        })
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
         // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself
@@ -127,19 +132,20 @@ export async function mountAgent(ctx, config, deps) {
         if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return
         const next = { provider: selection.provider, model: selection.model,
           ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
-        const previous = recordedSelection()
-        if (sameSelection(previous, next)) return
+        if (sameSelection(recordedSelection(), next)) return
         session.append('model/selection', next)
-        const route = config.modelRoute
-        // An omitted effort means "keep the running one", so only an explicit change re-routes.
-        const effortChanged = next.reasoningEffort !== undefined && next.reasoningEffort !== route?.reasoningEffort
-        if (!route?.provider || (next.model === route.model && !effortChanged)) return
+        if (!config.modelRoute?.provider) return
         // Consecutive selections queue behind the running switch: both runtimes refuse a second
         // setModel while the first is still changing route.
         const chained = (switching ?? Promise.resolve()).catch(() => {}).then(async () => {
+          // Decided here, not at enqueue time: an earlier switch in this chain moves the route, and
+          // only the route at execution time says whether this selection still changes anything.
+          const route = config.modelRoute
+          const effortChanged = next.reasoningEffort !== undefined && next.reasoningEffort !== route?.reasoningEffort
+          if (next.model === route?.model && !effortChanged) return
           // Hermes speaks one protocol per provider row, so the target model - not the route being
           // replaced - decides which row the switch names.
-          const provider = await deps.nativeProviderFor?.(next.model) ?? route.provider
+          const provider = await deps.nativeProviderFor?.(next.model) ?? route?.provider
           return runtime.setModel?.({ model: next.model, provider,
             ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) })
         })
@@ -149,8 +155,10 @@ export async function mountAgent(ctx, config, deps) {
           if (!sameSelection(recordedSelection(), next)) return
           // The native route did not change, so the recording must not claim it did; a retry then
           // differs from the recorded route again instead of being deduplicated away.
-          session.append('model/selection', previous
-            ?? { provider: next.provider, model: route.model, ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }) })
+          const confirmed = config.modelRoute
+          session.append('model/selection', confirmed
+            ? { provider: next.provider, model: confirmed.model, ...(confirmed.reasoningEffort === undefined ? {} : { reasoningEffort: confirmed.reasoningEffort }) }
+            : next)
           dispatch.emit('agent/error', { error })
         }).finally(() => { if (switching === chained) switching = undefined })
       },
