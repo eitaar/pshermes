@@ -1,20 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createRequire } from 'node:module'
 import { parse, parseDocument, stringify } from 'yaml'
 import { prepareModelConfiguration, publishModelConfiguration, environment } from '../src/model-configuration.js'
 import { validateRegistry } from '../src/model-registry.js'
-import { validateNativeConfiguration } from '../src/native-model-validation.js'
 import { apply } from '../src/index.js'
 import { startPi } from '../src/pi-rpc.js'
 import { randomUUID } from 'node:crypto'
-import * as defaultBridge from '../src/managed-default-bridge.js'
-import * as defaultService from '../src/managed-default.js'
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'pshermes-models-'))
@@ -76,14 +71,10 @@ test('complete preflight prepares valid native files without publishing or leaki
   // A declared model still contributes the capability the catalog cannot state.
   assert.equal(hermes.model.context_length, 64000)
   assert.deepEqual(hermes.tools, { keep: true })
-  const dsh = parse(output(plan, 'cordis.patch.yml'))
-  assert.equal(dsh.find(row => row.id === 'pshermes-hermes-adapter').config.customSetting, 'preserve')
-  assert.equal(dsh.find(row => row.id === 'llm-pi-ai').config.providers.example, undefined)
-  assert.equal(dsh.find(row => row.id === 'agent-default-model').config.model, 'example/basic')
-  for (const id of ['pshermes-managed-default-bridge', 'pshermes-managed-default']) {
-    assert(dsh.some(patch => patch.insert?.some(entry => entry.id === id)), 'new native plugins require insert patches')
-  }
-  assert.match(output(plan, 'cordis.patch.yml'), /unrelated comment/)
+  // dsh owns its own configuration now: the projection writes no profile patch at all, so the
+  // owner's comment, rows and expressions are never touched.
+  assert.equal(plan.targets.dsh, undefined)
+  assert.equal(plan.writes.some(write => write.file === f.dsh), false)
   for (const write of plan.writes.filter(write => !write.file.endsWith('.env'))) assert.doesNotMatch(write.content, /canonical-test-secret|old-key|local-inference-key/)
   assert.equal(environment(output(plan, join('pi', '.env')), 'test').UNMANAGED, 'pi-only')
   // The loopback holds every upstream secret: one inference key is the only value written out.
@@ -142,7 +133,7 @@ test('exact provider reasoning maps omit unmapped efforts instead of inventing a
   const pi = JSON.parse(output(plan, 'models.json'))
   assert.deepEqual(pi.providers.pshermes.models, [{ id: 'example/basic' }])
   assert.equal(JSON.parse(output(plan, 'settings.json')).defaultThinkingLevel, 'low')
-  assert.equal(parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'llm-pi-ai').config.providers.example, undefined)
+  assert.equal(plan.writes.some(write => write.file === f.dsh), false, 'the dsh profile is never rewritten')
 })
 
 const badEdits = [
@@ -209,7 +200,6 @@ test('malformed YAML/dotenv and native files are redacted and never replaced wit
   await publishModelConfiguration(await prepareModelConfiguration(f.directory))
   for (const [file, content] of [[join(f.directory, 'models.yml'), 'providers: [do-not-log-secret'],
     [join(f.directory, 'models.yml'), 'version: 1\nversion: 2\n'],
-    [f.dsh, '- id: pshermes-hermes-adapter\n  disabled: !!js true\n  config: {sessionId: session-test}\n'],
     [join(f.directory, '.env'), 'EXAMPLE_API_KEY=do-not-log-secret\nEXAMPLE_API_KEY=second'],
     [join(f.pi, 'models.json'), '{do-not-log-secret']]) {
     const original = await readFile(file, 'utf8')
@@ -262,7 +252,7 @@ test('adapter reports a central defect through the dashboard and registers no ma
 test('published native configuration references secrets by name and never inlines them', async t => {
   const f = await fixture(t)
   const plan = await prepareModelConfiguration(f.directory)
-  const nativeConfigs = [output(plan, 'cordis.patch.yml'), output(plan, 'models.json'), output(plan, 'config.yaml')]
+  const nativeConfigs = [output(plan, 'models.json'), output(plan, 'config.yaml')]
   for (const content of nativeConfigs) {
     assert.doesNotMatch(content, /canonical-test-secret|local-inference-key/, 'a native config file must reference the key, not embed it')
   }
@@ -270,50 +260,17 @@ test('published native configuration references secrets by name and never inline
   // valued only in the .env its launcher reads.
   assert.match(output(plan, 'models.json'), /\$LOCAL_INFERENCE/)
   assert.deepEqual(plan.environments.dsh, { LOCAL_INFERENCE: 'local-inference-key' })
-  assert.match(output(plan, join('generated', 'dsh.env')), /LOCAL_INFERENCE='?local-inference-key'?/)
-  assert.doesNotMatch(output(plan, join('generated', 'dsh.env')), /EXAMPLE_API_KEY/)
+  // The generated dsh env file went with the projection it fed, and nothing reads it any more.
+  assert.equal(plan.writes.some(write => write.file.includes('dsh.env')), false)
   await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
-})
-
-test('native Pi and dsh schemas accept generated configuration without inference', { skip: !process.env.PSHERMES_DSH_ENTRY }, async t => {
-  const f = await fixture(t)
-  const plan = await prepareModelConfiguration(f.directory)
-  // The dashboard's first-publish precondition, run on exactly this plan; it reads, never writes.
-  await validateNativeConfiguration(plan, process.env.PSHERMES_DSH_ENTRY)
-  await assert.rejects(readFile(join(f.directory, '.pshermes-model-ownership.json')), { code: 'ENOENT' })
-})
-
-test('installed dsh composition contains both default services, including repair of old update-only rows', {
-  skip: !process.env.PSHERMES_DSH_ENTRY, timeout: 60000,
-}, async t => {
-  const f = await fixture(t)
-  await writeFile(f.dsh, `${await readFile(f.dsh, 'utf8')}- id: pshermes-managed-default-bridge\n  name: "@pshermes/hermes-adapter/managed-default-bridge"\n- id: pshermes-managed-default\n  name: "@pshermes/hermes-adapter/managed-default"\n`)
-  const profile = dirname(f.dsh)
-  await writeFile(join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-test', private: true,
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@pshermes/hermes-adapter'] } } }))
-  await mkdir(join(profile, 'node_modules/@pshermes'), { recursive: true })
-  await symlink(join(dirname(dirname(process.env.PSHERMES_DSH_ENTRY)), 'node_modules/@deepseek-ai'), join(profile, 'node_modules/@deepseek-ai'), 'junction')
-  await symlink(fileURLToPath(new URL('../', import.meta.url)), join(profile, 'node_modules/@pshermes/hermes-adapter'), 'junction')
-  const plan = await prepareModelConfiguration(f.directory)
-  await writeFile(f.dsh, output(plan, 'cordis.patch.yml'))
-  const dump = spawnSync(process.execPath, [process.env.PSHERMES_DSH_ENTRY, '--profile', 'test', '--dump-config'], {
-    env: { ...process.env, ...f.env }, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024,
-  })
-  assert.equal(dump.status, 0, dump.stderr)
-  const entries = parse(dump.stdout, { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: value => value }] })
-  for (const id of ['pshermes-managed-default-bridge', 'pshermes-managed-default']) assert.equal(entries.filter(entry => entry.id === id).length, 1)
 })
 
 test('native YAML expressions and comments survive updates in managed rows', async t => {
   const f = await fixture(t)
   await writeFile(f.dsh, `- id: llm-pi-ai\n  config:\n    providers:\n      example:\n        api: !!js openai-completions\n        timeoutMs: !!js "ctx.get('timeout')"\n        models:\n          - id: basic\n            headers: {X-Extra: !!js "ctx.get('header')"}\n- id: pshermes-hermes-adapter\n  config:\n    sessionId: session-test\n    localProviderDirectory: ${JSON.stringify(f.directory)}\n    cwd: !!js "ctx.get('cwd')"\n- id: agent-default-model\n  config:\n    provider: !!js example\n    model: !!js basic\n`)
   const plan = await prepareModelConfiguration(f.directory)
-  const native = output(plan, 'cordis.patch.yml')
-  assert.equal((native.match(/!!js/g) ?? []).length, 4)
-  assert.match(native, /ctx.get\('timeout'\)/)
-  // Owner expressions survive untouched; a managed value is a literal even where one stood.
-  assert.match(native, /provider: pshermes/)
-  assert.doesNotMatch(native, /provider: !!js/)
+  // The owner's !!js expressions live in the dsh patch, which pshermes no longer writes at all.
+  assert.equal(plan.writes.some(write => write.file === f.dsh), false)
   await publishModelConfiguration(plan)
   assert.equal((await prepareModelConfiguration(f.directory)).writes.every(write => write.content === write.before), true)
 })
@@ -336,30 +293,6 @@ test('real Pi starts on the projected loopback row and default without inference
     assert.equal(state.thinkingLevel, 'off')
     assert.equal(state.isStreaming, false)
   } finally { await pi.closeAndWait() }
-})
-
-test('installed Cordis resolves the isolated native default through the root read-only service', {
-  skip: !process.env.PSHERMES_DSH_ENTRY,
-}, async () => {
-  const require = createRequire(process.env.PSHERMES_DSH_ENTRY)
-  const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')))
-  const ctx = new Context()
-  const realm = ctx.isolate('agentDefaultModel')
-  let saves = 0
-  const original = realm.plugin({ name: 'fixture-native-default', apply(scoped) {
-    scoped.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'example', model: 'basic' }), async saveSelection() { saves++ } })
-  } })
-  await original.await()
-  const bridge = realm.plugin(defaultBridge)
-  await bridge.await()
-  const service = ctx.plugin(defaultService)
-  await service.await()
-  try {
-    assert.deepEqual(ctx.agentDefaultModel.currentSelection(), { provider: 'example', model: 'basic' })
-    await ctx.agentDefaultModel.saveSelection({ provider: 'other', model: 'other' })
-    assert.equal(saves, 0)
-    assert.equal(realm.agentDefaultModel === ctx.agentDefaultModel, false)
-  } finally { await service.dispose(); await bridge.dispose(); await original.dispose() }
 })
 
 test('Hermes native provider normalizer accepts generated custom namespace and API-key reference without inference', {
@@ -437,13 +370,9 @@ test('a loopback install may declare no models and serve its defaults from the l
 
   // dsh is the exception: registerLocalSender serves its models through a registered adapter, so
   // no loopback provider row is written and a previously projected one is withdrawn.
-  const dsh = parse(output(plan, 'cordis.patch.yml'))
-  const providers = dsh.find(row => row.id === 'llm-pi-ai').config.providers ?? {}
-  assert.deepEqual(Object.keys(providers).filter(id => id.startsWith('pshermes')), [])
-  // The default names the collection the catalog publishes the model in: an API-key offering is
-  // served under its connection-scoped provider, not the SIWC one.
-  assert.deepEqual(dsh.find(row => row.id === 'agent-default-model').config,
-    { provider: 'pshermes-work', model: 'work/a' })
+  // dsh is the exception: registerLocalSender serves its models through a registered adapter, and
+  // pshermes no longer writes its profile, so there is no projected row to withdraw either.
+  assert.equal(plan.writes.some(write => write.file === f.dsh), false)
 
   // The route is recognised without a single projected pshermes model entry.
   assert.equal(plan.localDsh?.directory, f.directory)
@@ -512,8 +441,7 @@ test('a declared ChatGPT route projects no native reference to the managed acces
   // Each harness is served by the loopback row alone, whatever the registry declares upstream.
   assert.deepEqual(Object.keys(JSON.parse(output(plan, 'models.json')).providers).sort(), ['local', 'pshermes'])
   assert.deepEqual(Object.keys(parse(output(plan, 'config.yaml')).providers).sort(), ['local', 'pshermes', 'pshermes-chat'])
-  assert.deepEqual(parse(output(plan, 'cordis.patch.yml')).find(row => row.id === 'agent-default-model').config,
-    { provider: 'pshermes', model: 'openai/sol' })
+  assert.equal(plan.writes.some(write => write.file === f.dsh), false)
   // The declaration is what carries capabilities into dsh's live catalog, so it must travel even
   // though it names the upstream provider rather than the loopback row.
   assert.ok(plan.localDsh.entries.some(entry => entry.id === 'openai/sol'),

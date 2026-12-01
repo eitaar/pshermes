@@ -5,9 +5,7 @@ import { openOsBrowser } from './open-browser.js'
 import { discoverBackend } from './backend.js'
 import { applyRunningError, applyBusyError } from './apply-engine.js'
 import { prepareModelConfiguration, publishModelConfiguration, inspectRegistry } from './model-configuration.js'
-import { validateNativeConfiguration } from './native-model-validation.js'
-import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders, foreignProfileRefusal,
-  sameLocation } from './readiness.js'
+import { absoluteDirectoryDefect, liveHermesHome, referencedChatgptProviders, sameLocation } from './readiness.js'
 
 const shape = (input, keys) => input !== null && typeof input === 'object' && !Array.isArray(input)
   && Object.keys(input).every(key => keys.includes(key))
@@ -20,8 +18,6 @@ const setupCopies = {
   signIn: 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。',
   hermesRunning: 'Hermes is already running; stop it explicitly before generating configuration.',
   defect: 'Configuration cannot be prepared. Check models.yml and .env, then try again.',
-  // Refused by the live apply too, so both routes name the same condition with the same words.
-  foreignProfile: foreignProfileRefusal,
   foreignHermesHome: 'The Hermes directory is not this machine\'s Hermes home; no second installation may be configured.',
   publication: 'Configuration publication did not complete; inspect the native files before retrying.',
 }
@@ -34,8 +30,8 @@ function display(status) {
       ({ id, label, pending, connected, remoteRevocation })) }
 }
 
-export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' }, dshEntry, liveLocations, localProviderDirectory }, {
-  createAuth = createCentralAuth, openBrowser = openOsBrowser, discover = discoverBackend, validateNative,
+export function installDashboardService(ctx, { directory, applyEngine, ready = { state: 'active' }, liveLocations, localProviderDirectory }, {
+  createAuth = createCentralAuth, openBrowser = openOsBrowser, discover = discoverBackend,
 } = {}) {
   const respond = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
   // A relative location names a different directory per working directory, so it must never be
@@ -108,16 +104,10 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
     }),
   }), `pshermes-dashboard.auth-${operation}`)
 
-  // The CLI's fail-fast preflight, moved where the first publication now happens. `dshEntry` is
-  // the Host's own entry (`host-modules.js` resolves dsh modules from the same root); without one
-  // the native schema check cannot run and publication is refused.
-  const validateNativeConfigurationOrFail = validateNative ?? (target => validateNativeConfiguration(target, dshEntry))
-  // F4: the CLI startup checked that the projection targets THIS profile and THIS Hermes home; the
-  // route must keep that check, or a first publish could configure a second installation.
+  // F4: the CLI startup checked that the projection targets THIS Hermes home; the route keeps that
+  // check, or a first publish could configure a second installation. dsh is no longer a target.
   const setupLocations = liveLocations ?? {}
   const foreignLocation = plan => {
-    const dsh = setupLocations.profilePatch
-    if (dsh !== undefined && !sameLocation(plan.registry.runtimes.dsh.configFile, dsh)) return setupCopies.foreignProfile
     const hermes = setupLocations.hermesHome ?? liveHermesHome()
     if (!sameLocation(plan.registry.runtimes.hermes.directory, hermes)) return setupCopies.foreignHermesHome
     return undefined
@@ -132,9 +122,8 @@ export function installDashboardService(ctx, { directory, applyEngine, ready = {
       if ((await auth.status()).state !== 'stored') return respond({ error: setupCopies.signIn }, 409)
     }
     if (await discover()) return respond({ error: setupCopies.hermesRunning }, 409)
-    try { await validateNativeConfigurationOrFail(plan) } catch (error) { return respond({ error: defectCopy(error) }, 409) }
     try { await publishModelConfiguration(plan) } catch { return respond({ error: setupCopies.publication }, 500) }
-    return respond({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' },
+    return respond({ ok: true, perRuntime: { hermes: 'applied', pi: 'applied-at-next-spawn' },
       hostRestartRequired: true })
   }
   const publishSetup = async () => {

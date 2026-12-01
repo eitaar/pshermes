@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import { join, resolve, dirname } from 'node:path'
+import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { authError } from '@pshermes/provider/central-auth-store'
 import { installDashboardService } from '../src/dashboard-service.js'
-import { createApplyEngine, firstPublishError } from '../src/apply-engine.js'
-import { prepareModelConfiguration, runtimeTargets } from '../src/model-configuration.js'
+import { createApplyEngine } from '../src/apply-engine.js'
+import { prepareModelConfiguration } from '../src/model-configuration.js'
 import { openOsBrowser } from '../src/open-browser.js'
 import { dashboard, routeMethods, routes, fixture } from '../fixtures/dashboard-auth.mjs'
 
@@ -160,14 +160,14 @@ const dataRegistry = () => ({ version: 1,
   models: { 'example/basic': modelDefinition },
   defaults: { hermes: 'example/basic', pi: 'example/basic', dsh: 'example/basic' },
   runtimes: { hermes: { directory: '/srv/hermes' }, pi: { directory: '/srv/pi' }, dsh: { configFile: '/srv/dsh/config.yml' } } })
-const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' } }
+const applied = { ok: true, perRuntime: { hermes: 'applied-hold-remains', pi: 'applied-at-next-spawn' } }
 
 // Fixed per-position allowlists: new fields at any depth fail, even if not named like a credential.
 function allowlistedData(body) {
   const schemas = {
     '': ['error', 'ok', 'incomplete', 'committed', 'refused', 'perRuntime', 'registryValid', 'usesChatgpt', 'auth', 'pending', 'ready', 'hostRestartRequired'],
     ready: ['state', 'defect'],
-    'incomplete[]': ['providerId', 'secretEnv'], perRuntime: ['hermes', 'pi', 'dsh'], pending: ['hermes', 'pi', 'dsh'],
+    'incomplete[]': ['providerId', 'secretEnv'], perRuntime: ['hermes', 'pi'], pending: ['hermes', 'pi', 'dsh'],
     auth: ['generation', 'active', 'state', 'registrations'],
     'auth.registrations[]': ['id', 'label', 'pending', 'connected', 'remoteRevocation'],
   }
@@ -265,7 +265,7 @@ async function setupFixture(t, { registry, ready = { state: 'uninitialized' }, d
       liveLocations: typeof liveLocations === 'function' ? liveLocations(f.directory) : liveLocations
         ?? { profilePatch: join(f.directory, 'dsh.yml'), hermesHome: join(f.directory, 'hermes') } },
     { createAuth: f.createAuth, openBrowser: async () => {},
-      discover: async () => undefined, validateNative: async () => {}, ...deps })
+      discover: async () => undefined, ...deps })
   const request = async (path, input = {}, status = 200) => {
     const route = registered.get(`${dashboard}${path}`)
     if (route === undefined) return { status: 404, body: undefined }
@@ -293,10 +293,9 @@ async function assertUnwritten(f, label) {
   assert.deepEqual(await nativeBytes(f.directory), f.unprojected, label)
 }
 
-const setupPerRuntime = { hermes: 'applied', pi: 'applied-at-next-spawn', dsh: 'pending-host-restart' }
+const setupPerRuntime = { hermes: 'applied', pi: 'applied-at-next-spawn' }
 const setupSignIn = 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。'
 const setupBusy = 'Managed runtimes must be idle before applying configuration'
-const setupForeignProfile = 'The dsh configuration file does not belong to this running profile; publish from the profile that serves this dashboard.'
 const setupForeignHermesHome = 'The Hermes directory is not this machine\'s Hermes home; no second installation may be configured.'
 
 test('dashboard setup publish writes the first configuration inside one serialized writer', async t => {
@@ -340,24 +339,6 @@ test('dashboard setup publish reports a preparable defect without writing anythi
   await assertUnwritten(f, 'a preparable defect writes nothing')
 })
 
-test('dashboard setup publish refuses when the native schema check fails', async t => {
-  const f = await setupFixture(t, { deps: { validateNative: async () => {
-    throw new Error('Model configuration: native.pi: generated models fail native schema validation') } } })
-  const refused = await f.request('setup/publish', {}, 409)
-  assert.deepEqual(refused.body, { error: 'Model configuration: native.pi: generated models fail native schema validation' })
-  await assertUnwritten(f, 'the fail-fast check precedes publication')
-})
-
-// Fail closed: a Host with no reachable entry cannot resolve the installed dsh/Pi schemas.
-test('dashboard setup publish refuses when the native check has no Host entry to resolve from', async t => {
-  const f = await setupFixture(t, { deps: { validateNative: undefined } })
-  const refused = await f.request('setup/publish', {}, 409)
-  assert.deepEqual(refused.body, { error: 'Model configuration: native schemas: generated configuration or installed '
-    + 'Pi/dsh schema unavailable/invalid; check supported native installations (details redacted)' })
-  await assertUnwritten(f, 'an unverifiable publication writes nothing')
-})
-
-// The stale mount offers the same route: it is the state a drifted projection waits in.
 test('dashboard setup publish is reachable from the stale mount too', async t => {
   const f = await setupFixture(t, { ready: { state: 'stale' } })
   assert.deepEqual([...f.registered.keys()].sort(), [...Object.keys(routeMethods), 'setup/publish'].map(path => dashboard + path).sort())
@@ -389,17 +370,12 @@ test('dashboard setup publish honours the engine exclusivity while runtimes are 
 // a directory-prefix match would then hold Hermes for a Pi-only change.
 // F4: the CLI startup refused a projection aimed at another profile or another Hermes home. The route
 // is where the first publication now happens, so it must refuse the same two mistakes.
-test('dashboard setup publish refuses a target that is not this running profile or Hermes home', async t => {
-  const elsewhere = await setupFixture(t, { liveLocations: { profilePatch: '/elsewhere/profiles/web/cordis.patch.yml',
-    hermesHome: '/elsewhere/hermes' } })
-  const refused = await elsewhere.request('setup/publish', {}, 409)
-  assert.deepEqual(refused.body, { error: setupForeignProfile })
-  await assertUnwritten(elsewhere, 'a foreign profile target writes nothing')
-  // The profile matches but the Hermes home does not: a second installation is not configurable.
+test('dashboard setup publish refuses a Hermes target that is not this machine home', async t => {
+  // The dsh profile is no longer projected, so the Hermes home is the only foreign target left.
   const foreignHome = await setupFixture(t, { registry: base => {
     const value = setupRegistry(base)
     return { ...value, runtimes: { ...value.runtimes, hermes: { directory: join(base, 'second-hermes') } } }
-  }, liveLocations: base => ({ profilePatch: join(base, 'dsh.yml'), hermesHome: join(base, 'hermes') }) })
+  }, liveLocations: base => ({ hermesHome: join(base, 'hermes') }) })
   const homeRefused = await foreignHome.request('setup/publish', {}, 409)
   assert.deepEqual(homeRefused.body, { error: setupForeignHermesHome })
   await assertUnwritten(foreignHome, 'a second Hermes home writes nothing')
@@ -408,28 +384,6 @@ test('dashboard setup publish refuses a target that is not this running profile 
 // Final review P0: both entry points on one unpublished, stale, foreign-profile fixture. Setup knows
 // the live profile to check and refuses as foreign; apply cannot check and must refuse the first
 // publication itself. Neither entry may write the target file.
-test('dashboard setup and apply both refuse a first publication that targets a foreign profile', async t => {
-  const f = await setupFixture(t, { ready: { state: 'stale' },
-    liveLocations: { profilePatch: '/elsewhere/profiles/web/cordis.patch.yml', hermesHome: join('/elsewhere', 'hermes') } })
-  // The real engine on the same directory, so the refusal is the one apply actually produces.
-  const engine = createApplyEngine({ directory: f.directory,
-    snapshot: { current: {}, swap() {}, activate() {} },
-    deps: { isIdle: async () => true, restartHermesBackend: async () => ({ ok: true }) } })
-  const applied = await engine.requestApply()
-  assert.deepEqual(applied, { ok: false, error: firstPublishError })
-  const setup = await f.request('setup/publish', {}, 409)
-  assert.deepEqual(setup.body, { error: setupForeignProfile })
-  await assertUnwritten(f, 'neither entry publishes a first configuration to a foreign profile')
-})
-
-// One route per state: an active or unclassified mount has no first publication to offer.
-for (const state of ['active', 'validation']) test(`dashboard setup publish is absent from the ${state} mount`, async t => {
-  const f = await setupFixture(t, { ready: state === 'validation'
-    ? { state, defect: 'Model configuration: providers: invalid object or unknown field' } : { state } })
-  assert.deepEqual([...f.registered.keys()].sort(), Object.keys(routeMethods).map(path => dashboard + path).sort())
-  assert.deepEqual(await f.request('setup/publish'), { status: 404, body: undefined })
-})
-
 test('dashboard overview reports the readiness state and only a validation defect', async t => {
   const f = await dataFixture(t)
   // The fixture mounts with no explicit state, which is an applied configuration.

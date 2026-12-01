@@ -10,7 +10,7 @@ import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import { grouped } from '../src/index.js'
 import { localPickerEntry, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
-import { dshDefaultRoute, seedDshDefault } from '../src/dsh-default.js'
+import { dshDefaultRoute, repairProfilePatch, seedDshDefault } from '../src/dsh-default.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDshManagedKeys } from '../src/dsh-auth.js'
 import { readinessOf, orUndefined, referencedChatgptProviders, absoluteDirectoryDefect } from '../src/readiness.js'
@@ -33,7 +33,7 @@ async function start(t, directory, overrides = {}, config = {}, services = {}) {
   // Installed fixtures model an owner who already signed in; P1-3 classifies a missing sign-in as uninitialized.
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
-    dshDefaultRoute, seedDshDefault,
+    dshDefaultRoute, repairProfilePatch, seedDshDefault,
     localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', CHAT_ROW: '-chat', grouped, localPickerEntry, siwcName,
     allowedEfforts: () => ['off'],
     createPiRuntime: () => ({ dispose() {}, start: async () => {} }),
@@ -106,7 +106,9 @@ test('index dsh startup seeds the dsh default once through the configuration edi
 
 test('index dsh startup mounts a drifted configuration for inspection instead of failing', async t => {
   const f = await fixture(t)
-  await writeFile(f.dsh, (await readFile(f.dsh, 'utf8')).replace('model: sol', 'model: other'))
+  // dsh's patch is no longer a target, so the drift that still means something is a Pi file.
+  const piModels = join(f.directory, 'pi', 'models.json')
+  await writeFile(piModels, `${await readFile(piModels, 'utf8')} `)
   const services = []
   await start(t, f.directory, { installDashboardService: (_ctx, deps) => services.push(deps) })
   assert.deepEqual(services.map(deps => deps.ready), [{ state: 'stale' }])

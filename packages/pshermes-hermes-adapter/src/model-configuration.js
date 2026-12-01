@@ -132,37 +132,6 @@ function normalizeProviders(tree, location) {
 function arrays(tree) {
   for (const provider of Object.values(tree.providers ?? {})) if (provider.models) provider.models = Object.values(provider.models)
 }
-function row(document, id, required = false, create = true) {
-  const matches = []
-  function visit(sequence) {
-    if (!Array.isArray(sequence?.items)) defect('runtimes.dsh', 'expected native patch list')
-    for (const item of sequence.items) {
-      if (item?.get?.('id') === id) matches.push(item)
-      const inserted = item?.get?.('insert', true)
-      if (inserted) visit(inserted)
-    }
-  }
-  visit(document.contents)
-  if (matches.length > 1) defect('runtimes.dsh', 'ambiguous duplicate managed row')
-  if (!matches.length) {
-    if (required) defect('runtimes.dsh', 'adapter row with complete configuration required')
-    if (!create) return undefined
-    document.add(document.createNode({ id }))
-    return document.contents.items.at(-1)
-  }
-  return matches[0]
-}
-function insertedRow(document, id) {
-  const existing = row(document, id, false, false)
-  if (existing && !document.contents.items.includes(existing)) return existing
-  const entry = existing ?? document.createNode({ id })
-  // Repair older generated update-only rows: updates cannot add native plugins.
-  if (existing) document.contents.items.splice(document.contents.items.indexOf(existing), 1)
-  const patch = document.createNode({ insert: [] })
-  patch.get('insert', true).add(entry)
-  document.add(patch)
-  return entry
-}
 // Keep native YAML nodes (comments and !!js expressions) outside changed fields.
 function syncNode(node, value, document) {
   if (isDeepStrictEqual(node?.toJSON(), value)) return node
@@ -178,12 +147,6 @@ function syncNode(node, value, document) {
     return node
   }
   return document.createNode(value)
-}
-function configOf(entry) {
-  if (entry.has('disabled') && entry.get('disabled') !== false) defect('native.dsh', 'managed rows require a literal enabled state')
-  const value = entry.get('config', true)?.toJSON() ?? {}
-  if (!object(value)) defect('runtimes.dsh', 'managed row config must be an object')
-  return value
 }
 /**
  * The native provider row, which is the whole native write.
@@ -241,15 +204,13 @@ export async function inspectRegistry(directory) {
 }
 
 /** Every native file the projection owns, keyed by output name. */
-function nativeTargets(registry, directory) {
+function nativeTargets(registry) {
   return {
     pi: join(registry.runtimes.pi.directory, 'models.json'),
     piSettings: join(registry.runtimes.pi.directory, 'settings.json'),
     piEnv: join(registry.runtimes.pi.directory, '.env'),
     hermes: join(registry.runtimes.hermes.directory, 'config.yaml'),
     hermesEnv: join(registry.runtimes.hermes.directory, '.env'),
-    dsh: registry.runtimes.dsh.configFile,
-    dshEnv: join(directory, 'generated', 'dsh.env'),
   }
 }
 
@@ -258,7 +219,7 @@ function nativeTargets(registry, directory) {
  * path: a valid registry may nest one runtime's directory inside another's.
  */
 export const runtimeTargets = targets => ({ pi: [targets.pi, targets.piSettings, targets.piEnv],
-  hermes: [targets.hermes, targets.hermesEnv], dsh: [targets.dsh, targets.dshEnv] })
+  hermes: [targets.hermes, targets.hermesEnv] })
 
 /** Read and prepare every output before any write or service registration. */
 export async function prepareModelConfiguration(requested) {
@@ -270,9 +231,9 @@ export async function prepareModelConfiguration(requested) {
   const secretSource = await read(join(directory, '.env'), 'adjacent .env', false, true)
   const secrets = environment(secretSource, 'adjacent .env')
   const entries = validateRegistry(registry, secrets)
-  const targets = nativeTargets(registry, directory)
-  for (const harness of harnesses) {
-    const path = registry.runtimes[harness][harness === 'dsh' ? 'configFile' : 'directory']
+  const targets = nativeTargets(registry)
+  for (const harness of ['pi', 'hermes']) {
+    const path = registry.runtimes[harness].directory
     if (!isAbsolute(path)) defect(`runtimes.${harness}`, 'native locations must be absolute')
   }
   const targetPaths = Object.values(targets).map(file => resolve(file).toLowerCase())
@@ -283,32 +244,21 @@ export async function prepareModelConfiguration(requested) {
   if (saved !== undefined) {
     previous = json(saved, 'ownership')
     if (previous?.version !== 1 || !object(previous.targets) || !object(previous.paths) || !object(previous.envKeys)) defect('ownership', 'invalid manifest')
-    if (!isDeepStrictEqual(previous.targets, targets)) defect('runtimes', 'native locations changed; explicit manual migration required')
+    // The dsh patch is no longer an owned target: a manifest written by an older release names it,
+    // and that must read as the migration this change performs rather than as a moved location.
+    const { dsh: retiredDsh, ...owned } = previous.targets
+    if (retiredDsh !== undefined) previous.targets = owned
+    if (!isDeepStrictEqual(owned, targets)) defect('runtimes', 'native locations changed; explicit manual migration required')
   }
   const conflicts = new Set()
   const sources = {}
-  for (const [key, file] of Object.entries(targets)) sources[key] = await read(file, `native.${key}`, key !== 'dsh', key.endsWith('Env'))
+  for (const [key, file] of Object.entries(targets)) sources[key] = await read(file, `native.${key}`, true, key.endsWith('Env'))
   const pi = json(sources.pi ?? '{}', 'native.pi')
   const piSettings = json(sources.piSettings ?? '{}', 'native.piSettings')
   const hermesDocument = yamlDocument(sources.hermes ?? '{}', 'native.hermes')
   const hermes = hermesDocument.toJS({ maxAliasCount: 0 })
-  const dshDocument = yamlDocument(sources.dsh, 'native.dsh', true)
-  const credentialRow = row(dshDocument, 'credentials', false, false)
-  let credentialInput
-  if (credentialRow?.get('disabled') !== true) {
-    const credentialConfig = credentialRow ? configOf(credentialRow) : {}
-    const file = credentialConfig.path ?? join(credentialConfig.dshHome ?? dirname(dirname(dirname(targets.dsh))), '.credentials.yaml')
-    if (typeof file !== 'string' || !isAbsolute(file)) defect('native.dsh.credentials', 'explicit credential paths must be absolute')
-    const before = await read(file, 'native.dsh.credentials', true, true)
-    credentialInput = { file, before }
-    if (before !== undefined) {
-      const stored = yamlDocument(before, 'native.dsh.credentials').toJS({ maxAliasCount: 0 })
-      if (!object(stored) || stored.version !== 1 || (stored.refs != null && !object(stored.refs))
-        || (stored.records != null && !object(stored.records))) defect('native.dsh.credentials', 'invalid native credential store')
-    }
-  }
-  const adapter = row(dshDocument, 'pshermes-hermes-adapter', true)
-  const adapterConfig = configOf(adapter)
+  // The dsh profile is not read at all: dsh owns its own configuration, and pshermes only seeds
+  // its default once through dsh's own configuration editor.
   // The loopback route is declared by the provider, not by any of its models: an install on the
   // local provider lists connections and lets the live catalog supply the rest.
   const localProvider = registry.providers[LOOPBACK_PROVIDER]
@@ -317,11 +267,9 @@ export async function prepareModelConfiguration(requested) {
   // sender matches them by that id.
   const localEntries = entries.dsh
   let localDsh
-  if (adapterConfig.localProviderDirectory !== undefined && localProvider !== undefined) {
-    if (!LOCAL.test(localProvider.baseUrl)
-      || typeof adapterConfig.localProviderDirectory !== 'string' || !isAbsolute(adapterConfig.localProviderDirectory)
-      || adapter.getIn(['config', 'localProviderDirectory'], true)?.tag) {
-      defect('native.dsh', 'the local pshermes route requires its own loopback provider and a literal absolute localProviderDirectory')
+  if (localProvider !== undefined) {
+    if (!LOCAL.test(localProvider.baseUrl)) {
+      defect('native.dsh', 'the local pshermes route requires its own loopback provider')
     }
     // The projected rows are a Responses row plus a Chat Completions companion, and every route is
     // chosen between those two. A loopback row that speaks Chat Completions itself has no companion,
@@ -330,7 +278,9 @@ export async function prepareModelConfiguration(requested) {
       defect('providers.pshermes.api', 'the loopback row must speak openai-responses: Chat Completions is served by its pshermes-chat companion, '
         + 'so declare providers.pshermes = { baseUrl: "http://127.0.0.1:<port>/v1", api: "openai-responses", apiKeyEnv: "LOCAL_INFERENCE" }')
     }
-    localDsh = { directory: adapterConfig.localProviderDirectory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv] }
+    // The loopback listener reads the same registry directory this Host resolved, so its location is
+    // the configuration directory itself rather than a value projected into dsh's patch.
+    localDsh = { directory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv] }
     // A loopback install serves every model through its one row, under the catalog's offering id.
     // A declaration adds capabilities and efforts only, so its upstream identity must not reach a
     // catalog, a picker or a route: each of them would offer a model nothing here can run.
@@ -343,12 +293,9 @@ export async function prepareModelConfiguration(requested) {
   // per-model distribution is retired (ADR-0147), so this is a migration, not a fallback.
   if (localDsh === undefined) {
     defect('native.dsh', 'this install must declare the pshermes loopback provider: add to models.yml '
-      + `providers.pshermes = { baseUrl: "http://127.0.0.1:<port>/v1", api: "openai-responses", apiKeyEnv: "LOCAL_INFERENCE" } `
-      + `and set config.localProviderDirectory on the pshermes-hermes-adapter row to ${directory}; upstream connections `
-      + 'move to the provider configuration, and per-model entries become optional capability overrides')
+      + `providers.pshermes = { baseUrl: "http://127.0.0.1:<port>/v1", api: "openai-responses", apiKeyEnv: "LOCAL_INFERENCE" }; `
+      + 'upstream connections move to the provider configuration, and per-model entries become optional capability overrides')
   }
-  const providerRow = row(dshDocument, 'llm-pi-ai')
-  const dsh = configOf(providerRow)
   if (![pi, piSettings, hermes].every(object)) defect('native', 'native configuration roots must be objects')
   const authSource = await read(join(registry.runtimes.pi.directory, 'auth.json'), 'native.pi.auth', true, true)
   if (authSource !== undefined) {
@@ -358,7 +305,6 @@ export async function prepareModelConfiguration(requested) {
     }
   }
   normalizeProviders(pi, 'native.pi')
-  normalizeProviders(dsh, 'native.dsh')
   // Hermes reads only HERMES_HOME/skills, so a skill that lives in the shared root Pi and dsh
   // already read is invisible to Hermes' own `/name` resolution. Declaring the root keeps skill
   // expansion native: Hermes finds the skill and pshermes sends no block of its own.
@@ -372,17 +318,12 @@ export async function prepareModelConfiguration(requested) {
   const managedHermesProviders = new Set(localDsh === undefined ? [] : [LOOPBACK_PROVIDER, LOOPBACK_PROVIDER + CHAT_ROW])
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
-  for (const [harness, tree] of [['pi', pi], ['hermes', hermes], ['dsh', dsh]]) {
+  for (const [harness, tree] of [['pi', pi], ['hermes', hermes]]) {
     // Pi and Hermes cannot register a runtime adapter from the Host, so the loopback row is their
-    // one native write. dsh needs none: registerLocalSender registers the adapter instead, which is
-    // why the cutover withdraws the previously projected pshermes row rather than rewriting it.
-    const generated = harness === 'dsh' || localDsh === undefined ? []
+    // one native write. dsh needs none: registerLocalSender registers the adapter instead.
+    const generated = localDsh === undefined ? []
       : providerRowFields(localNativeProvider(harness), localProvider, harness, registry.defaults[harness])
     paths[harness] = projection(tree, generated, ownedPaths(previous.paths[harness] ?? []), `native.${harness}`, conflicts)
-  }
-  if (localDsh) {
-    if (dsh.providers?.pshermes !== undefined) defect('native.dsh', 'pshermes retains unmanaged stock provider fields; migrate them before the cutover')
-    dsh.providers ??= {}
   }
   // The default is a model name the local provider's catalog serves through its one provider row.
   // A declared entry contributes only what the catalog cannot: capabilities and effort levels.
@@ -416,28 +357,7 @@ export async function prepareModelConfiguration(requested) {
     ...(hermesDefault.capabilities === undefined ? [] : [[['model', 'context_length'], hermesDefault.capabilities.contextWindow]]),
     [['model', 'api_key'], ''], [['model', 'key_env'], hermesDefault.definition.apiKeyEnv ?? '']],
     ownedPaths(previous.paths.hermesDefault ?? []), 'native.hermes.default', conflicts)
-  const defaultRow = row(dshDocument, 'agent-default-model')
-  const defaultConfig = configOf(defaultRow)
-  defaultConfig.provider = defaults.dsh.provider
-  defaultConfig.model = defaults.dsh.model
-  delete defaultConfig.reasoningEffort
-  defaultRow.set('config', syncNode(defaultRow.get('config', true), defaultConfig, dshDocument))
-  defaultRow.setIn(['config', 'provider'], dshDocument.createNode(defaults.dsh.provider))
-  defaultRow.setIn(['config', 'model'], dshDocument.createNode(defaults.dsh.model))
-  const isolation = defaultRow.get('isolate', true)?.toJSON() ?? {}
-  if (!object(isolation)) defect('native.dsh', 'agent default isolation must be an object')
-  defaultRow.set('isolate', { ...isolation, agentDefaultModel: 'pshermesManagedDefault' })
-  const nativeDefaultBridge = insertedRow(dshDocument, 'pshermes-managed-default-bridge')
-  nativeDefaultBridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default-bridge'))
-  nativeDefaultBridge.set('isolate', { agentDefaultModel: 'pshermesManagedDefault' })
-  const bridge = insertedRow(dshDocument, 'pshermes-managed-default')
-  bridge.set('name', dshDocument.createNode('@pshermes/hermes-adapter/managed-default'))
-  configOf(bridge); configOf(nativeDefaultBridge)
-  adapter.set('config', syncNode(adapter.get('config', true), { ...adapterConfig, modelRegistryDir: directory }, dshDocument))
-  adapter.setIn(['config', 'modelRegistryDir'], dshDocument.createNode(directory))
   arrays(pi)
-  arrays(dsh)
-  providerRow.set('config', syncNode(providerRow.get('config', true), dsh, dshDocument))
   // Set only changed Hermes keys to retain comments and unrelated native nodes.
   const changedHermesKeys = new Set([...Object.keys(hermes), ...Object.keys(hermesDocument.toJS() ?? {})])
   for (const key of changedHermesKeys) {
@@ -445,10 +365,10 @@ export async function prepareModelConfiguration(requested) {
     else hermesDocument.set(key, syncNode(hermesDocument.get(key, true), hermes[key], hermesDocument))
   }
   const contents = { pi: `${JSON.stringify(pi, null, 2)}\n`, piSettings: `${JSON.stringify(piSettings, null, 2)}\n`,
-    hermes: hermesDocument.toString(), dsh: dshDocument.toString() }
+    hermes: hermesDocument.toString() }
   // Parse the emitted native syntax, not only the canonical input.
   json(contents.pi, 'generated.pi'); json(contents.piSettings, 'generated.piSettings')
-  yamlDocument(contents.hermes, 'generated.hermes'); yamlDocument(contents.dsh, 'generated.dsh', true)
+  yamlDocument(contents.hermes, 'generated.hermes')
   const environments = {}
   const envKeys = {}
   // One inference key for every harness, carried by the provider row rather than by any model:
@@ -461,13 +381,16 @@ export async function prepareModelConfiguration(requested) {
     envKeys[harness] = Object.keys(environments[harness])
     const nativeEnvironment = environment(sources[`${harness}Env`] ?? '', `native.${harness}.env`)
     if (Object.entries(environments[harness]).some(([key, value]) => nativeEnvironment[key] !== undefined && nativeEnvironment[key] !== value)) conflicts.add(`native.${harness}.env`)
-    contents[`${harness}Env`] = mergeEnvironment(sources[`${harness}Env`] ?? '', environments[harness], oldKeys, `native.${harness}.env`)
+    // dsh keeps no projected env file: its loopback key is answered through the credentials seam.
+    if (targets[`${harness}Env`] !== undefined) {
+      contents[`${harness}Env`] = mergeEnvironment(sources[`${harness}Env`] ?? '', environments[harness], oldKeys, `native.${harness}.env`)
+    }
   }
   const writes = Object.entries(contents).map(([key, content]) => ({ file: targets[key], content, before: sources[key] }))
   writes.push({ file: join(directory, ownershipName), content: `${JSON.stringify({ version: 1, targets, paths, envKeys }, null, 2)}\n`, before: saved })
   return { registry, savedDefaults: { ...(savedRegistry?.defaults ?? {}) }, entries, environments, writes, targets, localDsh, conflicts: [...conflicts], directory,
     inputs: [{ file: registryFile, before: registrySource }, { file: join(directory, '.env'), before: secretSource },
-      { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }, ...(credentialInput ? [credentialInput] : [])],
+      { file: join(registry.runtimes.pi.directory, 'auth.json'), before: authSource }],
   }
 }
 

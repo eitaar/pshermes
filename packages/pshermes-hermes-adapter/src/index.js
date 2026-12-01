@@ -13,7 +13,7 @@ import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
 import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
-import { dshDefaultRoute, seedDshDefault } from './dsh-default.js'
+import { dshDefaultRoute, repairProfilePatch, seedDshDefault } from './dsh-default.js'
 import { localPickerEntry, ownedGroup, ownedGroupName, isPlanModel } from '@pshermes/provider/local-model-capabilities'
 import { CHAT_ROW } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
@@ -28,8 +28,7 @@ export { allowedEfforts } from './configuration-snapshot.js'
 import { installDshManagedKeys } from './dsh-auth.js'
 import { registerHermesModelRoutes } from './hermes-model-routes.js'
 import { openStartupLock } from './startup-lock.js'
-import { defaultModelRegistryDir, readinessOf, orUndefined,
-  sameLocation } from './readiness.js'
+import { defaultModelRegistryDir, readinessOf, orUndefined } from './readiness.js'
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
@@ -76,22 +75,33 @@ export async function apply(ctx, initialConfig = {}) {
   // the setup route's native schema preflight needs the same root.
   const dshEntry = process.argv[1]
   // F4: dsh's profile boot provides `profileContext` (`patchPath` = this profile's cordis.patch.yml)
-  // before any entry mounts, so the first publish can compare against the profile actually running.
-  // A Host not booted from a profile has no live identity to compare, so the check is skipped there.
+  // before any entry mounts; a Host not booted from a profile has no live identity and skips this.
   const liveLocations = { profilePatch: ctx.get?.('profileContext')?.patchPath }
+  // Once: a profile written by an older release still carries the retired bridge rows and the
+  // isolate key, which would leave dsh without its default service now that the modules are gone.
+  if (liveLocations.profilePatch !== undefined) {
+    try {
+      const retired = await repairProfilePatch({ patchPath: liveLocations.profilePatch })
+      if (retired.length) ctx.logger?.('pshermes')?.info?.('%s', `retired ${[...new Set(retired)].join(', ')} from the dsh profile`)
+    } catch (error) {
+      // A profile this Host cannot write stays as the owner wrote it: nothing is removed halfway.
+      ctx.logger?.('pshermes')?.warn?.('dsh profile repair skipped: %s', error?.message ?? 'unknown')
+    }
+  }
   const localDsh = readiness.state === 'active' ? prepared?.localDsh : undefined
   const { localProviderDirectory } = initialConfig
   // Hermes has no per-child channel; its live listing is provider-scoped and verified once, then
   // shared by every owned view. The inference key is the same local key the projection publishes.
   const hermesLocal = createHermesLocalModels({ directory: localDsh?.directory,
     inferenceKey: localDsh?.inferenceKey, log: message => ctx.logger?.('pshermes')?.warn?.('%s', message) })
-  if (localDsh && (localProviderDirectory !== localDsh.directory || (liveLocations.profilePatch
-    && !sameLocation(liveLocations.profilePatch, prepared.targets.dsh)))) throw new Error('Local provider cutover requires its published Host profile')
+  // dsh's profile patch is no longer a projection target, so the cutover only checks that the
+  // loopback this Host serves is the one the registry declares.
+  if (localDsh && localProviderDirectory !== localDsh.directory) throw new Error('Local provider cutover requires its published Host profile')
   if (!localDsh && localProviderDirectory !== undefined) installProviderHostRoutes(ctx, localProviderDirectory)
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in and initialization start here, so the dashboard is the one service
     // that exists before a configuration is applied; model routes and admissions wait for it.
-    installDashboardService(ctx, { directory: registryDirectory, ready, dshEntry, liveLocations, localProviderDirectory })
+    installDashboardService(ctx, { directory: registryDirectory, ready, liveLocations, localProviderDirectory })
     return
   }
   // Declared before any listener consults it: a stream or apply arriving mid-mount must read
@@ -152,7 +162,7 @@ export async function apply(ctx, initialConfig = {}) {
       } catch { return false }
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
-  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, dshEntry, liveLocations, localProviderDirectory: config.localProviderDirectory })
+  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, liveLocations, localProviderDirectory: config.localProviderDirectory })
   // The managed route uses a native provider row in the user's own home and ambient environment.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
