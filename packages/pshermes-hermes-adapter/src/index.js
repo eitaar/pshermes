@@ -192,7 +192,8 @@ export async function apply(ctx, initialConfig = {}) {
     // must keep working when that registration is missing or revoked.
     // The managed credential follows the route: a conversation that switches to an API-key
     // provider must stop depending on the ChatGPT admission gate.
-    const authenticationDeps = { ...deps, nativeSkillResolution: true }
+    const authenticationDeps = { ...deps, nativeSkillResolution: true, nativeProviderFor,
+      effortsFor: model => allowedEfforts(snapshot.current.entriesFor('hermes')?.find(entry => entry.model === model), 'hermes') }
     const handle = await mountAgent(ctx, { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'hermes') }, authenticationDeps)
     handles.set(options.sessionId, handle)
     return handle
@@ -226,15 +227,16 @@ export async function apply(ctx, initialConfig = {}) {
       : !(row?.siwc === true || isPlanModel(model))
     return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
   }
+  // Hoisted: the configured-session mount above can run before this line during apply().
+  async function nativeProviderFor(model) {
+    // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
+    // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
+    const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)
+    const row = rows?.find(entry => (entry.id ?? entry) === model)
+    return row === undefined ? hermesNamespace() : hermesNativeRow(model, row)
+  }
   await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),
-    isLocal: () => snapshot.current.local,
-    nativeProviderFor: async model => {
-      // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
-      // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
-      const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)
-      const row = rows?.find(entry => (entry.id ?? entry) === model)
-      return row === undefined ? hermesNamespace() : hermesNativeRow(model, row)
-    },
+    isLocal: () => snapshot.current.local, nativeProviderFor,
     // The Hermes picker serves a provider-scoped live catalog: every owned view shares it, and
     // merged rows reuse the applied local entry's native provider (custom:<namespace>), never a
     // bare registry id. An unverified listing leaves the applied rows unchanged.
@@ -256,6 +258,9 @@ export async function apply(ctx, initialConfig = {}) {
     readSettings: id => ctx.sessions.get(id) ? handles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? handles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.setModel(selection) : undefined,
+    // A model or effort changed through this harness endpoint moved no dsh selection, so dsh would
+    // keep reporting the previous model; the endpoint records what it actually applied.
+    recordSelection: (id, selection) => ctx.sessions.get(id) ? handles.get(id)?.recordSelection(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? handles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
@@ -293,13 +298,15 @@ export async function apply(ctx, initialConfig = {}) {
         },
       }
       const handle = await mountAgent(ctx, piOptions,
-        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi })
+        { mappings: piMappings, createRuntime: createPiRuntime, lazyStart: true, label: 'Pi', applyEngine, pendingChildren, inheritedPending: inheritedPi,
+          effortsFor: model => allowedEfforts(snapshot.current.entriesFor('pi')?.find(entry => entry.model === model), 'pi') })
       piHandles.set(options.sessionId, handle)
       return handle
     },
     readSettings: id => ctx.sessions.get(id) ? piHandles.get(id)?.readSettings() : undefined,
     setReasoning: (id, effort, levels) => ctx.sessions.get(id) ? piHandles.get(id)?.setReasoning(effort, levels) : undefined,
     setModel: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.setModel(selection) : undefined,
+    recordSelection: (id, selection) => ctx.sessions.get(id) ? piHandles.get(id)?.recordSelection(selection) : undefined,
     discard: id => ctx.sessions.get(id) ? piHandles.get(id)?.discard?.() : undefined,
     compact: id => ctx.sessions.get(id) ? piHandles.get(id)?.compact?.() : undefined,
     respondUI: async (id, input) => {

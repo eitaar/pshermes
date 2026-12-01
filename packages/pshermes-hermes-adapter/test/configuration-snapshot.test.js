@@ -51,12 +51,13 @@ for (const modelRoute of [false, '', 0]) {
     const mountSource = source.match(/const mount = (async options => \{[\s\S]*?\n  \})/)
     assert.ok(mountSource, 'index.js must define the Hermes mount closure')
     const mount = new Function('snapshot', 'ctx', 'deps', 'authority', 'handles', 'mountAgent', 'allowedEfforts',
-      'localNativeProvider', 'CHAT_ROW',
+      'localNativeProvider', 'CHAT_ROW', 'nativeProviderFor',
       `return (${mountSource[1]})`)(snapshot, {}, {}, undefined, new Map(), async (_ctx, options) => options,
       (selected, harness) => {
         assert.equal(selected, prepared.entries.hermes[0], 'select the registry default entry')
         return allowedEfforts(selected, harness)
-      }, value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', '-chat')
+      }, value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', '-chat',
+      async () => 'custom:pshermes')
     const mounted = await mount({ sessionId: 'falsy-route', modelRoute })
     assert.deepEqual(mounted.efforts, ['none', 'high'])
     assert.equal(mounted.modelRoute, modelRoute, 'do not rewrite the caller route')
@@ -104,4 +105,12 @@ test('configuration without a matching default returns undefined', () => {
   const prepared = configuration('A')
   prepared.registry.defaults.hermes = 'missing'
   assert.equal(createConfigurationSnapshot(prepared).current.defaultEntryFor('hermes'), undefined)
+})
+
+// apply() mounts a configured session before it reaches the resolver's line, so only a hoisted
+// declaration is safe there; a const arrow threw ReferenceError for that very path.
+test('the Hermes native provider resolver is hoisted above the configured-session mount', async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.ok(source.includes('const handle = await mount('), 'a configured session is mounted during apply')
+  assert.match(source, /async function nativeProviderFor\(/u)
 })

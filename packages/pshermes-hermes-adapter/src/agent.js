@@ -22,6 +22,8 @@ export async function mountAgent(ctx, config, deps) {
   const inbox = createInbox({ session, label,
     read: () => ctx.sessionProjections.snapshot(session, ['inbox']).values.inbox?.['next-turn'] })
   let idle = Promise.resolve()
+  // One native model switch at a time: a turn must not start while the route is still changing.
+  let switching
   let disposed = false
   let wakeAfterMaintenance = false
   let cancellation
@@ -49,6 +51,17 @@ export async function mountAgent(ctx, config, deps) {
     // the native pre-step hook that normally does this never runs here.
     idle = Promise.resolve()
       .then(async () => {
+        // A selection that landed with this message has to finish switching before the turn starts;
+        // both runtimes refuse a submit while they are changing route.
+        // Re-read the chain after every settle: a selection queued while this waited owns the route now.
+        for (let awaited = switching; awaited !== undefined; awaited = switching) {
+          // A refused switch is a pre-dispatch refusal: the message must stay replayable, not vanish.
+          await awaited.catch(cause => {
+            const refusal = cause instanceof Error ? cause : new Error(String(cause))
+            refusal.notDispatched = true
+            throw refusal
+          })
+        }
         const skillDeps = { cwd: session.header?.cwd }
         if (deps.skill) skillDeps.skill = deps.skill
         // Pi needs pshermes to render the skill body; Hermes resolves a leading `/name` itself
@@ -99,10 +112,79 @@ export async function mountAgent(ctx, config, deps) {
         dispatch.emit('agent/status', { status }) })
     dispatch.emit('agent/status', { status })
   }
+  // dsh keeps its picker selection in its own modelSelection projection and expects this Agent to
+  // record it there; a selection dsh never recorded cannot be sent or shown.
+  const recordedSelection = () => {
+    let value
+    try { value = ctx.sessionProjections.snapshot(session, ['modelSelection']).values.modelSelection } catch { return undefined }
+    const choice = value?.next ?? value?.lastUsed
+    return choice && typeof choice.provider === 'string' && typeof choice.model === 'string' ? choice : undefined
+  }
+  const sameSelection = (a, b) => a !== undefined && a.provider === b.provider && a.model === b.model
+    && a.reasoningEffort === b.reasoningEffort
+  // Recording without switching: a harness endpoint that already applied the change only needs dsh's
+  // selection to stop naming the previous model.
+  const recordSelection = selection => {
+    if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return
+    const next = { provider: selection.provider, model: selection.model,
+      ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
+    if (sameSelection(recordedSelection(), next)) return
+    session.append('model/selection', next)
+  }
   const agent = {
     id: session.id, session, options: {},
     // dsh validates image modality against the session's model before admission.
-    model: { current: () => config.modelRoute ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined },
+    model: {
+      current: () => recordedSelection() ?? (config.modelRoute
+        ? { provider: config.modelRoute.provider, model: config.modelRoute.model } : undefined),
+      // dsh calls select synchronously and never awaits it, so the route change is started here and
+      // a failure is reported as an Agent error instead of disappearing.
+      select(selection) {
+        if (!selection || typeof selection.provider !== 'string' || typeof selection.model !== 'string') return
+        const next = { provider: selection.provider, model: selection.model,
+          ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }) }
+        if (sameSelection(recordedSelection(), next)) return
+        recordSelection(next)
+        if (!config.modelRoute?.provider) return
+        // Consecutive selections queue behind the running switch: both runtimes refuse a second
+        // setModel while the first is still changing route.
+        const chained = (switching ?? Promise.resolve()).catch(() => {}).then(async () => {
+          // Decided here, not at enqueue time: an earlier switch in this chain moves the route, and
+          // only the route at execution time says whether this selection still changes anything.
+          const route = config.modelRoute
+          const effortChanged = next.reasoningEffort !== undefined && next.reasoningEffort !== route?.reasoningEffort
+          if (next.model === route?.model && !effortChanged) return
+          // Hermes speaks one protocol per provider row, so the target model - not the route being
+          // replaced - decides which row the switch names. Its own levels decide what effort is
+          // legal, or an effort from the replaced model would be accepted or refused by mistake.
+          const provider = await deps.nativeProviderFor?.(next.model) ?? route?.provider
+          const efforts = await deps.effortsFor?.(next.model)
+          const confirmed = await runtime.setModel?.({ model: next.model, provider,
+            ...(Array.isArray(efforts) && efforts.length ? { efforts } : {}),
+            ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }) })
+          // A harness that confirmed a different effort than requested is the truth; recording the
+          // request instead would leave dsh showing an effort the session never ran.
+          const effort = confirmed?.reasoningEffort
+          if (typeof effort === 'string' && effort !== next.reasoningEffort
+            && sameSelection(recordedSelection(), next)) {
+            recordSelection({ provider: next.provider, model: next.model, reasoningEffort: effort })
+          }
+          return confirmed
+        })
+        switching = chained
+        void chained.catch(error => {
+          // A later selection superseded this one, so its own outcome owns the recording now.
+          if (!sameSelection(recordedSelection(), next)) return
+          // The native route did not change, so the recording must not claim it did; a retry then
+          // differs from the recorded route again instead of being deduplicated away.
+          const confirmed = config.modelRoute
+          session.append('model/selection', confirmed
+            ? { provider: next.provider, model: confirmed.model, ...(confirmed.reasoningEffort === undefined ? {} : { reasoningEffort: confirmed.reasoningEffort }) }
+            : next)
+          dispatch.emit('agent/error', { error })
+        }).finally(() => { if (switching === chained) switching = undefined })
+      },
+    },
     get status() { return status === 'maintenance' ? 'idle' : status },
     // dsh renders and mutates the same durable queue this Agent will dispatch.
     inbox,
@@ -129,6 +211,8 @@ export async function mountAgent(ctx, config, deps) {
       do {
         observed = idle
         await observed
+        // A select that arrived with no turn behind it still owns the native route.
+        await switching
       } while (observed !== idle)
     },
     send(message, target, wakeup) {
@@ -249,6 +333,6 @@ export async function mountAgent(ctx, config, deps) {
     // Opening the active view starts Pi; discovery need not wait for a paid model turn.
     if (value.status === 'ready' && commandCatalog && !commandCatalog.ready) await commandCatalog.refresh()
     return value
-  }, readLocalModels: runtime.readLocalModels, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
+  }, recordSelection, readLocalModels: runtime.readLocalModels, setReasoning: runtime.setReasoning, setModel: runtime.setModel?.bind(runtime),
     discard: runtime.discard?.bind(runtime), compact: runtime.compact?.bind(runtime), respondUI: runtime.respondUI }
 }
