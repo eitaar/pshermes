@@ -1,3 +1,5 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import { isMap, isSeq, parseDocument } from 'yaml'
 import { canonicalModelId, modelIdParts } from '@pshermes/provider/model-id'
 import { localProvider as catalogProvider } from '@pshermes/provider/local-model-capabilities'
 
@@ -42,10 +44,9 @@ export const shouldSeed = ({ override } = {}) => Object.keys(override ?? {}).len
 /**
  * Seed dsh's default model once, through dsh's own configuration editor.
  *
- * dsh persists a selection through `configEditor.edit`, so the seed writes the same way any native
- * choice would: an override on the `agent-default-model` row. It never runs once the owner has an
- * override, never touches the profile patch itself, and reports instead of throwing when dsh cannot
- * be edited, so a Host still starts without a seeded default.
+ * dsh persists a selection through `configEditor.edit`, so the seed writes the way any native choice
+ * would: an override on the `agent-default-model` row. It never runs once the owner has an override,
+ * never touches the profile patch itself, and reports instead of throwing when dsh cannot be edited.
  *
  * @param editor - the `configEditor` service, absent on a Host that does not compose it.
  * @param route - the pair `dshDefaultRoute` decided, or undefined when the registry names no default.
@@ -58,4 +59,66 @@ export async function seedDshDefault({ editor, route } = {}) {
   if (row === undefined || !shouldSeed(row)) return 'kept'
   await editor.edit(row.entry, current => ({ ...current, provider: route.provider, model: route.model }))
   return 'seeded'
+}
+
+const RETIRED_ROWS = ['pshermes-managed-default', 'pshermes-managed-default-bridge']
+const RETIRED_ISOLATE = 'pshermesManagedDefault'
+
+/**
+ * Remove what the retired managed-default override left in a profile patch.
+ *
+ * Only the artefacts pshermes itself wrote are touched: the two plugin rows (top level or inside an
+ * `insert` wrapper) and the isolate key that pointed the row at the bridge. Everything else in the
+ * document, including the owner's own `agent-default-model` config, stays as authored.
+ *
+ * @param document - a parsed profile patch.
+ * @returns the same document plus the artefact names that were removed.
+ */
+export function repairManagedDefault(document) {
+  const changed = []
+  if (!isSeq(document?.contents)) return { document, changed }
+  const prune = rows => {
+    for (let index = rows.items.length - 1; index >= 0; index -= 1) {
+      const item = rows.items[index]
+      if (!isMap(item)) continue
+      const id = item.get('id')
+      if (RETIRED_ROWS.includes(id)) { rows.items.splice(index, 1); changed.push(id); continue }
+      const inserted = item.get('insert')
+      if (!isSeq(inserted)) continue
+      prune(inserted)
+      // A wrapper that carried nothing else goes with the rows it inserted.
+      if (inserted.items.length === 0) rows.items.splice(index, 1)
+    }
+  }
+  prune(document.contents)
+  for (const item of document.contents.items) {
+    if (!isMap(item) || item.get('id') !== 'agent-default-model') continue
+    const isolate = item.get('isolate')
+    if (!isMap(isolate) || isolate.get('agentDefaultModel') !== RETIRED_ISOLATE) continue
+    isolate.delete('agentDefaultModel')
+    if (isolate.items.length === 0) item.delete('isolate')
+    changed.push('isolate')
+  }
+  return { document, changed }
+}
+
+/**
+ * Repair this Host's profile patch once, and only when there is something to retire.
+ *
+ * A clean patch is read and left alone, so a restart never rewrites the owner's file or reloads the
+ * profile for nothing.
+ *
+ * @param patchPath - this profile's patch, from `profileContext`.
+ * @param read - file reader, injected by tests.
+ * @param write - file writer, injected by tests.
+ * @returns the artefact names removed, empty when the patch was already clean.
+ */
+export async function repairProfilePatch({ patchPath, read = readFile, write = writeFile }) {
+  if (typeof patchPath !== 'string' || patchPath === '') return []
+  const document = parseDocument(await read(patchPath, 'utf8'), { uniqueKeys: true, strict: true, stringKeys: true,
+    prettyErrors: false, customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: value => value }] })
+  const { changed } = repairManagedDefault(document)
+  if (changed.length === 0) return []
+  await write(patchPath, document.toString())
+  return changed
 }

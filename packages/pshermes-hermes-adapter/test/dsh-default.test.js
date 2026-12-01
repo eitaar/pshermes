@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dshDefaultRoute, seedDshDefault, shouldSeed } from '../src/dsh-default.js'
+import { parseDocument } from 'yaml'
+import { dshDefaultRoute, repairManagedDefault, repairProfilePatch, seedDshDefault, shouldSeed } from '../src/dsh-default.js'
 
 test('a declared ChatGPT default keeps the plan group, an API-key default its own group', () => {
   const registry = { providers: { pshermes: {}, openai: { auth: 'chatgpt' }, work: {} },
@@ -47,4 +48,42 @@ test('the seed runs only while the owner has never overridden the row', () => {
   assert.equal(shouldSeed({ inherited: { provider: 'deepseek-official', model: 'deepseek-flash' }, override: {} }), true)
   assert.equal(shouldSeed({ inherited: undefined, override: undefined }), true)
   assert.equal(shouldSeed({ inherited: { provider: 'pshermes', model: 'plan/org/m' }, override: { model: 'plan/org/m' } }), false)
+})
+
+test('repair removes the two rows and the isolate key, once', () => {
+  const input = parseDocument(['- id: agent-default-model', '  config:', '    provider: pshermes',
+    '  isolate:', '    agentDefaultModel: pshermesManagedDefault',
+    '- id: ms-other', '  config: {}',
+    '- insert:', '    - id: pshermes-managed-default-bridge', '      name: "@pshermes/hermes-adapter/managed-default-bridge"',
+    '    - id: pshermes-managed-default', '      name: "@pshermes/hermes-adapter/managed-default"',
+    '- id: pshermes-managed-default', '  name: "@pshermes/hermes-adapter/managed-default"',
+    '- id: pshermes-hermes-adapter', '  config: {}'].join('\n'))
+  const { document, changed } = repairManagedDefault(input)
+  assert.deepEqual([...changed].sort(),
+    ['isolate', 'pshermes-managed-default', 'pshermes-managed-default', 'pshermes-managed-default-bridge'].sort())
+  const rows = document.toJSON()
+  assert.equal(rows.some(row => row.id === 'pshermes-managed-default' || row.id === 'pshermes-managed-default-bridge'), false)
+  assert.equal(rows.some(row => (row.insert ?? []).some(nested => nested.id.startsWith('pshermes-managed-default'))), false)
+  assert.equal(rows.find(row => row.id === 'agent-default-model').isolate, undefined)
+  // Only the retired artefacts go: the owner's row and unrelated rows stay as authored.
+  assert.equal(rows.find(row => row.id === 'agent-default-model').config.provider, 'pshermes')
+  assert.ok(rows.some(row => row.id === 'ms-other'))
+  // Idempotent: a clean document reports nothing and is returned unchanged.
+  const again = repairManagedDefault(document)
+  assert.deepEqual(again.changed, [])
+  assert.equal(again.document, document)
+})
+
+test('the patch repair writes only when something was retired', async () => {
+  const writes = []
+  const dirty = ['- id: pshermes-managed-default', '  name: "@pshermes/hermes-adapter/managed-default"', ''].join('\n')
+  const read = async () => dirty
+  const write = async (_path, content) => { writes.push(content) }
+  assert.deepEqual(await repairProfilePatch({ patchPath: '/profile/cordis.patch.yml', read, write }),
+    ['pshermes-managed-default'])
+  assert.equal(writes.length, 1)
+  // A second start reads the repaired file and must not rewrite it.
+  const clean = async () => writes[0]
+  assert.deepEqual(await repairProfilePatch({ patchPath: '/profile/cordis.patch.yml', read: clean, write }), [])
+  assert.equal(writes.length, 1)
 })
