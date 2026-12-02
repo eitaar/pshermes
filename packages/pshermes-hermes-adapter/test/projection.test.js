@@ -12,6 +12,23 @@ const harness = () => {
   const projections = createProjection({ session, turn: 1, nativeSessionId: 'native', startTurn: () => {}, emit: () => {} })
   return { projections, appended }
 }
+test('only a full Hermes skill read projects its returned instructions, once', () => {
+  const { projections, appended } = harness()
+  const full = { success: true, name: 'resolved', content: 'instructions as served' }
+  for (const [id, args, result] of [['a', { name: 'alias' }, full], ['b', { name: 'alias', file_path: 'ref.md' }, full],
+    ['c', { name: 'alias' }, { ...full, success: false }], ['d', { name: 'alias' }, { success: true, status: 'unchanged' }]]) {
+    const event = { tool_id: id, name: 'skill_view', args }
+    projections.accept('tool.start', event)
+    projections.accept('tool.complete', { ...event, result, result_text: 'short preview' })
+    projections.accept('tool.complete', { ...event, result })
+  }
+  const skills = appended.filter(e => e.data.source?.kind === 'skill-invocation')
+  assert.deepEqual(skills.map(e => [e.data.source.name, e.data.content[0].text]), [['resolved', full.content]])
+  const results = appended.filter(e => e.type === 'tool/result')
+  assert.equal(results.length, 4)
+  assert.deepEqual(results.filter(e => e.data.meta?.pshermesSkillRead).map(e => e.data.message.toolCallId), ['hermes:1:a'])
+})
+
 // dsh folds both types, so a settlement is whichever the attempt actually appended: a
 // tool-only attempt has no content blocks and therefore settles as assistant/attempt.
 const settledOf = appended => appended.filter(event => event.type === 'assistant/message' || event.type === 'assistant/attempt').at(-1)

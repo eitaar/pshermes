@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
     if (typeof document !== 'undefined' && document.querySelector('style[data-pshermes-brand]') === null) {
       const style = document.createElement('style')
       style.dataset.pshermesBrand = ''
-      style.textContent = '[data-ds-dark-theme] img[data-pshermes-brand]{filter:invert(1)}'
+      style.textContent = '[data-ds-dark-theme] img[data-pshermes-brand]{filter:invert(1)} [data-approval-key^="pshermes-approval:"] p{white-space:pre-wrap;overflow-wrap:anywhere}'
       document.head.append(style)
     }
 
@@ -788,6 +788,38 @@ ${entry.model} に切り替えますか？`)
         if (!['hermes', 'pi'].includes(harness)) throw new Error('会話モードを選択してください')
         await startHarness(harness, workspaceId)
       }
+      ctx.slots.inject('conversation.composer', () => ctx.slots.register({
+        name: 'conversation.composer', id: 'pshermes-approval', priority: -1,
+        select: ({ sessionId, session, pendingInteraction: pending }) => {
+          if (!sessionId || ownedHarness(sessionId, session) !== 'hermes' || pending?.kind !== 'question' || pending.questions.length !== 1) return null
+          const item = pending.questions[0]
+          return item.id.startsWith('pshermes-approval:') && item.intent?.kind === 'approval' ? { pending, item } : null
+        },
+      }, ({ matched: { pending, item }, renderFactorySlot }) => {
+        const canAnswer = () => {
+          const state = pending.snapshot()
+          return state.channel !== 'none' && !state.closed
+        }
+        const answer = label => canAnswer() && pending.answer({ answers: [{ id: item.id, selected: [label] }] })
+        return renderFactorySlot('conversation.approval.card', {
+          requestKey: `pshermes-approval:${pending.key}`, title: item.question,
+          description: item.detail?.replace(/^(`{3,})\n([\s\S]*)\n\1$/, '$2'),
+          canAnswer, onAllow: () => answer(item.intent.approve), onReject: () => answer(item.intent.reject),
+          ...(item.intent.always ? { onAlways: () => answer(item.intent.always) } : {}),
+        })
+      }))
+      ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+        name: 'tool.call.toolview', key: 'skill_view',
+      }, ({ phase, block, callId, inspect }) => {
+        if (phase === 'result' && callId.startsWith('hermes:') && block.meta?.pshermesSkillRead === true) return null
+        // Pending, failed, older and reference-only reads retain inspectable tool evidence.
+        return jsxs('details', { children: [
+          jsx('summary', { children: ['skill_view', block.args?.name, block.isError && '失敗'].filter(Boolean).join(' · ') }),
+          jsx('pre', { children: block.call?.argsRaw ?? block.argsRaw ?? '' }),
+          ...(block.content ?? []).filter(part => part.type === 'text').map((part, index) => jsx('pre', { children: part.text }, index)),
+          inspect && jsx('button', { type: 'button', onClick: inspect, children: '詳細' }),
+        ] })
+      }))
       ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', id: 'pshermes-hermes-brand' }, HermesMark))
       ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
         name: 'sidebar.brand.name', id: 'pshermes-hermes-harness', inject: () => ({ onStart }),
