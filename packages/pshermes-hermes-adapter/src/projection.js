@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { appendSkillInvocations } from './skill-invocation.js'
 import { classifyFailure } from './diagnostics.js'
 
 /**
@@ -94,6 +95,15 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     if (value !== undefined) text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
     if (typeof payload?.result_text === 'string' && payload.result_text) text = payload.result_text
     if (unknown) text = `Tool outcome unknown: ${harness} did not deliver a completion. No retry was attempted.`
+    const skillRead = harness === 'hermes' && tool.name === 'skill_view' && payload?.name === tool.name
+      && tool.mainSkill && !isError && value?.success === true && !value.file_path && !value.file
+      && value.status !== 'unchanged' && value.content_returned !== false && !value.dedup
+      && typeof value.name === 'string' && value.name.trim() && typeof value.content === 'string' && value.content.trim().length > 0
+    if (skillRead) {
+      // The instructions live in the native context row; keep the tool receipt without counting its body twice.
+      const { content, ...receipt } = value
+      text = JSON.stringify(receipt)
+    }
     session.append('tool/result', {
       turn, step,
       message: {
@@ -102,9 +112,10 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}),
       },
       ...(unknown ? { error: { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' } } : {}),
-      ...(tool.meta ? { meta: tool.meta } : {}),
+      ...(skillRead ? { meta: { ...tool.meta, pshermesSkillRead: true } } : tool.meta && { meta: tool.meta }),
     }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
     tool.done = true
+    if (skillRead) return { name: value.name, message: value.content }
   }
   const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs, source) => {
     if (!active) return
@@ -168,8 +179,9 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       outcome: { kind: 'committed', eventType, seq: event.seq } })
     // Batch parallel calls into one step: Chat keeps only its last assistant
     // settlement. Live tool-call chunks remain visible while their results wait.
-    for (const tool of state.tools) recordTool(tool)
+    const skills = state.tools.map(recordTool).filter(Boolean)
     closeStep()
+    if (skills.length) appendSkillInvocations(session, {}, skills)
   }
   const beforeAssistant = () => {
     if (active?.tools.length) settle({ kind: 'tool-calls' })
@@ -195,6 +207,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     // A tool the stock UI understands is recorded with its native argument names.
     if (payload.nativeArgs != null) args = JSON.stringify(payload.nativeArgs)
     const tool = { callId: `${harness}:${turn}:${payload.tool_id}`, name: payload.name, args, done: false }
+    tool.mainSkill = typeof payload.args?.name === 'string' && !payload.args.file_path
     tools.set(payload.tool_id, tool)
     const state = open()
     state.tools.push(tool)

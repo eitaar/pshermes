@@ -94,6 +94,7 @@ async function load(harness = {}, fetch) {
 test('brand mark and name replace the shell fallbacks through the public brand seats', async () => {
   const h = await load()
   assert.deepEqual([...h.registrations.keys()], [
+    'conversation.composer:pshermes-approval', 'tool.call.toolview:skill_view',
     'sidebar.brand.mark:pshermes-hermes-brand', 'sidebar.brand.name:pshermes-hermes-harness',
     'conversation.session.header.actions:pshermes-owner', 'conversation.input.left:pshermes-settings',
     'sidebar.footer.action:pshermes-hermes-harness-rail',
@@ -101,6 +102,40 @@ test('brand mark and name replace the shell fallbacks through the public brand s
   ])
   assert.equal(h.renderMark().props.src, '/api/pshermes/hermes/brand.svg')
   assert.deepEqual(h.renderMark().props.width, 16)
+})
+
+test('only a live Hermes approval card answers its own request', async () => {
+  const { registrations } = await load()
+  const slot = registrations.get('conversation.composer:pshermes-approval')
+  const answers = []
+  let closed = false
+  const item = { id: 'pshermes-approval:abc', question: 'Run?', detail: '\x60\x60\x60\nprintf foo\nprintf bar\n\x60\x60\x60',
+    intent: { kind: 'approval', approve: 'once', reject: 'deny', always: 'always' } }
+  const pendingInteraction = { kind: 'question', key: 'key', questions: [item],
+    snapshot: () => ({ channel: 'local', closed }), answer: a => answers.push(a.answers[0].selected[0]) }
+  const props = { sessionId: 'session-pshermes-hermes-a', pendingInteraction }
+  const matched = slot.select(props)
+  const card = slot.component({ matched, renderFactorySlot: (name, input) => {
+    assert.equal(name, 'conversation.approval.card')
+    return input
+  } })
+  assert.equal(card.description, 'printf foo\nprintf bar')
+  await card.onAllow(); await card.onReject(); await card.onAlways()
+  closed = true
+  await card.onAllow()
+  assert.deepEqual(answers, ['once', 'deny', 'always'])
+  assert.equal(slot.select({ ...props, sessionId: 'session-pshermes-pi-a' }), null)
+  assert.equal(slot.select({ ...props, pendingInteraction: { ...pendingInteraction, questions: [{ ...item, id: 'cua-app-access' }] } }), null)
+})
+
+test('only a settled and projected Hermes skill read hides its tool row', async () => {
+  const { registrations } = await load()
+  const render = registrations.get('tool.call.toolview:skill_view').component
+  const props = { callId: 'hermes:1:tool', phase: 'result', block: { meta: { pshermesSkillRead: true } } }
+  assert.equal(render(props), null)
+  for (const value of [{ ...props, phase: 'start' }, { ...props, block: {} }, { ...props, callId: 'pi:1:tool' }]) {
+    assert.equal(render(value).type, 'details')
+  }
 })
 
 test('one slot name keeps every registration, keyed by its id', async () => {

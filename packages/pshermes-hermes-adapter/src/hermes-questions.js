@@ -120,7 +120,7 @@ const MAX_APPROVAL_PROMPTS = 3
 /**
  * One Hermes `approval` request through the composer.
  *
- * The card offers exactly the choices the queue proposed, in the order Hermes sent them:
+ * The card omits the session grant but otherwise preserves Hermes' choices and order:
  * `allow_session` and `smart_denied` trim that list upstream, so offering a choice Hermes withheld
  * would grant a permission nobody asked for.
  *
@@ -128,13 +128,13 @@ const MAX_APPROVAL_PROMPTS = 3
  * a cancel is a withdrawal (`request.cancel`) and a `deny` would report a refusal nobody made.
  */
 export async function askHermesApproval(service, agent, params, signal) {
-  const choices = Array.isArray(params.choices) ? params.choices : []
+  const choices = Array.isArray(params.choices) ? params.choices.filter(label => label !== 'session') : []
   // An approval needs a decision to make; presenting a card with nothing to pick cannot be answered.
   if (!choices.length) throw new Error('Hermes approval offered no choices; nothing to present')
   const detail = typeof params.command === 'string' && params.command !== '' ? literal(params.command) : undefined
   const intent = approvalIntent(choices, detail)
   const question = {
-    id: params.request_id,
+    id: `pshermes-approval:${params.request_id}`,
     question: params.description || params.command || 'A command awaits your decision',
     ...(detail === undefined ? {} : { detail }),
     options: choices.map(label => ({ label })),
@@ -157,7 +157,7 @@ export async function askHermesApproval(service, agent, params, signal) {
       throw error
     }
     const answerSet = result?.answers
-    if (!Array.isArray(answerSet) || answerSet.length !== 1 || answerSet[0]?.id !== params.request_id) {
+    if (!Array.isArray(answerSet) || answerSet.length !== 1 || answerSet[0]?.id !== question.id) {
       throw new Error('Invalid dsh question answer: wrong question id')
     }
     const answer = answerSet[0]

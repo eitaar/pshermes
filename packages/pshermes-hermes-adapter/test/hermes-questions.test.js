@@ -95,7 +95,7 @@ test('an approval offers exactly the choices Hermes proposed', async () => {
   let request
   const result = await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-1', selected: ['once'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-1', selected: ['once'] }] }
   } }, { id: 'view' }, approval('req-1', ['once', 'deny'], { description: 'Delete a directory' }), signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'deny' }])
   assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny' })
@@ -105,16 +105,14 @@ test('an approval offers exactly the choices Hermes proposed', async () => {
   assert.deepEqual(result, { choice: 'once' })
 })
 
-test('an approval offering session keeps every option and drops the intent dsh cannot express', async () => {
+test('an approval omits the session grant and keeps the always action', async () => {
   let request
   const result = await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-2', selected: ['always'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-2', selected: ['always'] }] }
   } }, {}, approval('req-2', ['once', 'session', 'always', 'deny']), signal)
-  // dsh requires an approval intent's action labels to equal the options exactly, and it has no
-  // slot for Hermes' `session`; declaring the intent would be refused as BAD_INTENT.
-  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'session' }, { label: 'always' }, { label: 'deny' }])
-  assert.equal(request.questions[0].intent, undefined)
+  assert.deepEqual(request.questions[0].options.map(o => o.label), ['once', 'always', 'deny'])
+  assert.equal(request.questions[0].intent.always, 'always')
   assert.deepEqual(result, { choice: 'always' })
 })
 
@@ -122,7 +120,7 @@ test('an approval dsh can express still carries the intent', async () => {
   let request
   await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-8', selected: ['always'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-8', selected: ['always'] }] }
   } }, {}, approval('req-8', ['once', 'always', 'deny']), signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'always' }, { label: 'deny' }])
   assert.deepEqual(request.questions[0].intent, { kind: 'approval', approve: 'once', reject: 'deny', always: 'always' })
@@ -130,7 +128,7 @@ test('an approval dsh can express still carries the intent', async () => {
 
 test('a denied approval answers deny and nothing else', async () => {
   const result = await askHermesApproval({ async ask() {
-    return { answers: [{ id: 'req-3', selected: ['deny'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-3', selected: ['deny'] }] }
   } }, {}, approval('req-3', ['once', 'deny']), signal)
   assert.deepEqual(result, { choice: 'deny' })
 })
@@ -153,7 +151,7 @@ test('an approval offering only once carries no intent, because dsh requires a r
   let request
   const result = await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-5', selected: ['once'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-5', selected: ['once'] }] }
   } }, {}, approval('req-5', ['once']), signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }])
   // dsh builds [approve, reject] for an approval intent and requires exactly those options;
@@ -166,29 +164,34 @@ test('an approval with no command detail still renders, rather than carrying an 
   let request
   await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-9', selected: ['deny'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-9', selected: ['deny'] }] }
   } }, {}, { session_id: 'native', request_id: 'req-9', description: 'Delete a directory', choices: ['once', 'deny'] }, signal)
   assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'deny' }])
   assert.equal(request.questions[0].intent, undefined, 'an intent without detail would be refused')
 })
 
-test('an approval offering session and no deny keeps both options without an intent', async () => {
+test('a restricted approval never invents a deny action', async () => {
   let request
   await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-7', selected: ['session'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-7', selected: ['once'] }] }
   } }, {}, approval('req-7', ['once', 'session']), signal)
-  assert.deepEqual(request.questions[0].options, [{ label: 'once' }, { label: 'session' }])
+  assert.deepEqual(request.questions[0].options, [{ label: 'once' }])
   assert.equal(request.questions[0].intent, undefined)
 })
 
 test('an approval answer outside the offered choices is refused', async () => {
-  const service = { ask: async () => ({ answers: [{ id: 'req-6', selected: ['always'] }] }) }
+  const service = { ask: async () => ({ answers: [{ id: 'pshermes-approval:req-6', selected: ['always'] }] }) }
   await assert.rejects(askHermesApproval(service, {}, approval('req-6', ['once', 'deny']), signal), /offered|Invalid/)
 })
 
+test('a hidden session grant is rejected even when Hermes originally offered it', async () => {
+  const service = { ask: async ({ questions }) => ({ answers: [{ id: questions[0].id, selected: ['session'] }] }) }
+  await assert.rejects(askHermesApproval(service, {}, approval('req', ['once', 'session', 'deny']), signal), /offered/)
+})
+
 test('a typed approval answer re-asks instead of failing the request', async () => {
-  const answers = [{ id: 'req-10', selected: [], custom: 'looks risky' }, { id: 'req-10', selected: ['deny'] }]
+  const answers = [{ id: 'pshermes-approval:req-10', selected: [], custom: 'looks risky' }, { id: 'pshermes-approval:req-10', selected: ['deny'] }]
   let calls = 0
   const result = await askHermesApproval({ async ask() { return { answers: [answers[calls++]] } } }, {},
     approval('req-10', ['once', 'deny']), signal)
@@ -199,7 +202,7 @@ test('a typed approval answer re-asks instead of failing the request', async () 
 })
 
 test('a skipped approval re-asks instead of abandoning a still-pending native wait', async () => {
-  const answers = [{ id: 'req-11', selected: [], custom: '' }, { id: 'req-11', selected: ['deny'] }]
+  const answers = [{ id: 'pshermes-approval:req-11', selected: [], custom: '' }, { id: 'pshermes-approval:req-11', selected: ['deny'] }]
   let calls = 0
   const result = await askHermesApproval({ async ask() { return { answers: [answers[calls++]] } } }, {},
     approval('req-11', ['once', 'deny']), signal)
@@ -210,7 +213,7 @@ test('a skipped approval re-asks instead of abandoning a still-pending native wa
 })
 
 test('skipping an approval every time yields no answer rather than a fabricated one', async () => {
-  const result = await askHermesApproval({ async ask() { return { answers: [{ id: 'req-14', selected: [], custom: '' }] } } }, {},
+  const result = await askHermesApproval({ async ask() { return { answers: [{ id: 'pshermes-approval:req-14', selected: [], custom: '' }] } } }, {},
     approval('req-14', ['once', 'deny']), signal)
   // Exhausting the retries must not invent a choice; the caller writes no frame.
   assert.equal(result, undefined)
@@ -228,7 +231,7 @@ test('a command containing its own fence is still delimited correctly', async ()
   const command = ['cat > README.md <<EOF', '```sh', 'npm test', '```', 'EOF'].join('\n')
   await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-15', selected: ['deny'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-15', selected: ['deny'] }] }
   } }, {}, approval('req-15', ['once', 'deny'], { command }), signal)
   const detail = request.questions[0].detail
   // A fixed triple-backtick wrapper is closed early by the command's own fence and the rest becomes
@@ -243,7 +246,7 @@ test('a command that looks like Markdown is shown literally', async () => {
   let request
   await askHermesApproval({ async ask(value) {
     request = value
-    return { answers: [{ id: 'req-13', selected: ['deny'] }] }
+    return { answers: [{ id: 'pshermes-approval:req-13', selected: ['deny'] }] }
   } }, {}, approval('req-13', ['once', 'deny'], { command: 'echo `date` and *glob*' }), signal)
   // The composer renders detail as Markdown, so a bare command loses its backticks and strays.
   assert.match(request.questions[0].detail, /`echo `date` and \*glob\*`|```[\s\S]*echo `date` and \*glob\*[\s\S]*```/)
