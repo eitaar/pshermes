@@ -187,12 +187,18 @@ class GatewayClient {
   }
 
   /** Send one JSON-RPC request and await its result. */
-  request(method, params) {    if (this.#closed) return Promise.reject(new Error('hermes gateway socket is closed'))
+  request(method, params, timeoutMs) {
+    if (this.#closed) return Promise.reject(new Error('hermes gateway socket is closed'))
     const id = this.#nextId++
+    let timer
     return new Promise((resolve, reject) => {
+      if (timeoutMs) timer = setTimeout(() => {
+        this.#pending.delete(id)
+        reject(new Error(`Hermes ${method} timed out`))
+      }, timeoutMs)
       this.#pending.set(id, { resolve, reject })
       this.#write(0x1, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method, params }), 'utf8'))
-    })
+    }).finally(() => clearTimeout(timer))
   }
 
   #readFrame() {
