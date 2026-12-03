@@ -192,7 +192,7 @@ export function connectPi(child, { onUI = () => {}, onExit = () => {}, onContext
         const timer = type === 'prompt' ? undefined : setTimeout(() => {
           pending.delete(id)
           reject(new Error(`Pi ${type} timed out; no automatic retry`))
-        }, type === 'pshermes/pi-models' ? Math.min(timeoutMs, 16_000) : timeoutMs)
+        }, Math.min(timeoutMs, { 'pshermes/pi-models': 16_000, get_session_stats: 1000 }[type] ?? timeoutMs))
         pending.set(id, { type, resolve, reject, timer })
         const failed = error => {
           if (error) { clearTimeout(timer); pending.delete(id); reject(error) }

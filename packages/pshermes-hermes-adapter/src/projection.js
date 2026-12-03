@@ -101,7 +101,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       && typeof value.name === 'string' && value.name.trim() && typeof value.content === 'string' && value.content.trim().length > 0
     if (skillRead) {
       // The instructions live in the native context row; keep the tool receipt without counting its body twice.
-      const { content, ...receipt } = value
+      const { content: _content, ...receipt } = value
       text = JSON.stringify(receipt)
     }
     session.append('tool/result', {
@@ -127,7 +127,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       delta.chunk.argumentsDelta = tool.args
     }
     for (const entry of state.blocks) push({ type: 'block-end', index: entry.index, block: { ...entry.content } })
-    if (!state.blocks.length && harness === 'hermes' && usageBuckets(usage)) push({ type: 'usage', usage: usageBuckets(usage) })
+    if (!state.blocks.length && usageBuckets(usage)) push({ type: 'usage', usage: usageBuckets(usage) })
     push({ type: 'finish', reason })
     const content = state.blocks.map(entry => ({ ...entry.content }))
     const eventType = content.length ? 'assistant/message' : 'assistant/attempt'
