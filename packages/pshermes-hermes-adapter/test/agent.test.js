@@ -1419,6 +1419,22 @@ for (const mode of ['matched', 'late', 'partial', 'cached']) test(`Hermes native
   } finally { await h.dispose() }
 })
 
+for (const operation of ['compact', 'setModel']) test(`Hermes clears the idle context window after ${operation}`, async () => {
+  const route = { model: 'chosen', provider: 'p' }
+  const h = await host(state(), { nativeInfo: route }, { modelRoute: route })
+  const window = () => h.shared.events.findLast(e => e.type === 'request/context')?.data.contextWindow
+  try {
+    h.agent.followup(message('one')); await tick()
+    h.emit('message.complete', { text: 'done', status: 'complete', usage: { model: 'chosen', input: 500,
+      prompt: 500, output: 5, calls: 1, context_used: 500, context_max: 100000, context_source: 'provider_usage' } }, 'live-1')
+    await h.agent.whenIdle()
+    assert.equal(window(), 100000)
+    if (operation === 'compact') await h.compact()
+    else await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
+    assert.equal(window(), undefined)
+  } finally { await h.dispose() }
+})
+
 test('a second Hermes turn reports only its own tokens, not the running total', async () => {
   const shared = state()
   const h = await host(shared)

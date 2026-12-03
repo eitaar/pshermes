@@ -133,6 +133,11 @@ export function createRuntime(ctx, config, deps, emit) {
   let retryMs = 500
   let outage = false
   let settings
+  const clearWindow = () => {
+    if (!meterPreviouslyAvailable) return
+    session.append('request/context', { provider: settings?.provider ?? 'hermes', model: settings?.model ?? 'unknown' })
+    meterPreviouslyAvailable = false
+  }
   let stopInfo
   let stopQuestions
   let askHandler
@@ -380,10 +385,7 @@ export function createRuntime(ctx, config, deps, emit) {
         session.append('turn/start', { turn })
         started = true
         lastTurn = turn
-        if (meterPreviouslyAvailable) {
-          session.append('request/context', { provider: settings?.provider ?? 'hermes', model: settings?.model ?? 'unknown' })
-          meterPreviouslyAvailable = false
-        }
+        clearWindow()
         session.append('user/message', { id: randomUUID(), role: 'user',
           source: { kind: 'user', rpcId: request.requestId },
           // dsh renders admitted attachments from these parts; text alone hides them.
@@ -600,6 +602,7 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         try {
           const result = await connected.request('session.compress', { session_id: nativeSessionId })
+          clearWindow()
           await commit()
           return { compacted: true, ...(result ?? {}) }
         } catch (error) {
@@ -711,6 +714,7 @@ export function createRuntime(ctx, config, deps, emit) {
         // Hermes already runs this model: the view follows it before the fallible reasoning step,
         // and later reasoning selections must offer the new model's levels.
         if (settings) settings = { ...settings, model, provider }
+        clearWindow()
         config.efforts = allowed
         const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
         const settleRoute = async reasoningEffort => {
