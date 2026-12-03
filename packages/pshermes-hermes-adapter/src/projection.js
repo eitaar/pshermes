@@ -101,7 +101,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       && typeof value.name === 'string' && value.name.trim() && typeof value.content === 'string' && value.content.trim().length > 0
     if (skillRead) {
       // The instructions live in the native context row; keep the tool receipt without counting its body twice.
-      const { content, ...receipt } = value
+      const { content: _content, ...receipt } = value
       text = JSON.stringify(receipt)
     }
     session.append('tool/result', {
@@ -117,7 +117,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     tool.done = true
     if (skillRead) return { name: value.name, message: value.content }
   }
-  const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs, source) => {
+  const settle = (reason, interrupted = false, usage = pending?.usage, durationMs = pending?.durationMs, source = pending?.source) => {
     if (!active) return
     const state = active
     // Final argument mapping must match the advertised call and its saved stream.
@@ -127,6 +127,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       delta.chunk.argumentsDelta = tool.args
     }
     for (const entry of state.blocks) push({ type: 'block-end', index: entry.index, block: { ...entry.content } })
+    if (!state.blocks.length && usageBuckets(usage)) push({ type: 'usage', usage: usageBuckets(usage) })
     push({ type: 'finish', reason })
     const content = state.blocks.map(entry => ({ ...entry.content }))
     const eventType = content.length ? 'assistant/message' : 'assistant/attempt'
@@ -251,7 +252,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       if (usageBuckets(diagnostics?.usage) !== undefined) attributed += 1
       else unattributed += 1
     },
-    accept(type, payload) {
+    accept(type, payload, toolUsage) {
       if (type === 'message.delta') delta('text', payload.text)
       else if (type === 'reasoning.delta') delta('reasoning', payload.text)
       else if (type === 'reasoning.available') {
@@ -260,8 +261,9 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         beforeAssistant()
         setText(payload.text)
         settle({ kind: 'stop' }, false, payload.usage, payload.durationMs, payload.usageSource)
-      } else if (type === 'tool.start') startTool(payload)
-      else if (type === 'tool.complete') {
+      } else if (type === 'tool.start') {
+        if (startTool(payload) && toolUsage) pending = { usage: toolUsage, source: 'delta' }
+      } else if (type === 'tool.complete') {
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
         if (!tool || tool.done || tool.result) return
         tool.result = payload

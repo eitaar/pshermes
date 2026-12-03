@@ -12,10 +12,12 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const file = name => fileURLToPath(new URL(name, import.meta.url))
-const lane = process.argv[2]
+const ringUi = process.argv[2] === 'hermes-ring-ui'
+const lane = ringUi ? 'hermes-picker' : process.argv[2]
 assert.ok(['pi', 'dsh', 'hermes', 'dsh-picker', 'dsh-picker-siwc', 'hermes-picker', 'dsh-siwc'].includes(lane))
 const browser = lane === 'dsh-picker' || lane === 'dsh-picker-siwc' || lane === 'hermes-picker', plan = lane.endsWith('-siwc')
 const hermesPicker = lane === 'hermes-picker'
+const expectedModels = ringUi ? ['a', 'a', 'a'] : ['a', 'b', 'b']
 const callName = hermesPicker ? 'tool_call' : 'fixture_tick'
 const root = await mkdtemp(join(tmpdir(), `pshermes-provider-${lane}-`))
 const home = join(root, 'harness'); await mkdir(home)
@@ -37,7 +39,7 @@ const upstream = createServer(async (req, res) => {
     assert.equal(req.url, '/v1/responses'); assert.equal(req.method, 'POST')
     let raw = ''; for await (const part of req) raw += part
     const body = JSON.parse(raw), n = posts.push(body.model)
-    assert.equal(body.model, ['a', 'b', 'b'][n - 1]); assert.equal(body.stream, true)
+    assert.equal(body.model, expectedModels[n - 1]); assert.equal(body.stream, true)
     if (plan) {
       assert.equal(body.store, false)
       if (lane === 'dsh-picker-siwc') assert.equal(body.reasoning?.effort, n === 1 ? 'high' : 'max', 'wire effort for the selected model')
@@ -69,7 +71,7 @@ const upstream = createServer(async (req, res) => {
     assert.ok(history.includes('first fixture input'))
     if (n > 1) { assert.ok(history.includes('first fixture reply')); assert.ok(history.includes('second fixture input')) }
     if (browser && n === 2) {
-      assert.ok(listings.includes('a,b'), 'no fresh catalog read before sending B')
+      if (!ringUi) assert.ok(listings.includes('a,b'), 'no fresh catalog read before sending B')
       if (!plan) assert.ok(body.tools?.some(tool => tool.name === callName), 'fixture tool not offered')
       if (hermesPicker) assert.ok(JSON.stringify(body.tools).includes('fixture_tick'), 'fixture absent from bridge catalog')
     }
@@ -82,10 +84,12 @@ const upstream = createServer(async (req, res) => {
       assert.equal(calls[0].call_id, output[0].call_id)
       assert.ok(body.input.indexOf(calls[0]) < body.input.indexOf(output[0]))
     }
+    const finalText = hermesPicker ? `offline complete ${tick}` : 'offline complete'
     const item = n === 2 ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: callName,
       arguments: hermesPicker ? JSON.stringify({ calls: [{ name: 'fixture_tick', arguments: {} }] }) : '{}', status: 'completed' }
-      : { type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: n === 1 ? 'first fixture reply' : hermesPicker ? `offline complete ${tick}` : 'offline complete', annotations: [] }] }
-    const response = { id: `resp_${n}`, object: 'response', status: 'completed', model: body.model, output: [item], usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 } }
+      : { type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: n === 1 ? 'first fixture reply' : finalText, annotations: [] }] }
+    const input = ringUi ? [500, 8000, 12000][n - 1] : 5
+    const response = { id: `resp_${n}`, object: 'response', status: 'completed', model: body.model, output: [item], usage: { input_tokens: input, output_tokens: 5, total_tokens: input + 5 } }
     res.writeHead(200, plan ? {} : { 'content-type': 'text/event-stream' })
     for (const e of [{ type: 'response.created', response: { ...response, status: 'in_progress', output: [] } }, { type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }]) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
     res.end()
@@ -122,7 +126,7 @@ try {
   const lines = createInterface({ input: provider.p.stdout })
   const [line] = await Promise.race([once(lines, 'line'), provider.done.then(() => { throw Error('provider did not start') })])
   const url = line.match(/http:\/\/127\.0\.0\.1:\d+\/v1$/)?.[0]; assert.ok(url)
-  const vars = { PROBE_URL: url, PROBE_LOCAL: local, PROBE_TICK: tick, PSHERMES_HERMES_BIN: process.env.PSHERMES_HERMES_BIN, ...(lane.startsWith('dsh') || lane === 'hermes-picker' ? { PROBE_DIRECTORY: directory, PROBE_QUALIFIER: qualifier } : {}) }
+  const vars = { ...(ringUi ? { PROBE_RING_UI: '1' } : {}), PROBE_URL: url, PROBE_LOCAL: local, PROBE_TICK: tick, PSHERMES_HERMES_BIN: process.env.PSHERMES_HERMES_BIN, ...(lane.startsWith('dsh') || lane === 'hermes-picker' ? { PROBE_DIRECTORY: directory, PROBE_QUALIFIER: qualifier } : {}) }
   let child
   if (browser) {
     const { PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH, PSHERMES_HERMES_BIN } = process.env
@@ -139,7 +143,7 @@ try {
   }
   child.p.stdout.pipe(process.stdout)
   assert.equal((await child.done)[0], 0, `${lane} failed after ${listings.length} upstream listings and ${posts.length} upstream POSTs`)
-  assert.deepEqual(posts, ['a', 'b', 'b']); assert.ok(listings.includes('a') && listings.includes('a,b'))
+  assert.deepEqual(posts, expectedModels); assert.ok(listings.includes('a') && (ringUi || listings.includes('a,b')))
   if (browser) {
     assert.deepEqual((await readFile(join(home, 'tick-count'), 'utf8')).split(/\r?\n/), ['tick', ''])
     assert.equal(provider.p.exitCode, null)
@@ -152,4 +156,5 @@ try {
   // Windows may briefly retain the browser's working directory after its close command returns.
   await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
 }
-console.log(`${lane}: PASS — live A→B, wire A/B/B, matched tool result, final text verified; fixture removed`)
+if (ringUi) console.log('Hermes ring: 12% in active chat only, 20000 input in tool turn; fixture removed')
+else console.log(`${lane}: PASS — live A→B, wire A/B/B, matched tool result, final text verified; fixture removed`)

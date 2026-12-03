@@ -91,6 +91,12 @@ export function createPiRuntime(ctx, config, deps, emit) {
     .slice(0, 400).replace(/(token|key|secret)=[^\s&]+/gi, '$1=redacted')
   let revision = 0
   const route = () => config.modelRoute
+  let mayHaveWindow = false
+  const clearWindow = () => {
+    if (!mayHaveWindow) return
+    session.append('request/context', { provider: route().provider, model: route().model })
+    mayHaveWindow = false
+  }
   // The mounted entry carries the levels this model accepts on this harness.
   const allowed = () => config.efforts ?? []
   const history = async savedFingerprint => {
@@ -153,6 +159,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
       if (saved?.pending && !recovering) throw new Error('Previous Pi outcome is unknown; recovery required, no resend')
       const pi = config.pi
       const environment = { ...pi?.environment }
+      mayHaveWindow = Boolean(saved)
       if (!saved) {
         const view = await ctx.sessionQuery.readSession(id)
         if (view.events.some(event => event.type === 'user/message')) throw new Error('Pi view has no verified native mapping')
@@ -345,6 +352,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
           throw new Error('Pi history changed; reconciliation required before compaction')
         }
         const result = await client.request('compact')
+        clearWindow()
         const fingerprint = await history()
         await mappings.update(id, current => ({ ...current, fingerprint }))
         return { compacted: true, ...(result ?? {}) }
@@ -431,6 +439,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
         config.efforts = efforts
         const modelRoute = { model, provider, reasoningEffort: effort }
         await persist(modelRoute)
+        clearWindow()
         // set_model appends a native entry; checkpoint it before any restart, or start() compares
         // that new history with the pre-switch fingerprint and refuses the switch that caused it.
         {
@@ -543,6 +552,7 @@ export function createPiRuntime(ctx, config, deps, emit) {
             if (started) return
             started = true
             session.append('turn/start', { turn })
+            clearWindow()
             // dsh's Trajectory reads the system prompt from this event; without it Pi's
             // request header and system nodes stay empty even though Pi rendered one.
             if (observedContext?.systemPrompt) {
@@ -614,8 +624,8 @@ export function createPiRuntime(ctx, config, deps, emit) {
                   const message = record.message
                   failure = message.stopReason === 'error' ? new Error(message.errorMessage ?? 'Pi provider error') : undefined
                   aborted = message.stopReason === 'aborted'
-                  // Pi reports this attempt's own usage; keep the last self-reporting attempt only.
-                  if (message.usage !== undefined) lastUsage = message.usage
+                  // A usage-less final attempt must not reuse the previous attempt's pressure.
+                  lastUsage = message.usage
                   // Pi measures the model call itself, so this is native, not a receipt time.
                   if (typeof message.durationMs === 'number') lastDurationMs = message.durationMs
                   await publish(() => {
@@ -653,6 +663,17 @@ export function createPiRuntime(ctx, config, deps, emit) {
                   })
                   if (started) {
                     projection.closeStep()
+                    if (!aborted && !failure && Number.isSafeInteger(lastUsage?.input)
+                      && lastUsage.input + (lastUsage.cacheRead ?? 0) + (lastUsage.cacheWrite ?? 0) > 0) {
+                      const stats = await client.request('get_session_stats').catch(() => undefined)
+                      const usage = stats?.contextUsage
+                      // Pi reports null tokens after compaction until another measured response.
+                      if (stats?.sessionId === state.sessionId && Number.isFinite(usage?.tokens)
+                        && Number.isSafeInteger(usage.contextWindow) && usage.contextWindow > 0) {
+                        session.append('request/context', { provider: route().provider, model: route().model, contextWindow: usage.contextWindow })
+                        mayHaveWindow = true
+                      }
+                    }
                     let reason = { kind: 'completed' }
                     if (aborted) reason = { kind: 'aborted', reason: { kind: 'user' } }
                     else if (failure) reason = { kind: 'error', error: { code: 'UNKNOWN', message: failure.message } }

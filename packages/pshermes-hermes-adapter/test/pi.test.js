@@ -75,6 +75,7 @@ function host(shared = { events: [], native: [], mappings: new Map(), views: new
       if (closed) throw new Error('Pi RPC is closed')
       requests.push([type, args])
       if (type === 'get_state') return state()
+      if (type === 'get_session_stats') return { sessionId: state().sessionId, contextUsage: options.contextUsage }
       if (type === 'get_entries') return { entries: structuredClone(shared.native), leafId: shared.native.length ? String(shared.native.length) : null }
       if (type === 'get_commands') return { commands: [{ name: 'fix-tests', description: 'Fix failing tests', source: 'prompt' }, { name: 'skill:pdf', description: 'A skill', source: 'skill' }] }
       if (type === 'set_thinking_level') {
@@ -1404,6 +1405,29 @@ test('Pi’s own usage rides the settlement as the buckets dsh folds', async () 
       cacheReadTokens: 4, cacheWriteTokens: 2 })
     // Pi measured the call itself, so the duration is native and labelled as such.
     assert.deepEqual(settled.data.timing, { durationMs: 2480, durationSource: 'native' })
+  } finally { h.runtime.dispose() }
+})
+
+test('Pi uses the effective window, not the stats estimate, with separate assistant settlements', async () => {
+  const options = { contextUsage: { contextWindow: 100000, tokens: 12345 }, messageUsage: { input: 11000, cacheRead: 1000, output: 5 } }
+  const h = host(undefined, options)
+  const window = () => h.shared.events.findLast(e => e.type === 'request/context')?.data.contextWindow
+  try {
+    const run = h.submit(); await admitted(h)
+    h.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', usage: { input: 8000, output: 5 }, content: [] } })
+    h.emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: {} })
+    h.emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', result: { content: [] } })
+    h.end(); await run
+    assert.equal(window(), 100000)
+    assert.deepEqual(h.shared.events.filter(e => e.type === 'assistant/message').map(e => e.data.usage), [
+      { inputTokens: 8000, outputTokens: 5 }, { inputTokens: 11000, cacheReadTokens: 1000, outputTokens: 5 }])
+    await h.runtime.compact(); assert.equal(window(), undefined)
+    const next = h.submit(); await tick(); await tick(); h.end(); await next
+    assert.equal(window(), 100000)
+    await h.runtime.setModel({ model: 'other', provider: 'example', efforts: ['off'] }); assert.equal(window(), undefined)
+    options.contextUsage = undefined
+    const after = h.submit(); await tick(); await tick(); h.end(); await after
+    assert.equal(window(), undefined)
   } finally { h.runtime.dispose() }
 })
 

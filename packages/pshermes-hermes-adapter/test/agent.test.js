@@ -49,6 +49,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
       }
       if (method === 'session.resume') return { session_id: 'live-' + ++shared.serial, stored_session_id: params.session_id,
         running: overrides.resumeBusy === true, info: overrides.nativeInfo }
+      if (method === 'session.usage' && overrides.readUsage) return overrides.readUsage(params)
       if (method === 'session.compress') {
         overrides.onCompress?.()
         if (overrides.rejectCompress) throw new Error('compression refused')
@@ -157,7 +158,7 @@ async function host(shared = state(), overrides = {}, config = {}) {
     }),
     ...overrides,
   })
-  return { ...handle, shared, registry, notifications,
+  return { ...handle, shared, registry, notifications, emit,
     delta: text => emit('message.delta', { text }),
     // A native report arriving mid-flight, exactly as the gateway delivers one.
     nativeInfo: info => emit('session.info', info, 'live-' + shared.serial),
@@ -1390,6 +1391,47 @@ test('Hermes reports this turn’s tokens as a difference, labelled as one', asy
     // First turn: the session started at zero, so the difference is the whole amount.
     assert.deepEqual(settled.data.usage, { inputTokens: 12808, outputTokens: 9 })
     assert.equal(settled.data.usageSource, 'delta', 'a difference never claims to be native')
+  } finally { await h.dispose() }
+})
+
+for (const mode of ['matched', 'late', 'partial', 'cached']) test(`Hermes native ring: ${mode} tool usage`, async () => {
+  const sample = (input, output, calls, context_used) => ({ input, prompt: input, output, calls, context_used,
+    model: 'fixture', context_max: 100000, context_source: 'provider_usage', context_estimated: false })
+  const mid = sample(8500, 10, 2, 8000)
+  const final = sample(20500, 15, mode === 'partial' ? 4 : 3, mode === 'partial' ? 7000 : 12000)
+  if (mode === 'cached') Object.assign(final, { prompt: 21500, cache_hit_pct: 5 })
+  const h = await host(state(), { readUsage: ({session_id}) => {
+    assert.equal(session_id, 'live-1'); return mode === 'late' ? final : mid
+  } })
+  const finish = usage => h.emit('message.complete', { text: 'done', status: 'complete', usage }, 'live-1')
+  const context = () => h.shared.events.filter(e => e.type === 'request/context').at(-1)?.data.contextWindow
+  try {
+    h.agent.followup(message('first')); await tick(); finish(sample(500, 5, 1, 500)); await h.agent.whenIdle()
+    assert.equal(context(), 100000)
+    h.agent.followup(message('tools')); await tick()
+    const tool = { tool_id: 'id', name: 'tick' }
+    h.emit('tool.start', tool, 'neighbor'); h.emit('tool.start', tool, 'live-1'); h.emit('tool.complete', tool, 'live-1')
+    await tick(); finish(final); await h.agent.whenIdle()
+    const usages = h.shared.events.filter(e => e.type === 'assistant/message' && e.data.turn === 2 && e.data.usage).map(e => e.data.usage)
+    assert.deepEqual(usages.map(u => [u.inputTokens, u.outputTokens]), mode === 'late' ? [[20000,10]] : [[8000,5],[12000,5]])
+    assert.equal(context(), mode === 'matched' ? 100000 : undefined)
+    assert.equal(h.shared.requests.filter(r => r.method === 'session.usage').length, 1)
+  } finally { await h.dispose() }
+})
+
+for (const operation of ['compact', 'setModel']) test(`Hermes clears the idle context window after ${operation}`, async () => {
+  const route = { model: 'chosen', provider: 'p' }
+  const h = await host(state(), { nativeInfo: route }, { modelRoute: route })
+  const window = () => h.shared.events.findLast(e => e.type === 'request/context')?.data.contextWindow
+  try {
+    h.agent.followup(message('one')); await tick()
+    h.emit('message.complete', { text: 'done', status: 'complete', usage: { model: 'chosen', input: 500,
+      prompt: 500, output: 5, calls: 1, context_used: 500, context_max: 100000, context_source: 'provider_usage' } }, 'live-1')
+    await h.agent.whenIdle()
+    assert.equal(window(), 100000)
+    if (operation === 'compact') await h.compact()
+    else await h.setModel({ model: 'other', provider: 'p', efforts: ['high'] })
+    assert.equal(window(), undefined)
   } finally { await h.dispose() }
 })
 

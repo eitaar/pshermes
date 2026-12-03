@@ -124,6 +124,7 @@ export function createRuntime(ctx, config, deps, emit) {
   // Hermes reports session-cumulative token counts, so a turn's own cost is the difference
   // against this baseline. dsh sums whatever it is given, so forwarding the cumulative value
   // would stack the whole session again on every turn.
+  let meterPreviouslyAvailable = false
   let usageBaseline
   // A resumed session already spent tokens before this process existed, so its first cumulative
   // count is not this turn's cost.
@@ -132,6 +133,11 @@ export function createRuntime(ctx, config, deps, emit) {
   let retryMs = 500
   let outage = false
   let settings
+  const clearWindow = () => {
+    if (!meterPreviouslyAvailable) return
+    session.append('request/context', { provider: settings?.provider ?? 'hermes', model: settings?.model ?? 'unknown' })
+    meterPreviouslyAvailable = false
+  }
   let stopInfo
   let stopQuestions
   let askHandler
@@ -267,6 +273,7 @@ export function createRuntime(ctx, config, deps, emit) {
   const prepare = async gateway => {
     nativePreparing ??= (async () => {
       const { events } = await ctx.sessionQuery.readSession(sessionId)
+      meterPreviouslyAvailable = Boolean(events.findLast(event => event.type === 'request/context')?.data.contextWindow)
       const saved = mappings?.get(sessionId)
       if (saved?.pending) throw new Error('Previous Hermes turn outcome is unknown; recovery required, no resend')
       if (saved) {
@@ -378,6 +385,7 @@ export function createRuntime(ctx, config, deps, emit) {
         session.append('turn/start', { turn })
         started = true
         lastTurn = turn
+        clearWindow()
         session.append('user/message', { id: randomUUID(), role: 'user',
           source: { kind: 'user', rpcId: request.requestId },
           // dsh renders admitted attachments from these parts; text alone hides them.
@@ -391,6 +399,11 @@ export function createRuntime(ctx, config, deps, emit) {
       }
       const publish = frame => emit({ ...frame, revision: ++revision })
       const frames = []
+      let cursor = usageBaseline ?? (resumedSession ? null : { calls: 0, input: 0, output: 0 })
+      const matchesRequest = (u, delta) => cursor && Number.isSafeInteger(cursor.calls) && u?.calls === cursor.calls + 1
+        && delta?.input > 0 && u.context_used === delta.input && u.context_source === 'provider_usage'
+        && u.context_estimated !== true && Number.isSafeInteger(u.context_max) && u.context_max > 0
+        && typeof u.model === 'string' && u.model.length > 0 && u.input === u.prompt && !u.cache_hit_pct
       const projection = createProjection({ session, turn, nativeSessionId, startTurn, emit: frame => frames.push(frame) })
       const project = async action => {
         action()
@@ -419,6 +432,8 @@ export function createRuntime(ctx, config, deps, emit) {
         closed = true
         await ctx.sessions.flush(session)
       }
+      let sampledTool = false
+      let scopedFinal = false
       let stopEvents
       let eventQueue = Promise.resolve()
       try {
@@ -428,16 +443,31 @@ export function createRuntime(ctx, config, deps, emit) {
           rejectActive = fail
           stopEvents = gateway.onEvent((type, payload, sid) => {
             if (terminal || (sid !== undefined && sid !== nativeSessionId)) return
+            let reading
+            if (mappings && !sampledTool && sid === nativeSessionId && type === 'tool.start'
+              && typeof payload.tool_id === 'string' && payload.tool_id && typeof payload.name === 'string' && payload.name && cursor) {
+              sampledTool = true
+              // A delayed status RPC is optional telemetry, never a reason to fail or indefinitely stall the turn.
+              reading = gateway.request('session.usage', { session_id: sid }, 500).catch(() => undefined)
+            }
             const handle = async () => {
               if (terminal) return
               if (type === 'message.complete') {
+                scopedFinal = sid === nativeSessionId
                 if (payload.status === 'interrupted') {
                   terminal = true
                   resolve({ ...payload, interrupted: true })
                 } else if (payload.status === 'error') fail(new Error(payload.error ?? payload.failure_reason ?? 'hermes turn error'))
                 else { terminal = true; resolve(payload) }
               } else if (type === 'error') fail(new Error(payload.message ?? 'hermes reported an error'))
-              else await project(() => projection.accept(type, payload))
+              else {
+                const u = reading && await reading
+                if (terminal) return
+                const delta = u && turnUsageDelta(u, cursor)
+                const matched = u && matchesRequest(u, delta)
+                await project(() => projection.accept(type, payload, matched ? delta : undefined))
+                if (matched) cursor = u
+              }
             }
             if (mappings) eventQueue = eventQueue.then(handle).catch(fail)
             else void handle().catch(fail)
@@ -454,7 +484,11 @@ export function createRuntime(ctx, config, deps, emit) {
           })().catch(fail)
         })
         if (reply.interrupted) {
-          if (submitted) startTurn()
+          if (submitted) {
+            startTurn()
+            usageBaseline = undefined
+            resumedSession = true
+          }
           await project(() => projection.abort(cancelCause ?? { kind: 'user' }))
           await closeTurn({ kind: 'aborted', reason: cancelCause ?? { kind: 'user' } })
         } else {
@@ -463,13 +497,19 @@ export function createRuntime(ctx, config, deps, emit) {
           // difference because it is not the provider's own per-attempt figure.
           // Without a baseline the cumulative count belongs to the whole session, so a resumed
           // turn reports no figure instead of claiming the session's history as its own.
-          const delta = usageBaseline === undefined && resumedSession
-            ? undefined : turnUsageDelta(reply.usage, usageBaseline)
+          const delta = cursor ? turnUsageDelta(reply.usage, cursor) : undefined
           // The cumulative count at the end of this turn is the baseline for the next one, so a
           // resumed runtime compares against what Hermes had already spent.
+          usageBaseline = undefined
+          resumedSession = true // No future turn may restart accounting at zero after a missing reading.
           if (typeof reply.usage?.input === 'number' && typeof reply.usage?.output === 'number') {
-            usageBaseline = { input: reply.usage.input, output: reply.usage.output,
+            usageBaseline = { input: reply.usage.input, output: reply.usage.output, calls: reply.usage.calls,
               ...(delta?.cumulativeCacheRead === undefined ? {} : { cacheRead: delta.cumulativeCacheRead }) }
+          }
+          if (scopedFinal && !reply.response_reused && matchesRequest(reply.usage, delta)) {
+            startTurn()
+            session.append('request/context', { provider: settings?.provider ?? 'hermes', model: reply.usage.model, contextWindow: reply.usage.context_max })
+            meterPreviouslyAvailable = true
           }
           await project(() => projection.complete({ ...reply, usage: delta, usageSource: 'delta' }))
           await closeTurn({ kind: 'completed' })
@@ -478,6 +518,7 @@ export function createRuntime(ctx, config, deps, emit) {
       } catch (error) {
         try {
           await eventQueue
+          if (submitted) { usageBaseline = undefined; resumedSession = true }
           try { await project(() => projection.fail(error)) }
           finally { await closeTurn({ kind: 'error', error: { code: 'UNKNOWN', message: String(error?.message ?? error) } }) }
         } catch (cleanupError) {
@@ -561,6 +602,7 @@ export function createRuntime(ctx, config, deps, emit) {
         }
         try {
           const result = await connected.request('session.compress', { session_id: nativeSessionId })
+          clearWindow()
           await commit()
           return { compacted: true, ...(result ?? {}) }
         } catch (error) {
@@ -672,6 +714,7 @@ export function createRuntime(ctx, config, deps, emit) {
         // Hermes already runs this model: the view follows it before the fallible reasoning step,
         // and later reasoning selections must offer the new model's levels.
         if (settings) settings = { ...settings, model, provider }
+        clearWindow()
         config.efforts = allowed
         const target = effort ?? (allowed.includes(config.modelRoute?.reasoningEffort) ? config.modelRoute.reasoningEffort : allowed[0])
         const settleRoute = async reasoningEffort => {
