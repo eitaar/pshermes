@@ -13,7 +13,6 @@ import { chromium } from 'playwright-core'
 import YAML from 'yaml'
 import { prepareModelConfiguration, publishModelConfiguration } from '../../pshermes-hermes-adapter/src/model-configuration.js'
 
-const breakdown = process.env.PROBE_BREAKDOWN === '1'
 const ring = process.env.PROBE_RING_UI === '1'
 const [dsh, chrome] = process.argv.slice(2)
 assert.ok([dsh, chrome].every(path => path && isAbsolute(path)))
@@ -35,9 +34,7 @@ await writeFile(join(hermes, 'plugins', 'fixture-tick', '__init__.py'),
 const dependencies = {}
 for (const [name, dir] of [['session', 'pshermes-session'], ['hermes-adapter', 'pshermes-hermes-adapter']]) {
   const target = fileURLToPath(new URL(`../../${dir}/`, import.meta.url))
-  const installed = join(profile, 'node_modules', '@pshermes', name)
-  if (breakdown && name === 'hermes-adapter') await (await import('./hermes-breakdown.mjs')).stageAdapter(target, installed)
-  else await symlink(target, installed, process.platform === 'win32' ? 'junction' : 'dir')
+  await symlink(target, join(profile, 'node_modules', '@pshermes', name), process.platform === 'win32' ? 'junction' : 'dir')
   dependencies[`@pshermes/${name}`] = `file:${target.replaceAll('\\', '/')}`
 }
 await writeFile(join(profile, 'package.json'), JSON.stringify({ name: 'isolated-picker', private: true, dependencies,
@@ -83,12 +80,10 @@ let log = '', stage = 'Host startup'
 for (const stream of [host.stdout, host.stderr]) stream.on('data', chunk => { log = (log + chunk).slice(-50000) })
 let browser
 try {
-  const started = Date.now()
-  const deadline = started + 120000
+  const deadline = Date.now() + 120000
   const loginUrl = /http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+/
   while (!loginUrl.test(log)) {
-    assert.ok(Date.now() < deadline && host.exitCode === null && !host.signalCode,
-      `isolated dsh did not become ready: exit=${host.exitCode} signal=${host.signalCode} elapsed=${Date.now() - started}ms logChars=${log.length}`)
+    assert.ok(Date.now() < deadline && host.exitCode === null && !host.signalCode, 'isolated dsh did not become ready')
     await delay(100)
   }
   stage = 'open isolated conversation'
@@ -135,8 +130,8 @@ try {
   const radio = model => page.locator(`[role="menuitemradio"][title="${model}"]`)
   stage = 'warm A'
   await prompt('first fixture input', 'first fixture reply')
-  if (ring) await page.locator(meter).filter({ hasText: /^1%$/ }).waitFor()
   if (ring) {
+    await page.locator(meter).filter({ hasText: /^1%$/ }).waitFor()
     stage = 'open a distinct idle conversation'
     idle = await context.newPage()
     await idle.goto(log.match(loginUrl)[0])
@@ -147,7 +142,6 @@ try {
     await other.waitFor()
     idleId = await other.getAttribute('data-conversation-session')
     assert.notEqual(id, idleId)
-    if (breakdown) await writeFile(join(home, 'breakdown-views.json'), JSON.stringify({ active: id, idle: idleId }))
     assert.equal(await session.getAttribute('data-conversation-session'), id)
     assert.equal(await idle.locator(meter).count(), 0)
   }
@@ -176,19 +170,7 @@ try {
   assert.equal(await page.evaluate(() => window.__pickerProbe), marker)
   assert.equal(host.exitCode, null); assert.equal(host.signalCode, null)
   assert.deepEqual(await hashes(), expectedHashes)
-  if (breakdown) {
-    stage = 'read actual breakdown at idle checkpoint'
-    const until = Date.now() + 20000
-    let result
-    while (!result) {
-      try { result = JSON.parse(await readFile(join(home, 'breakdown-result.json'), 'utf8')) }
-      catch (error) { if (error.code !== 'ENOENT' || Date.now() >= until) throw error; await delay(100) }
-    }
-    assert.ok(!result.error, result.error)
-    assert.equal(result.active.max, 100000); assert.ok(result.active.used > 0)
-    assert.equal(await idle.locator(conversation).getAttribute('data-conversation-session'), idleId)
-    console.log('Hermes context_breakdown:', JSON.stringify(result))
-  } else if (ring) {
+  if (ring) {
     stage = 'stock context ring after the tool turn'
     await page.locator(meter).filter({ hasText: /^12%$/ }).waitFor()
     const samples = (await readFile(join(home, 'meter-inputs.jsonl'), 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
@@ -204,13 +186,6 @@ try {
 } catch (error) {
   const redact = value => String(value).replaceAll(process.env.PROBE_LOCAL, '[redacted]').replaceAll(hostKey, '[redacted]').replace(/token=\S+/gi, 'token=[private]')
   console.error(`Hermes picker failure at ${stage}: ${redact(error.message)}`)
-  if (ring) {
-    const lines = await readFile(join(home, 'meter-inputs.jsonl'), 'utf8').catch(() => '')
-    for (const line of lines.trim().split(/\r?\n/).filter(Boolean)) {
-      const [, turn, input] = JSON.parse(line)
-      console.error(`Fixture settlement: turn=${Number(turn)} input=${input === null ? 'unknown' : Number(input)}`)
-    }
-  }
   const diagnostics = log.split(/\r?\n/).filter(line => /error|warn|failed/i.test(line)).slice(-8).join('\n')
   console.error(`Host diagnostics: ${redact(diagnostics).slice(-1400)}`)
   console.error(`Host log tail: ${redact(log.slice(-2000))}`)

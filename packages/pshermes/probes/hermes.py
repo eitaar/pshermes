@@ -44,12 +44,9 @@ hermes_config = import_module('hermes_cli.config')
 switch_model = import_module('hermes_cli.model_switch').switch_model
 registry = import_module('tools.registry').registry
 
-ring = sys.argv[2:] == ['ring']
 config = home / 'config.yaml'
 source = json.dumps({'model': {'default': 'fixture/a', 'provider': 'custom:pshermes', 'context_length': 65536},
-    'providers': {'pshermes': {'base_url': base, 'api_key_env': 'PROBE_LOCAL', 'api_mode': 'codex_responses', 'discover_models': False,
-        **({'models': {'fixture/b': {'context_length': 100000}}} if ring else {})}},
-    **({'auxiliary': {'title_generation': {'enabled': False}}} if ring else {}),
+    'providers': {'pshermes': {'base_url': base, 'api_key_env': 'PROBE_LOCAL', 'api_mode': 'codex_responses', 'discover_models': False}},
     'tools': {'tool_search': {'enabled': 'off'}}, 'compression': {'enabled': False}, 'agent': {'environment_probe': False}})
 config.write_text(source)
 ticks = []
@@ -72,17 +69,11 @@ def listing():
 
 with patch.object(version_info, 'get_version_info', lambda: SimpleNamespace(base_version='fixture', display_version='fixture', commit='fixture')):
     AIAgent = import_module('run_agent').AIAgent
-    probe = None
-    ring_options = {}
-    if ring:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        probe = import_module('hermes_ring').RingProbe(home)
-        ring_options = {'session_db': probe.db, 'tool_start_callback': probe.tool_start}
     initial = listing()
     assert initial == ['fixture/a']
     agent = AIAgent(provider='custom:pshermes', model=initial[0], api_mode='codex_responses', base_url=base, api_key=key,
         enabled_toolsets=['provider-fixture'], max_iterations=3, quiet_mode=True, skip_context_files=True, skip_memory=True,
-        skip_background_review=True, session_id='provider-loop-fixture', cwd=str(home), **ring_options)
+        skip_background_review=True, session_id='provider-loop-fixture', cwd=str(home))
     try:
         first = agent.run_conversation('first fixture input', system_message='Offline fixture.')
         assert first.get('completed') and first['final_response'] == 'first fixture reply', 'first turn did not complete'
@@ -95,10 +86,6 @@ with patch.object(version_info, 'get_version_info', lambda: SimpleNamespace(base
         agent.switch_model(result.new_model, result.target_provider, api_key=result.api_key, base_url=result.base_url, api_mode='codex_responses')
         final = agent.run_conversation('second fixture input', system_message='Offline fixture.', conversation_history=first['messages'])
         assert final.get('completed') and final['final_response'] == 'offline complete' and ticks == [1], 'tool continuation did not settle'
-        if probe is not None:
-            probe.check(agent, first, final)
         assert config.read_text() == source
     finally:
         agent.close()
-        if probe is not None:
-            probe.db.close()

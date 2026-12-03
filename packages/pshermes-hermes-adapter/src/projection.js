@@ -173,8 +173,8 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
     // settlement the log refused stores nothing for dsh to fold, so claiming it would report a
     // total that does not exist.
     if (!nativeAttempts) {
-      if (buckets === undefined) unattributed += 1
-      else attributed += 1
+      if (buckets !== undefined) attributed += 1
+      else unattributed += 1
     }
     emit({ type: 'end', attemptId: state.attemptId, index: state.index,
       outcome: { kind: 'committed', eventType, seq: event.seq } })
@@ -249,8 +249,8 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
       open()
       pending = { ...pending, ...diagnostics }
       nativeAttempts = true
-      if (usageBuckets(diagnostics?.usage) === undefined) unattributed += 1
-      else attributed += 1
+      if (usageBuckets(diagnostics?.usage) !== undefined) attributed += 1
+      else unattributed += 1
     },
     accept(type, payload, toolUsage) {
       if (type === 'message.delta') delta('text', payload.text)
@@ -263,8 +263,7 @@ export function createProjection({ session, turn, nativeSessionId, startTurn, em
         settle({ kind: 'stop' }, false, payload.usage, payload.durationMs, payload.usageSource)
       } else if (type === 'tool.start') {
         if (startTool(payload) && toolUsage) pending = { usage: toolUsage, source: 'delta' }
-      }
-      else if (type === 'tool.complete') {
+      } else if (type === 'tool.complete') {
         const tool = tools.get(payload.tool_id) ?? startTool(payload)
         if (!tool || tool.done || tool.result) return
         tool.result = payload

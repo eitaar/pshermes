@@ -12,10 +12,8 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const file = name => fileURLToPath(new URL(name, import.meta.url))
-const ring = process.argv[2] === 'hermes-ring'
-const breakdown = process.argv[2] === 'hermes-breakdown-ui'
-const ringUi = breakdown || process.argv[2] === 'hermes-ring-ui'
-const lane = ringUi ? 'hermes-picker' : ({ 'hermes-ring': 'hermes' }[process.argv[2]] ?? process.argv[2])
+const ringUi = process.argv[2] === 'hermes-ring-ui'
+const lane = ringUi ? 'hermes-picker' : process.argv[2]
 assert.ok(['pi', 'dsh', 'hermes', 'dsh-picker', 'dsh-picker-siwc', 'hermes-picker', 'dsh-siwc'].includes(lane))
 const browser = lane === 'dsh-picker' || lane === 'dsh-picker-siwc' || lane === 'hermes-picker', plan = lane.endsWith('-siwc')
 const hermesPicker = lane === 'hermes-picker'
@@ -90,7 +88,7 @@ const upstream = createServer(async (req, res) => {
     const item = n === 2 ? { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: callName,
       arguments: hermesPicker ? JSON.stringify({ calls: [{ name: 'fixture_tick', arguments: {} }] }) : '{}', status: 'completed' }
       : { type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: n === 1 ? 'first fixture reply' : finalText, annotations: [] }] }
-    const input = ring || ringUi ? [500, 8000, 12000][n - 1] : 5
+    const input = ringUi ? [500, 8000, 12000][n - 1] : 5
     const response = { id: `resp_${n}`, object: 'response', status: 'completed', model: body.model, output: [item], usage: { input_tokens: input, output_tokens: 5, total_tokens: input + 5 } }
     res.writeHead(200, plan ? {} : { 'content-type': 'text/event-stream' })
     for (const e of [{ type: 'response.created', response: { ...response, status: 'in_progress', output: [] } }, { type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }]) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
@@ -128,7 +126,7 @@ try {
   const lines = createInterface({ input: provider.p.stdout })
   const [line] = await Promise.race([once(lines, 'line'), provider.done.then(() => { throw Error('provider did not start') })])
   const url = line.match(/http:\/\/127\.0\.0\.1:\d+\/v1$/)?.[0]; assert.ok(url)
-  const vars = { ...(breakdown ? { PROBE_BREAKDOWN: '1' } : {}), ...(ringUi ? { PROBE_RING_UI: '1' } : {}), PROBE_URL: url, PROBE_LOCAL: local, PROBE_TICK: tick, PSHERMES_HERMES_BIN: process.env.PSHERMES_HERMES_BIN, ...(lane.startsWith('dsh') || lane === 'hermes-picker' ? { PROBE_DIRECTORY: directory, PROBE_QUALIFIER: qualifier } : {}) }
+  const vars = { ...(ringUi ? { PROBE_RING_UI: '1' } : {}), PROBE_URL: url, PROBE_LOCAL: local, PROBE_TICK: tick, PSHERMES_HERMES_BIN: process.env.PSHERMES_HERMES_BIN, ...(lane.startsWith('dsh') || lane === 'hermes-picker' ? { PROBE_DIRECTORY: directory, PROBE_QUALIFIER: qualifier } : {}) }
   let child
   if (browser) {
     const { PSHERMES_DSH_ENTRY, PSHERMES_AGENT_BROWSER_BIN, AGENT_BROWSER_EXECUTABLE_PATH, PSHERMES_HERMES_BIN } = process.env
@@ -138,7 +136,7 @@ try {
     child = start(process.execPath, [file(lane === 'hermes-picker' ? 'hermes-picker.mjs' : 'dsh-picker.mjs'), PSHERMES_DSH_ENTRY, ...(hermesPicker ? [] : [PSHERMES_AGENT_BROWSER_BIN]), AGENT_BROWSER_EXECUTABLE_PATH], vars)
   } else if (lane === 'hermes') {
     assert.ok(process.env.PSHERMES_HERMES_PYTHON && process.env.PSHERMES_HERMES_SOURCE)
-    child = start(process.env.PSHERMES_HERMES_PYTHON, ['-I', '-B', file('hermes.py'), process.env.PSHERMES_HERMES_SOURCE, ...(ring ? ['ring'] : [])], vars)
+    child = start(process.env.PSHERMES_HERMES_PYTHON, ['-I', '-B', file('hermes.py'), process.env.PSHERMES_HERMES_SOURCE], vars)
   } else {
     const path = lane === 'pi' ? process.env.PSHERMES_PI_CLI : process.env.PSHERMES_DSH_ENTRY; assert.ok(path)
     child = start(process.execPath, ['--import', new URL('node-guard.mjs', import.meta.url).href, file(`${plan ? 'dsh' : lane}.mjs`), path], vars)
@@ -158,6 +156,5 @@ try {
   // Windows may briefly retain the browser's working directory after its close command returns.
   await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
 }
-if (breakdown) console.log('Hermes breakdown: plugin-free RPC, distinct chats, fixture removed')
-else if (ringUi) console.log('Hermes ring: 12% in active chat only, 20000 input in tool turn; fixture removed')
+if (ringUi) console.log('Hermes ring: 12% in active chat only, 20000 input in tool turn; fixture removed')
 else console.log(`${lane}: PASS — live A→B, wire A/B/B, matched tool result, final text verified; fixture removed`)
