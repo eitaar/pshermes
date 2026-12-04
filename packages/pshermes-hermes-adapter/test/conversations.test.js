@@ -33,7 +33,7 @@ async function host({ saved = [], failMount = false, missing = [], unreadable = 
     mappings: { views: () => [...views], rememberView: async (id, value) => views.set(id, value), deletion: id => deleting.includes(id) },
     mount: async config => { if (failMount) throw new Error('mount refused'); mounted.push(config.sessionId); mountedOptions.push(config) },
     readSettings, setReasoning, setModel, discard, compact, harness, defaultEntry, catalog, getCatalog, getSessionCatalog, getDefaultEntry,
-    isLocal, nativeProviderFor, localProviderFor: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes',
+    isLocal, nativeProviderFor,
   })
   const disposeAll = async () => { for (const dispose of disposers.reverse()) await dispose() }
   return { ctx, routes, service, views, published, mounted, mountedOptions, released, warnings, disposeAll,

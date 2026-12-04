@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { piChildArgs } from '../src/pi-rpc.js'
-import { declaredDescriptor } from '../src/pi-local-models.js'
+import * as localModels from '@pshermes/provider/local-model-capabilities'
 
 test('the Host supplies declared capabilities over the catalog channel', async t => {
   const server = createServer((_request, res) => {
@@ -99,14 +99,13 @@ test('the catalog channel reports the plan flag a catalog-only install relies on
   assert.deepEqual(sent.at(-1).models, [{ id: planModel, levels: ['high'], siwc: true }, 'alpha'])
 })
 
-test('a declared capability override shapes the live Pi descriptor it belongs to', () => {
-  const base = { input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 16384 }
-  // Only what the declaration knows better than the catalog: limits and modalities, never protocols.
-  assert.deepEqual(declaredDescriptor({ input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 }, base),
-    { input: ['text', 'image'], reasoning: false, contextWindow: 200000, maxTokens: 8192 })
-  assert.deepEqual(declaredDescriptor(undefined, base), undefined)
-  // A declaration without limits keeps the catalog's own figures.
-  assert.deepEqual(declaredDescriptor({ input: ['text'] }, base), { ...base, input: ['text'] })
+test('a declaration overrides only modalities and valid token limits, not the live protocol or reasoning', () => {
+  assert.equal(typeof localModels.declaredCapabilities, 'function')
+  const { declaredCapabilities } = localModels
+  assert.deepEqual(declaredCapabilities({ input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192, api: 'other', reasoning: true }),
+    { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 })
+  assert.deepEqual(declaredCapabilities({ input: ['text'], maxTokens: '8192' }), { input: ['text'] })
+  assert.deepEqual(declaredCapabilities(), {})
 })
 
 test('opted-in Pi refresh keeps exact protocols and only retains verified models across temporary listing failures', async t => {

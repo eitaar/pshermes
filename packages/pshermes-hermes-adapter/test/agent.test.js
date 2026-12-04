@@ -1689,7 +1689,8 @@ test('configured Hermes seat can discard its first unknown turn through the owne
   const ctx = { connection: { fetch: { register: route => routes.set(route.path, route) } }, effect: setup => setup() }
   const modelRoute = { model: 'fixture', provider: 'example' }, config = { sessionId, modelRoute }
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8')
-  const direct = source.match(/  if \(typeof config.sessionId[^]*?(?=  \/\/ Which model)/)[0]
+  const direct = source.match(/^  if \(typeof config\.sessionId[^]*?^  \}/mu)?.[0]
+  assert.ok(direct, 'the configured session is mounted during apply')
   const mount = async options => h = await host(shared, { mappings, nativeInfo: modelRoute, lazyStart: true, applyEngine: engine }, options)
   await new Function('config', 'mappings', 'mount', `return (async () => {${direct}})()`)(config, mappings, mount)
   t.after(h.dispose)

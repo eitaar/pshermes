@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { createConfigurationSnapshot, allowedEfforts } from '../src/configuration-snapshot.js'
+import { nativeRowFor } from '../src/model-registry.js'
 
 function configuration(generation) {
   const providers = {
@@ -23,25 +24,6 @@ function configuration(generation) {
   }
 }
 
-function assertGeneration(current, prepared) {
-  for (const harness of ['hermes', 'pi', 'dsh']) {
-    assert.equal(current.entriesFor(harness), prepared.entries[harness])
-    const selected = prepared.entries[harness].find(entry => entry.id === prepared.registry.defaults[harness])
-    assert.deepEqual(current.defaultEntryFor(harness), { model: selected.model, provider: selected.provider })
-    assert.deepEqual(current.catalogFor(harness), prepared.entries[harness].map((entry, index) => ({
-      model: entry.model, provider: entry.provider,
-      reasoning: { efforts: index === 1 ? [{ id: 'off', name: 'Off' }]
-        : [...(harness === 'hermes' ? [{ id: 'none', name: 'Off' }] : []), { id: 'high', name: 'High' }] },
-    })))
-  }
-  assert.equal(current.piEnvironment, prepared.environments.pi)
-  assert.equal(current.hermesEnvironment, prepared.environments.hermes)
-  assert.equal(current.dshEnvironment, prepared.environments.dsh)
-  assert.deepEqual(current.unsetEnv, { [prepared.registry.providers.key.apiKeyEnv]: undefined })
-  assert.equal(current.piAgentDir, prepared.registry.runtimes.pi.directory)
-  assert.equal(current.hermesAgentDir, prepared.registry.runtimes.hermes.directory)
-}
-
 for (const modelRoute of [false, '', 0]) {
   test(`index Hermes mount selects the registry default for modelRoute=${JSON.stringify(modelRoute)}`, async () => {
     const prepared = configuration('A')
@@ -51,13 +33,12 @@ for (const modelRoute of [false, '', 0]) {
     const mountSource = source.match(/const mount = (async options => \{[\s\S]*?\n  \})/)
     assert.ok(mountSource, 'index.js must define the Hermes mount closure')
     const mount = new Function('snapshot', 'ctx', 'deps', 'authority', 'handles', 'mountAgent', 'allowedEfforts',
-      'localNativeProvider', 'CHAT_ROW', 'nativeProviderFor',
+      'nativeRowFor', 'nativeProviderFor',
       `return (${mountSource[1]})`)(snapshot, {}, {}, undefined, new Map(), async (_ctx, options) => options,
       (selected, harness) => {
         assert.equal(selected, prepared.entries.hermes[0], 'select the registry default entry')
         return allowedEfforts(selected, harness)
-      }, value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', '-chat',
-      async () => 'custom:pshermes')
+      }, nativeRowFor, async () => 'custom:pshermes')
     const mounted = await mount({ sessionId: 'falsy-route', modelRoute })
     assert.deepEqual(mounted.efforts, ['none', 'high'])
     assert.equal(mounted.modelRoute, modelRoute, 'do not rewrite the caller route')
