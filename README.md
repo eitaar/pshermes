@@ -20,7 +20,7 @@ You can keep model and provider settings together, and use one ChatGPT sign-in a
 
 ## Install
 
-Add two plugins to an existing dsh WebUI profile. Before you start, you'll need:
+Add pshermes to an existing dsh WebUI profile as one bundle. Before you start, you'll need:
 
 - Node.js **22.19+ in the 22.x line, or 24+**.
 - An installed dsh WebUI profile.
@@ -29,26 +29,27 @@ Add two plugins to an existing dsh WebUI profile. Before you start, you'll need:
 
 The [Windows installation record](docs/verification/2026-11-12-ordinary-install.md) uses npm-installed dsh `0.2.2-rc.1`.
 
-From this repository's root, package both plugins:
+Install the bundle from a Git address. It is the repository root, and dsh both records it in the
+profile's bundle list and applies its layers, so no profile file is edited by hand:
 
 ```sh
-npm pack ./packages/pshermes-session ./packages/pshermes-hermes-adapter
+dsh plugin --profile web add "git+file:///path/to/pshermes"
 ```
 
-Install them into your existing profile. This PowerShell example uses the `web` profile:
+A local `git+file://` address installs the committed tree at the address you name, which is how an
+unpublished change is verified; commit first or append `#<commit>`. On Windows the address needs
+three slashes, for example
+`dsh plugin --profile web add "git+file:///C:/Users/you/src/pshermes"`. Once the repository is public
+the same command takes the repository address:
 
-```powershell
-$pshermesDshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME ".dsh" }
-$pshermesProfile = Join-Path $pshermesDshHome "profiles/web"
-npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-hermes-adapter-0.0.1.tgz
+```sh
+dsh plugin --profile web add github:eitaar/pshermes
 ```
 
-In that profile's `package.json`, keep its existing `dsh.profile.bundles` entries and
-append `@pshermes/session`, then `@pshermes/hermes-adapter`, in that order.
-The session plugin must load first. The adapter cannot start on its own. The first
-publish also requires a live `pshermes-hermes-adapter` row in the profile's composed
-`cordis.patch.yml` — see [mounting the plugin rows](docs/install.md#2-mount-the-plugin-rows);
-a bundle list entry alone does not create that row.
+Install the repository root only. The bundle ships `@pshermes/provider`, `@pshermes/session` and
+`@pshermes/hermes-adapter` as source and mounts the session row and then the adapter row. A
+`packages/` subdirectory installed alone can mount its own row, but the adapter cannot start
+without the provider and session packages the root bundle supplies.
 
 ## Quickstart
 

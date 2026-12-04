@@ -34,11 +34,10 @@ Existing installations remain unchanged until they explicitly adopt central mode
    - `runtimes.pi.directory` is the native Pi agent directory (normally `~/.pi/agent`). The adapter supplies it to its Pi children without replacing extensions, tools or MCP configuration.
    - `runtimes.hermes.directory` must be the existing native Hermes home: the already configured `HERMES_HOME`, otherwise `%LOCALAPPDATA%/hermes` on Windows or `~/.hermes` elsewhere. No second Hermes installation/home is created.
    - `runtimes.dsh.configFile` must be the selected profile's `cordis.patch.yml` under `DSH_HOME/profiles/<profile>` (default `~/.dsh/profiles/<profile>`). Native locations are absolute. Symlinked publication locations and changing locations after ownership has been established are refused; relocation management is deferred.
-   - The profile patch must already contain the enabled `pshermes-hermes-adapter` row. A bundle
-     entry alone (`dsh.profile.bundles` in `package.json`) does not create the row the publish
-     validates against — the row must exist in the profile's composed `cordis.patch.yml`, so
-     follow [mounting the plugin rows](install.md#2-mount-the-plugin-rows) before the first
-     publish.
+   - The profile patch must end up with the enabled `pshermes-hermes-adapter` row. The installed
+     bundle supplies it — its adapter layer inserts the row into the profile's composed
+     configuration, so no row is mounted by hand (see
+     [installing the bundle](install.md#1-install-the-bundle)).
    - If other bundle layers/overlays supply custom `llm-pi-ai` provider settings, first consolidate the effective provider settings into that profile's `llm-pi-ai` override. A native patch replaces a row's whole `config`; this workflow preserves that profile's existing fields, not hidden competing overlay authorities. Do not pass additional native configuration overlays through this launcher.
 5. Put each provider API key **only** in `.env` beside `models.yml`, e.g. `EXAMPLE_API_KEY=<your-key>`. Never place real values in YAML. Restrict the canonical directory and files to your account (POSIX directory `0700`, `.env` `0600`; on Windows use an owner-only ACL). Exclude the canonical file, runner copies and private backups from version control. The repository also ignores dotenv and generated ownership artifacts.
    - Credential references must be dedicated secret-variable names, not runtime-location/loader controls such as `HERMES_HOME`, `NODE_OPTIONS` or `PSHERMES_*`.
