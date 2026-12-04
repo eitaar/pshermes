@@ -27,10 +27,11 @@ The bundle ships `@pshermes/provider`, `@pshermes/session` and `@pshermes/hermes
 so a Git install builds nothing and runs no prepare step. A local `git+file://` address verifies an
 unpublished change, but installs the committed tree: commit first or append `#<commit>`. On Windows
 the address needs three slashes, `git+file:///C:/Users/you/src/pshermes`. Once the repository is
-public the same command takes its address:
+public the same command takes its address. Pin `#develop` until the bundle reaches the default
+branch; a ref without it installs a placeholder that mounts nothing:
 
 ```text
-dsh plugin --profile <profile> add github:eitaar/pshermes
+dsh plugin --profile <profile> add github:eitaar/pshermes#develop
 ```
 
 ### Replacing a split install, and upgrading
