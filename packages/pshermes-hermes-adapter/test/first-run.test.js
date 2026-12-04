@@ -8,6 +8,7 @@ import { readHandle } from '@pshermes/provider/control-file'
 import { installDashboardService } from '../src/dashboard-service.js'
 import { createFirstRunStore, defaultPiDirectory } from '../src/first-run.js'
 import { installLocalProvider } from '../src/local-provider.js'
+import { refreshInBackground } from '../src/local-provider-host.js'
 import { prepareModelConfiguration } from '../src/model-configuration.js'
 import { dashboard, fixture } from '../fixtures/dashboard-auth.mjs'
 
@@ -159,4 +160,21 @@ test('a restart binds the same declared port again', async t => {
     assert.equal((await readHandle(f.directory)).origin, `http://127.0.0.1:${port}`, round)
     for (const dispose of disposers) await dispose()
   }
+})
+
+// The mount's first catalog read reaches an upstream, and an account whose provider cannot be
+// reached would hold the boot that prints the Host's address. It is kicked, never awaited, and it
+// carries its own budget so a listener that accepts and never answers cannot leak the read either.
+test('the mount kicks the first catalog read with its own budget instead of awaiting it', async () => {
+  const budget = []
+  const neverAnswers = signal => { budget.push(signal); return new Promise(() => {}) }
+  assert.equal(refreshInBackground(neverAnswers, () => assert.fail('a pending read is not a failure')), undefined,
+    'the caller is never handed a promise to await')
+  assert.equal(budget.length, 1)
+  assert.ok(budget[0] instanceof AbortSignal, 'the read carries the budget that bounds it')
+  assert.equal(budget[0].aborted, false)
+  const failures = []
+  refreshInBackground(async () => { throw new Error('unreachable') }, message => failures.push(message))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(failures, ['Local pshermes model list unavailable'])
 })

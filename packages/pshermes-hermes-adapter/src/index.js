@@ -33,6 +33,8 @@ import { defaultModelRegistryDir, readinessOf, orUndefined } from './readiness.j
 
 export { startBackend } from './backend.js'
 export const name = 'pshermes-hermes-adapter'
+/** How long after the mount dsh's own editor is asked for the default-model seed. */
+export const dshSeedDelayMs = 1500
 export const inject = ['sessions', 'sessionQuery', 'agents', 'storageDomain', 'llm',
   'pshermesSessions', 'sessionPersistence', 'workspaceRegistry', 'connection', 'sessionController', 'attachments',
   'sessionProjections']
@@ -64,11 +66,20 @@ export async function apply(ctx, initialConfig = {}) {
     const route = dshDefaultRoute({ registry: prepared.registry, entries: prepared.entries.dsh,
       defaultId: prepared.savedDefaults?.dsh ?? prepared.registry.defaults.dsh })
     try {
-      if (await seedDshDefault({ editor: ctx.get?.('configEditor'), route }) === 'seeded') {
-        ctx.logger?.('pshermes')?.info?.('%s', 'seeded the dsh default model')
-      }
+      // Not awaited: dsh's own configuration editor waits for the profile to settle, so a mount that
+      // awaited it never finished (measured: port bound, no URL, no error, no pending I/O).
+      // shortcut: a fixed post-mount delay, revisit if dsh exposes a ready event.
+      const seed = setTimeout(() => {
+        seedDshDefault({ editor: ctx.get?.('configEditor'), route }).then(result => {
+          if (result === 'seeded') ctx.logger?.('pshermes')?.info?.('%s', 'seeded the dsh default model')
+        }, error => {
+          // A Host without a writable profile still starts: the owner picks a model in the picker.
+          ctx.logger?.('pshermes')?.warn?.('dsh default seed skipped: %s', error?.message ?? 'unknown')
+        })
+      }, dshSeedDelayMs)
+      seed.unref?.()
+      ctx.effect?.(() => () => clearTimeout(seed), 'pshermes-dsh-default.seed')
     } catch (error) {
-      // A Host without a writable profile still starts: the owner picks a model in the picker.
       ctx.logger?.('pshermes')?.warn?.('dsh default seed skipped: %s', error?.message ?? 'unknown')
     }
   }

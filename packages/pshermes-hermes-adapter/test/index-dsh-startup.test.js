@@ -7,7 +7,7 @@ import { stringify } from 'yaml'
 import { installDashboardService } from '../src/dashboard-service.js'
 import * as engine from '../src/apply-engine.js'
 import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
-import { grouped } from '../src/index.js'
+import { dshSeedDelayMs, grouped } from '../src/index.js'
 import { localPickerEntry, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
 import { dshDefaultRoute, repairProfilePatch, seedDshDefault } from '../src/dsh-default.js'
@@ -33,7 +33,7 @@ async function start(t, directory, overrides = {}, config = {}, services = {}) {
   // Installed fixtures model an owner who already signed in; P1-3 classifies a missing sign-in as uninitialized.
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
-    dshDefaultRoute, repairProfilePatch, seedDshDefault,
+    dshDefaultRoute, repairProfilePatch, seedDshDefault, dshSeedDelayMs,
     localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', CHAT_ROW: '-chat', grouped, localPickerEntry, siwcName,
     allowedEfforts: () => ['off'],
     createPiRuntime: () => ({ dispose() {}, start: async () => {} }),
@@ -102,8 +102,30 @@ test('index dsh startup seeds the dsh default once through the configuration edi
     edit: async (_entry, change) => { edits.push(change({}, {})) },
   }
   await start(t, f.directory, {}, {}, { configEditor })
+  // The seed waits for the mount to finish: dsh's editor answers only once the profile settled.
+  assert.deepEqual(edits, [], 'the mount does not wait for the editor')
+  await new Promise(resolve => setTimeout(resolve, dshSeedDelayMs + 300))
   // The registry's dsh default is a declared ChatGPT model, so it lands in the one plan group.
   assert.deepEqual(edits, [{ provider: 'pshermes', model: 'sol' }])
+})
+
+// Measured on dsh 0.2.2-rc.5: the editor's own edit waits for the profile to settle, so a mount that
+// awaited it bound its port and never printed the address. A dead seed must not do that again.
+test('index dsh startup mounts even when the default-model seed never answers', async t => {
+  const f = await fixture(t)
+  const asked = []
+  const dashboards = []
+  const outcome = await Promise.race([
+    start(t, f.directory, { seedDshDefault: options => { asked.push(options); return new Promise(() => {}) },
+      installDashboardService: (_ctx, input) => dashboards.push(input) }).then(() => 'mounted'),
+    new Promise(resolve => setTimeout(() => resolve('blocked'), 4000)),
+  ])
+  assert.equal(outcome, 'mounted', 'the mount waited for dsh to accept its default model')
+  // The dashboard is what the owner repairs from, so it exists whatever the seed is doing.
+  assert.equal(dashboards.length, 1)
+  await new Promise(resolve => setTimeout(resolve, dshSeedDelayMs + 300))
+  assert.equal(asked.length, 1, 'the seed is still asked for, once, after the mount')
+  assert.deepEqual(asked[0].route, { provider: 'pshermes', model: 'sol' })
 })
 
 test('an install whose adapter row names no local provider directory still mounts', async t => {
