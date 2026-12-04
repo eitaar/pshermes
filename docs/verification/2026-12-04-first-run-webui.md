@@ -160,9 +160,34 @@ its change:
   its refusal copy is rendered verbatim, and a failed loopback is one card rather than a replaced
   panel.
 
+## Live run: real OAuth, real plan reply (done after the fixture run)
+
+The steps above were re-run with no fixtures, in a disposable `DSH_HOME` and configuration directory
+on Windows with dsh `0.2.2-rc.5`, after the owner completed the ChatGPT sign-in in the browser the
+dashboard opened.
+
+1. Fresh boot with no registry: the URL printed in 17 s; overview `ready: uninitialized`.
+2. `POST setup/initialize` while signed out: `409` sign-in copy, nothing written.
+3. Owner sign-in through the dashboard: `auth.state: stored`, one connected registration.
+4. `POST setup/initialize` → `200 { ok: true, hostRestartRequired: true }`. The store named
+   `openai/gpt-6.2-sol` as every harness default and reserved loopback port 62520.
+5. `POST setup/publish` → `200`, `hermes: applied`, `pi: applied-at-next-spawn`. The projected files
+   were written into disposable Pi and Hermes directories.
+6. Host restart: the URL printed in 16 s and overview reported `localProvider: { state: 'listening' }`.
+7. `GET http://127.0.0.1:62520/v1/models` with the generated key → `200` with the real SIWC
+   offerings (`openai/gpt-6.2-sol`, `openai/gpt-6.2-astra`, …) and their reasoning levels.
+8. One real Responses stream through that loopback completed (`response.created` onward).
+9. In the WebUI itself: a new session on `gpt-6.2-sol`, prompt `Reply with exactly: pong`, answer
+   `pong` — `完了まで 4秒`, `使用量 22.5K tok`. No hand-written file, no second terminal, no manual
+   model row.
+
+Before the second boot fix this same profile printed nothing for 75 s (case 3 of the boot shapes),
+so the live run also reproduces the hang the fix removes.
+
 ## Open points
 
-- The live OAuth round trip and a real plan reply turn were not run here; the parent owns them.
+- The live OAuth round trip and the real plan reply turn ran afterwards; see the live section above.
+  The earlier fixture run stays as the reproducible record of the refusal paths.
 - A registry that declares an API-key provider now served by the Host means the CLI-era
   `provider.yml` connections are not read. Owners who keep an external provider set
   `localProviderDirectory`, which leaves that provider untouched.
