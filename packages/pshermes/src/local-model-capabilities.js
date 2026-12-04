@@ -20,6 +20,21 @@ export const ownedGroup = (native, model, plan = isPlanModel(model)) => {
 export const ownedGroupName = (native, provider) => provider === native ? 'openai' : provider.slice(native.length + 1)
 // A group id is only a heading; a request that reaches the harness names the native provider.
 export const ownedNative = (native, provider) => provider.startsWith(`${native}-`) ? native : provider
+const endpointFor = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
+export function localModelApi(endpoints, preferred) {
+  const supports = api => Object.hasOwn(endpointFor, api) && endpoints?.includes(endpointFor[api])
+  return supports(preferred) ? preferred : Object.keys(endpointFor).find(supports)
+}
+
+// A declaration can override modalities and limits, never the catalog's protocol or reasoning.
+export function declaredCapabilities(capabilities) {
+  const overrides = {}
+  if (Array.isArray(capabilities?.input)) overrides.input = capabilities.input
+  if (Number.isSafeInteger(capabilities?.contextWindow)) overrides.contextWindow = capabilities.contextWindow
+  if (Number.isSafeInteger(capabilities?.maxTokens)) overrides.maxTokens = capabilities.maxTokens
+  return overrides
+}
+
 export const planCompat = { supportsMaxOutputTokens: false, supportsLongCacheRetention: false,
   supportsMidConvoSystemMessages: true, supportsAdditionalTools: true }
 const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']

@@ -13,10 +13,10 @@ import { createRuntime } from './runtime.js'
 import { installConversations } from './conversations.js'
 import { shareBackend } from './shared-backend.js'
 import { createPiRuntime, isInheritedPiWorkOnly } from './pi-runtime.js'
-import { prepareModelConfiguration, localNativeProvider } from './model-configuration.js'
+import { prepareModelConfiguration } from './model-configuration.js'
 import { dshDefaultRoute, repairProfilePatch, seedDshDefault } from './dsh-default.js'
 import { localPickerEntry, ownedGroup, ownedGroupName, isPlanModel } from '@pshermes/provider/local-model-capabilities'
-import { CHAT_ROW } from './model-registry.js'
+import { nativeRowFor } from './model-registry.js'
 // The picker heads one group per connection; the harness still receives its native provider.
 export const grouped = (entry, native) => {
   const provider = ownedGroup(native, entry.model, entry.siwc === true || isPlanModel(entry.model))
@@ -187,17 +187,12 @@ export async function apply(ctx, initialConfig = {}) {
   const handles = new Map()
   const mount = async options => {
     const stored = options.modelRoute ? options.modelRoute : snapshot.current.defaultEntryFor('hermes')
-    // A stored route can still name the provider its model was declared on, which a loopback
-    // install cannot start; there the harness always talks to its one native row. An absent route
-    // still resolves inside the runtime, so the caller's value is passed through unchanged.
-    const localRow = localNativeProvider('hermes')
-    // A route that already names one of this install's own rows is the row Hermes resumed on, so it
-    // is kept: rewriting the Chat Completions companion to the Responses row would make
-    // `verifyModel` reject the resumed session and refuse every later prompt.
-    const route = options.modelRoute && snapshot.current.local
-      && options.modelRoute.provider !== localRow && options.modelRoute.provider !== localRow + CHAT_ROW
-      ? { ...options.modelRoute, provider: localRow }
-      : options.modelRoute
+    // A route from before the loopback cutover may still name the upstream provider.
+    let route = options.modelRoute
+    if (route && snapshot.current.local) {
+      const provider = nativeRowFor('hermes', undefined, route.provider)
+      if (provider !== route.provider) route = { ...route, provider }
+    }
     // A loopback install names its own row on the route while the registry still names the
     // provider each model was declared on, so only the model identifies the entry there.
     const selected = snapshot.current.entriesFor('hermes')?.find(entry => entry.model === stored?.model
@@ -227,27 +222,12 @@ export async function apply(ctx, initialConfig = {}) {
     if (!storedSeat) await mappings.rememberView(config.sessionId, { cwd: handle.agent.session.header.cwd,
       ...(seat ? { modelRoute: seat } : {}) })
   }
-  // Which model a new manual conversation starts on is the registry's decision, and the provider
-  // travels with it: the same wire model can be reachable through more than one provider.
-  // Hermes speaks one protocol per provider row, so the row follows what the model advertises: a
-  // Chat-Completions-only model goes through the companion row, and an unverified listing falls back
-  // to the SIWC test it always used. The picker and the create route share this rule, or a
-  // conversation would start on a row whose protocol the model does not speak.
-  const hermesNamespace = () => snapshot.current.entriesFor('hermes')
-    ?.find(entry => entry.providerId === 'pshermes')?.provider
-    ?? (snapshot.current.local ? localNativeProvider('hermes') : undefined)
-  const hermesNativeRow = (model, row) => {
-    const chatOnly = Array.isArray(row?.endpoints) ? !row.endpoints.includes('/v1/responses')
-      : !(row?.siwc === true || isPlanModel(model))
-    return chatOnly ? hermesNamespace() + CHAT_ROW : hermesNamespace()
-  }
   // Hoisted: the configured-session mount above can run before this line during apply().
   async function nativeProviderFor(model) {
-    // Fresh after a Host start nothing is verified yet, and a guess here is what decides where the
-    // first prompt goes; ask once, and fall back to the published Responses row if even that fails.
+    if (!snapshot.current.local) return undefined
+    // A fresh Host asks the catalog before falling back to the published Responses row.
     const rows = await hermesLocal.read(true) ?? await hermesLocal.read(false)
-    const row = rows?.find(entry => (entry.id ?? entry) === model)
-    return row === undefined ? hermesNamespace() : hermesNativeRow(model, row)
+    return nativeRowFor('hermes', rows?.find(entry => (entry.id ?? entry) === model))
   }
   await installConversations(ctx, config, { mappings, mount, getCatalog: () => snapshot.current.catalogFor('hermes'),
     isLocal: () => snapshot.current.local, nativeProviderFor,
@@ -257,15 +237,14 @@ export async function apply(ctx, initialConfig = {}) {
     async getSessionCatalog(_id, refresh) {
       const catalog = snapshot.current.catalogFor('hermes')
       const ids = await hermesLocal.read(refresh)
-      if (ids === undefined) return catalog
-      const namespace = hermesNamespace()
-      if (!namespace) return catalog
+      if (ids === undefined || !snapshot.current.local) return catalog
+      const namespace = nativeRowFor('hermes')
       const applied = new Map(catalog.filter(entry => entry.provider === namespace).map(entry => [entry.model, entry]))
       return [...catalog.filter(entry => entry.provider !== namespace),
         ...ids.map(row => {
           const model = row.id ?? row
           return grouped(localPickerEntry(row, applied.get(model) ?? { model, provider: namespace, reasoning: { efforts: [] } }),
-            hermesNativeRow(model, row))
+            nativeRowFor('hermes', row))
         })]
     },
     getDefaultEntry: () => snapshot.current.defaultEntryFor('hermes'),
@@ -279,17 +258,18 @@ export async function apply(ctx, initialConfig = {}) {
     compact: id => ctx.sessions.get(id) ? handles.get(id)?.compact?.() : undefined,
   })
   const piHandles = new Map()
+  const piRow = nativeRowFor('pi')
   await installConversations(ctx, config, { harness: 'pi', mappings: piMappings,
     isLocal: () => snapshot.current.local,
     getCatalog: () => snapshot.current.catalogFor('pi'),
     async getSessionCatalog(id, refresh) {
       const ids = ctx.sessions.get(id) ? await piHandles.get(id)?.readLocalModels(refresh) : undefined
       const catalog = snapshot.current.catalogFor('pi')
-      if (!ids) return catalog.map(entry => entry.provider === 'pshermes' ? grouped(localPickerEntry(entry.model, entry), 'pshermes') : entry)
-      const local = new Map(catalog.filter(entry => entry.provider === 'pshermes').map(entry => [entry.model, entry]))
-      return [...catalog.filter(entry => entry.provider !== 'pshermes'), ...ids.map(row => {
+      if (!ids) return catalog.map(entry => entry.provider === piRow ? grouped(localPickerEntry(entry.model, entry), piRow) : entry)
+      const local = new Map(catalog.filter(entry => entry.provider === piRow).map(entry => [entry.model, entry]))
+      return [...catalog.filter(entry => entry.provider !== piRow), ...ids.map(row => {
         const model = row.id ?? row
-        return grouped(localPickerEntry(row, local.get(model) ?? { model, provider: 'pshermes', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }), 'pshermes')
+        return grouped(localPickerEntry(row, local.get(model) ?? { model, provider: piRow, reasoning: { efforts: [{ id: 'off', name: 'Off' }] } }), piRow)
       })]
     },
     getDefaultEntry: () => snapshot.current.defaultEntryFor('pi'),
@@ -297,18 +277,14 @@ export async function apply(ctx, initialConfig = {}) {
       // The same repair as Hermes: a persisted route from before the loopback cutover names the
       // upstream provider, and Pi would be launched with a provider it cannot resolve.
       const route = snapshot.current.local && options.modelRoute
-        ? { ...options.modelRoute, provider: localNativeProvider('pi') }
+        ? { ...options.modelRoute, provider: piRow }
         : options.modelRoute
       const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === route?.model
         && (snapshot.current.local || entry.provider === route?.provider))
       const piOptions = { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'pi'),
-        // Declared capabilities travel to the child with every catalog read: its own rows name only
-        // the default model, so nothing else can tell it what a declared model accepts.
+        // An empty map tells the live child to clear its previous overrides.
         get pi() {
-          const capabilities = Object.fromEntries((snapshot.current.entriesFor('pi') ?? [])
-            .filter(entry => entry.capabilities !== undefined)
-            .map(entry => [entry.model, entry.capabilities]))
-          return { ...config.pi, ...(Object.keys(capabilities).length ? { capabilities } : {}) }
+          return { ...config.pi, capabilities: snapshot.current.capabilitiesFor('pi') }
         },
       }
       const handle = await mountAgent(ctx, piOptions,

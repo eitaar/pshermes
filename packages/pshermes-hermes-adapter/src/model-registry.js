@@ -1,11 +1,22 @@
 import { canonicalModelId } from '@pshermes/provider/model-id'
+import { isPlanModel, localModelApi } from '@pshermes/provider/local-model-capabilities'
 
 export const harnesses = ['pi', 'hermes', 'dsh']
 // The one provider a harness may name without declaring any of its models: the local
 // provider serves its catalog live, so its default resolves through the provider row alone.
 export const LOOPBACK_PROVIDER = 'pshermes'
 // The local provider serves both protocols on one endpoint; Hermes needs one row per protocol.
-export const CHAT_ROW = '-chat'
+export const hermesRows = { responses: `custom:${LOOPBACK_PROVIDER}`, chat: `custom:${LOOPBACK_PROVIDER}-chat` }
+export function nativeRowFor(harness, row, savedProvider) {
+  if (harness !== 'hermes') return LOOPBACK_PROVIDER
+  const { responses, chat } = hermesRows
+  // Hermes resumes on a saved native row even if the live catalog has changed.
+  if (savedProvider === responses || savedProvider === chat) return savedProvider
+  if (row === undefined) return responses
+  const useResponses = Array.isArray(row.endpoints)
+    ? localModelApi(row.endpoints) === 'openai-responses' : isPlanModel(row)
+  return useResponses ? responses : chat
+}
 export const LOCAL = /^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/
 export const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 export const protocols = {

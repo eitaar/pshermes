@@ -1,21 +1,10 @@
 import { discoverProviderModels } from '@pshermes/provider/model-discovery'
 
-import { isPlanModel, nativeThinking, planCompat, siwcName } from '@pshermes/provider/local-model-capabilities'
+import { declaredCapabilities, isPlanModel, localModelApi, nativeThinking, planCompat, siwcName } from '@pshermes/provider/local-model-capabilities'
 
 const provider = 'pshermes'
-const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
 const defaults = { input: ['text'], reasoning: false, contextWindow: 128000, maxTokens: 16384,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
-
-/** A declaration only overlaps a live descriptor where it is more specific: what the upstream
- * catalog says about protocols and reasoning stays authoritative. */
-export const declaredDescriptor = (capabilities, base = defaults) => {
-  if (capabilities === null || typeof capabilities !== 'object') return undefined
-  return { ...base,
-    ...(Array.isArray(capabilities.input) ? { input: capabilities.input } : {}),
-    ...(Number.isSafeInteger(capabilities.contextWindow) ? { contextWindow: capabilities.contextWindow } : {}),
-    ...(Number.isSafeInteger(capabilities.maxTokens) ? { maxTokens: capabilities.maxTokens } : {}) }
-}
 
 export default function (pi) {
   let listener
@@ -58,11 +47,11 @@ export default function (pi) {
         if (plan) planIds.add(id)
         // The default model always has a bootstrap row, so a declaration has to overlay it rather
         // than stand in for it, or the published model keeps the generic limits.
-        const configuredRow = configured.get(id)
-        const known = declaredDescriptor(declared.get(id), configuredRow) ?? configuredRow
-        const api = paths?.includes(endpoints[known?.api]) ? known.api : Object.keys(endpoints).find(api => paths?.includes(endpoints[api]))
+        const known = configured.get(id)
+        const api = localModelApi(paths, known?.api)
         const planName = siwcName(id) ?? (plan ? `openai/${id.slice(id.indexOf('/') + 1)}` : undefined)
-        if (api) models.push({ ...(known ?? defaults), id, name: planName ?? known?.name ?? id, api, baseUrl,
+        if (api) models.push({ ...(known ?? defaults), ...declaredCapabilities(declared.get(id)), id,
+          name: planName ?? known?.name ?? id, api, baseUrl,
           ...nativeThinking(levels), ...(plan ? { compat: { ...known?.compat, ...planCompat } } : {}) })
       }
       last = models

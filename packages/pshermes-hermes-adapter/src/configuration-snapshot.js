@@ -1,4 +1,4 @@
-import { localNativeProvider } from './model-configuration.js'
+import { nativeRowFor } from './model-registry.js'
 
 export function createConfigurationSnapshot(initial) {
   // Each built slice carries the list it owns; a publish swaps the whole slice, because nothing a
@@ -9,13 +9,17 @@ export function createConfigurationSnapshot(initial) {
     local: prepared?.localDsh !== undefined,
     entriesFor: harness => prepared?.entries[harness],
     catalogFor: harness => entryCatalog(prepared?.entries[harness], harness),
+    capabilitiesFor(harness) {
+      const declared = (prepared?.entries[harness] ?? []).filter(entry => entry.capabilities !== undefined)
+      return Object.fromEntries(declared.map(entry => [entry.model, entry.capabilities]))
+    },
     defaultEntryFor(harness) {
       // A loopback install serves every model under its catalog id, which is the name the projected
       // default uses; a declared entry contributes capabilities and efforts, never the wire name.
       // Returning the wire name here would start a harness on a model its own projection never
       // declared.
       if (prepared?.localDsh !== undefined) {
-        return { model: prepared.registry.defaults[harness], provider: localNativeProvider(harness) }
+        return { model: prepared.registry.defaults[harness], provider: nativeRowFor(harness) }
       }
       const entry = prepared?.entries[harness].find(entry => entry.id === prepared.registry.defaults[harness])
       return entry === undefined ? undefined : { model: entry.model, provider: entry.provider }

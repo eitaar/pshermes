@@ -3,21 +3,17 @@ import { hostModule } from './host-modules.js'
 import { thinkingLevels } from './model-registry.js'
 
 const provider = 'pshermes'
-const endpoints = { 'openai-responses': '/v1/responses', 'openai-completions': '/v1/chat/completions' }
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
 // Only SIWC offering IDs carry a registration before the first slash.
-import { isPlanModel, catalogLevels, nativeThinking, planCompat, localProvider, localProviderName } from '@pshermes/provider/local-model-capabilities'
+import { declaredCapabilities, isPlanModel, catalogLevels, nativeThinking, planCompat, localModelApi, localProvider, localProviderName } from '@pshermes/provider/local-model-capabilities'
 const planInstructions = body => ({ ...body, input: body.input.map(item =>
   item.role === 'system' ? { ...item, role: 'developer' } : item) })
 
 function descriptor(row, baseUrl, entry, defaults) {
   const plan = isPlanModel(row)
-  const preferred = entry?.definition.api
-  const supports = api => Object.hasOwn(endpoints, api) && row.supported_endpoints.includes(endpoints[api])
-  const api = supports(preferred) ? preferred : Object.keys(endpoints).find(supports)
+  const api = localModelApi(row.supported_endpoints, entry?.definition.api)
   if (!api) return
-  const caps = entry?.capabilities
   const efforts = entry?.reasoning
   const reasoning = !!efforts && Object.values(efforts).some(value => value !== null)
   return {
@@ -28,8 +24,8 @@ function descriptor(row, baseUrl, entry, defaults) {
     ...(reasoning ? { thinkingLevelMap: Object.fromEntries(thinkingLevels
       .filter(level => efforts[level] !== null).map(level => [level, efforts[level] ?? null])) } : {}),
     ...nativeThinking(catalogLevels(row.supported_reasoning_levels)),
-    input: caps?.input ?? defaults.defaultInput, contextWindow: caps?.contextWindow ?? defaults.defaultContextWindow,
-    maxTokens: caps?.maxTokens ?? defaults.defaultMaxTokens,
+    input: defaults.defaultInput, contextWindow: defaults.defaultContextWindow, maxTokens: defaults.defaultMaxTokens,
+    ...declaredCapabilities(entry?.capabilities),
   }
 }
 
@@ -45,12 +41,16 @@ export async function registerLocalSender(ctx, { entries, inferenceKey }, readLi
   // Keyed by the catalog id the listing uses: a declaration names its wire model separately, and
   // matching on that name left every override unused.
   const known = new Map(entries.map(entry => [entry.id, entry]))
+  const configuredMaxTokens = entries.flatMap(entry => {
+    const { maxTokens } = declaredCapabilities(entry.capabilities)
+    return maxTokens === undefined ? [] : [[entry.id, maxTokens]]
+  })
   // One sender per picker group; every group shares this loopback endpoint and key.
   const profilesFor = new Map()
   const fixedFor = id => {
     if (profilesFor.has(id)) return profilesFor.get(id)
     const fixed = { ...defaults, provider: id, displayName: id === provider ? 'openai' : localProviderName(id), modelErrors: new Map(),
-      configuredMaxTokens: new Map(id === provider ? entries.map(entry => [entry.id, entry.capabilities.maxTokens]) : []),
+      configuredMaxTokens: new Map(id === provider ? configuredMaxTokens : []),
       imageOffloadCountQuantum: Math.min(10, defaults.maxRequestImages),
       retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, id),
     }

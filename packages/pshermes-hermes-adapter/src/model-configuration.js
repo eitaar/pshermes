@@ -3,13 +3,12 @@ import { isAbsolute, join, dirname, resolve } from 'node:path'
 import { parseEnv, isDeepStrictEqual } from 'node:util'
 import { parseDocument, isMap, isSeq } from 'yaml'
 import { stagePrivateFile } from '@pshermes/provider/private-file'
-import { CHAT_ROW, LOCAL, LOOPBACK_PROVIDER, canonicalRegistry, defect, envKey, harnesses, protocols, validateRegistry } from './model-registry.js'
+import { LOCAL, LOOPBACK_PROVIDER, canonicalRegistry, defect, envKey, harnesses, hermesRows, nativeRowFor, protocols, validateRegistry } from './model-registry.js'
 import { dshDefaultRoute } from './dsh-default.js'
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const empty = value => object(value) && Object.keys(value).length === 0
 /** The native provider name the loopback row carries, per harness. */
-export const localNativeProvider = harness => harness === 'hermes' ? `custom:${LOOPBACK_PROVIDER}` : LOOPBACK_PROVIDER
 const ownershipName = '.pshermes-model-ownership.json'
 /** The manifest that tells Apply a first publication from a recovery of an activated one. */
 export const ownershipManifestName = ownershipName
@@ -177,7 +176,7 @@ function providerRowFields(provider, definition, harness, defaultModel) {
     // One Hermes provider row speaks one protocol. The local provider serves Chat Completions
     // for API-key connections beside the Responses default, so it needs a second row.
     if (LOCAL.test(url) && protocols[definition.api] === protocols['openai-responses']) {
-      const companion = provider.slice('custom:'.length) + CHAT_ROW
+      const companion = hermesRows.chat.slice('custom:'.length)
       for (const [key, value] of Object.entries({ name: companion, api: url, base_url: url,
         transport: protocols['openai-completions'], api_mode: protocols['openai-completions'],
         key_env: definition.apiKeyEnv ?? '', api_key: '', enabled: true, discover_models: false })) add(['providers', companion, key], value)
@@ -303,7 +302,7 @@ export async function prepareModelConfiguration(requested) {
     // A declaration adds capabilities and efforts only, so its upstream identity must not reach a
     // catalog, a picker or a route: each of them would offer a model nothing here can run.
     for (const harness of harnesses) entries[harness] = entries[harness].map(entry => ({
-      ...entry, model: entry.id, provider: localNativeProvider(harness) }))
+      ...entry, model: entry.id, provider: nativeRowFor(harness) }))
     localDsh.entries = entries.dsh
   }
   // A harness is served by one loopback provider row, so an install without that row has nothing to
@@ -333,14 +332,14 @@ export async function prepareModelConfiguration(requested) {
     external_dirs: [SHARED_SKILL_ROOT, ...(externalDirs ?? []).filter(dir => dir !== SHARED_SKILL_ROOT)] }
   if (hermes.custom_providers !== undefined && !Array.isArray(hermes.custom_providers)) defect('native.hermes', 'custom_providers must be a list')
   // Hermes prefers legacy custom_providers over providers: do not leave a shadow route.
-  const managedHermesProviders = new Set(localDsh === undefined ? [] : [LOOPBACK_PROVIDER, LOOPBACK_PROVIDER + CHAT_ROW])
+  const managedHermesProviders = new Set(localDsh === undefined ? [] : Object.values(hermesRows).map(row => row.slice('custom:'.length)))
   if (hermes.custom_providers?.some(provider => [provider?.name, provider?.provider_key].some(name => typeof name === 'string' && managedHermesProviders.has(name.trim().toLowerCase())))) defect('native.hermes', 'migrate colliding legacy custom_providers entries to providers before startup')
   const paths = {}
   for (const [harness, tree] of [['pi', pi], ['hermes', hermes]]) {
     // Pi and Hermes cannot register a runtime adapter from the Host, so the loopback row is their
     // one native write. dsh needs none: registerLocalSender registers the adapter instead.
     const generated = localDsh === undefined ? []
-      : providerRowFields(localNativeProvider(harness), localProvider, harness, registry.defaults[harness])
+      : providerRowFields(nativeRowFor(harness), localProvider, harness, registry.defaults[harness])
     paths[harness] = projection(tree, generated, ownedPaths(previous.paths[harness] ?? []), `native.${harness}`, conflicts)
   }
   // The default is a model name the local provider's catalog serves through its one provider row.
@@ -357,7 +356,7 @@ export async function prepareModelConfiguration(requested) {
     // because canonicalizing it first would erase the only evidence an undeclared plan offer has.
     const dshRoute = dshDefaultRoute({ registry, entries: entries.dsh,
       defaultId: savedRegistry?.defaults?.dsh ?? registry.defaults.dsh })
-    return [harness, { provider: harness === 'dsh' ? dshRoute?.provider ?? localNativeProvider('dsh') : localNativeProvider(harness),
+    return [harness, { provider: harness === 'dsh' ? dshRoute?.provider ?? nativeRowFor('dsh') : nativeRowFor(harness),
       model: registry.defaults[harness],
       // The harness talks to the loopback, never to the upstream the model was declared on: only the
       // capabilities and effort levels come from the declaration.

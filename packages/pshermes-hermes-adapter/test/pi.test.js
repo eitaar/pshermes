@@ -464,7 +464,7 @@ test('a declared local default refreshes the catalog before rebinding its model'
   } finally { h.runtime.dispose() }
 })
 
-test('the startup catalog read carries the declared capabilities with it', async () => {
+test('startup and picker catalog reads carry the same declared capabilities', async () => {
   // The child keeps no plan of its own, so a refresh without the declarations rebuilds the generic
   // limits and startup binds them for the first turn.
   const h = host(undefined, { pi: { localModels: true, capabilities: { glm: { contextWindow: 32000, maxTokens: 2048 } } },
@@ -477,7 +477,9 @@ test('the startup catalog read carries the declared capabilities with it', async
   }
   try {
     await h.runtime.start()
-    assert.deepEqual(seen[0]?.capabilities, { glm: { contextWindow: 32000, maxTokens: 2048 } })
+    await h.runtime.readLocalModels(true)
+    const capabilities = { glm: { contextWindow: 32000, maxTokens: 2048 } }
+    assert.deepEqual(seen, [{ refresh: true, capabilities }, { refresh: true, capabilities }])
   } finally { h.runtime.dispose() }
 })
 

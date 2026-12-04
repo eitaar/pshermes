@@ -1,4 +1,5 @@
 import { ownedGroup } from '@pshermes/provider/local-model-capabilities'
+import { nativeRowFor } from './model-registry.js'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
@@ -10,7 +11,7 @@ export const BRAND_PATH = '/api/pshermes/hermes/brand.svg'
 export async function installConversations(ctx, config, { mappings, mount, readSettings, setReasoning, setModel, recordSelection,
   harness = 'hermes', catalog = [], defaultEntry, respondUI, discard, compact,
   getCatalog = () => catalog, getSessionCatalog = getCatalog, getDefaultEntry = () => defaultEntry,
-  isLocal = () => false, nativeProviderFor, localProviderFor = harness => (harness === 'hermes' ? 'custom:pshermes' : 'pshermes') }) {
+  isLocal = () => false, nativeProviderFor = () => nativeRowFor(harness) }) {
   const ownerPreset = `pshermes-${harness}-owned`
   const basePath = `/api/pshermes/${harness}`
   // The harness decides which models it can run; there is no model-to-harness routing table.
@@ -21,10 +22,6 @@ export async function installConversations(ctx, config, { mappings, mount, readS
       || (native ? entry.nativeProvider ?? entry.provider : entry.provider) === provider))
     return matches.length === 1 ? matches[0] : undefined
   }
-  // The row a live model is served on. A harness without a protocol-split catalog keeps the one
-  // native row; Hermes resolves it from the model's advertised endpoints.
-  const nativeRowFor = async model => nativeProviderFor === undefined
-    ? localProviderFor(harness) : await nativeProviderFor(model)
   const sessionCatalog = async (id, refresh = false) => {
     try { return await getSessionCatalog(id, refresh) } catch { return undefined }
   }
@@ -37,7 +34,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
     // The row a model is served on follows the protocol it advertises, exactly as the picker and
     // the explicit-model branches do: naming the Responses row for a Chat-only default sends the
     // first prompt of a new conversation to an endpoint the model does not speak.
-    const provider = isLocal() ? await nativeRowFor(entry.model) : selected?.provider ?? entry.provider
+    const provider = isLocal() ? await nativeProviderFor(entry.model) : selected?.provider ?? entry.provider
     // A loopback install's default need not appear in the static catalog — the live one supplies
     // it — so the configured route stands on its own rather than leaving the harness with none.
     return selected === undefined
@@ -130,7 +127,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         // A local install serves its picker from the live catalog, so a model the static registry
         // does not describe is legitimate: the harness still receives its one native provider.
         if (selected === undefined && isLocal()) {
-          modelRoute = { model: input.model, provider: await nativeRowFor(input.model),
+          modelRoute = { model: input.model, provider: await nativeProviderFor(input.model),
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
         } else {
           if (!selected || (input.reasoningEffort !== undefined && !selected.reasoning.efforts.some(effort => effort.id === input.reasoningEffort))) {
@@ -139,7 +136,7 @@ export async function installConversations(ctx, config, { mappings, mount, readS
           // A loopback install serves every declared model through its one native row: routing to
           // the provider the model was declared on would name a provider the harness cannot start.
           modelRoute = { model: selected.model,
-            provider: isLocal() ? await nativeRowFor(selected.model) : selected.nativeProvider ?? selected.provider,
+            provider: isLocal() ? await nativeProviderFor(selected.model) : selected.nativeProvider ?? selected.provider,
             ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) }
         }
       } else if (input.reasoningEffort !== undefined) {
@@ -204,9 +201,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         const result = await setReasoning?.(input.sessionId, input.reasoningEffort, route.reasoning.efforts.map(({ id }) => id))
         if (!result) throw new Error('Hermes view is unavailable')
         // The effort changed on the harness; dsh's record has to name the one it confirmed.
+        const reasoningEffort = typeof result.reasoningEffort === 'string' ? result.reasoningEffort : input.reasoningEffort
         recordSelection?.(input.sessionId, { provider: route.provider, model: route.model,
-          ...(typeof result?.reasoningEffort === 'string' ? { reasoningEffort: result.reasoningEffort }
-            : input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) })
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })
         return Response.json(result, { headers })
       } catch {
         return Response.json({ error: `Could not confirm ${harness} effort; no prompt was sent` }, { status: 503, headers })
@@ -252,9 +249,9 @@ export async function installConversations(ctx, config, { mappings, mount, readS
         if (!selected) throw new Error(`${harness} view is unavailable`)
         // dsh keeps its own selection record; without this it would keep naming the previous model.
         // The harness may confirm a different effort than requested, and that one ran.
+        const reasoningEffort = typeof selected.reasoningEffort === 'string' ? selected.reasoningEffort : input.reasoningEffort
         recordSelection?.(input.sessionId, { provider: entry.provider, model: entry.model,
-          ...(typeof selected.reasoningEffort === 'string' ? { reasoningEffort: selected.reasoningEffort }
-            : input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }) })
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })
         return Response.json({ selected: { ...selected, provider: entry.provider } }, { headers })
       } catch (error) {
         // Hermes asks before an expensive model; that answer is a refusal, not a switch.

@@ -10,6 +10,7 @@ import { isInheritedPiWorkOnly } from '../src/pi-runtime.js'
 import { dshSeedDelayMs, grouped } from '../src/index.js'
 import { localPickerEntry, siwcName } from '@pshermes/provider/local-model-capabilities'
 import { prepareModelConfiguration, publishModelConfiguration } from '../src/model-configuration.js'
+import { nativeRowFor } from '../src/model-registry.js'
 import { dshDefaultRoute, repairProfilePatch, seedDshDefault } from '../src/dsh-default.js'
 import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import { installDshManagedKeys } from '../src/dsh-auth.js'
@@ -34,7 +35,7 @@ async function start(t, directory, overrides = {}, config = {}, services = {}) {
   const signedIn = (config, options) => readinessOf(config, { ...options, authStatus: async () => ({ state: 'stored' }) })
   const dependencies = { ...engine, isInheritedPiWorkOnly, createConfigurationSnapshot, prepareModelConfiguration,
     dshDefaultRoute, repairProfilePatch, seedDshDefault, dshSeedDelayMs,
-    localNativeProvider: value => value === 'hermes' ? 'custom:pshermes' : 'pshermes', CHAT_ROW: '-chat', grouped, localPickerEntry, siwcName,
+    nativeRowFor, grouped, localPickerEntry, siwcName,
     allowedEfforts: () => ['off'],
     createPiRuntime: () => ({ dispose() {}, start: async () => {} }),
     readinessOf: signedIn, orUndefined, isAbsolute, referencedChatgptProviders,
@@ -212,19 +213,23 @@ test('a new Hermes view asks the catalog for the row before falling back', async
 // endpoints: an API-key model that only offers Responses must not be sent to the Chat row.
 test('the hermes picker picks the provider row each live model actually speaks', async t => {
   const { directory } = await fixture(t)
-  const calls = []
+  let hermes
   await start(t, directory, {
     openMappings: async () => ({ entries: () => [], views: () => [], close() {} }),
     createHermesLocalModels: () => ({ read: async () => [
       { id: 'work/responses-only', endpoints: ['/v1/responses'] },
       { id: 'work/chat-only', endpoints: ['/v1/chat/completions'] },
     ] }),
-    // The Hermes install runs first; the Pi closure needs a session service this harness omits.
-    installConversations: async (_ctx, _config, deps) => { if (!calls.length) calls.push(await deps.getSessionCatalog('view', true)); return { release() {} } },
+    installConversations: async (_ctx, _config, deps) => {
+      if (deps.nativeProviderFor) hermes = deps
+      return { release() {} }
+    },
   })
-  const native = model => calls[0].find(entry => entry.model === model)?.nativeProvider
-  assert.equal(native('work/responses-only'), 'custom:pshermes')
-  assert.equal(native('work/chat-only'), 'custom:pshermes-chat')
+  const picker = await hermes.getSessionCatalog('view', true)
+  for (const [model, expected] of [['work/responses-only', 'custom:pshermes'], ['work/chat-only', 'custom:pshermes-chat']]) {
+    assert.equal(picker.find(entry => entry.model === model)?.nativeProvider, expected)
+    assert.equal(await hermes.nativeProviderFor(model), expected)
+  }
 })
 
 // A hold refuses streams, not credential resolution. A mixed mount mid-drift therefore still answers
