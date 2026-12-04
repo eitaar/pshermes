@@ -45,6 +45,8 @@ async function start(t, directory, overrides = {}, config = {}, services = {}) {
     // The loopback route is reachable as soon as the registry declares it; its HTTP surface has its
     // own tests, so the installed-startup harness only has to let the mount continue.
     installProviderHostRoutes() {},
+    // The Host-served loopback has its own tests; this harness only has to let the mount continue.
+    installLocalProvider: async () => ({ state: 'listening' }),
     registerHermesModelRoutes: async () => {},
     shareBackend: () => ({ dispose() {} }), startBackend() {}, discoverBackend() {}, connectGateway() {},
     installDashboardService() {}, installConversations: async () => ({ release() {} }),

@@ -443,7 +443,8 @@ window.__ModuleLoader__.load({
             // The setup route's refusals are already fixed, owner-facing copies (sign-in, defect,
             // busy), and so is a seam refusal of the apply route (another profile's plan, a
             // namespace edited since it was read); the retry stays available either way.
-            const verbatim = typeof result.error === 'string' && response.status === 409 && (path === 'setup/publish' || result.refused)
+            const verbatim = typeof result.error === 'string' && response.status === 409
+              && (path === 'setup/publish' || path === 'setup/initialize' || result.refused)
             message = accessError(response.status)
             if (!message) {
               if (result.committed) message = '変更の一部が保存された可能性があります。状態を確認してから再試行してください\n保存結果: 変更あり'
@@ -499,10 +500,15 @@ window.__ModuleLoader__.load({
       if (loadError) {
         actionCards.push({ title: '状態を取得できません', body: '再読み込みしてから操作してください。' })
       } else if (state?.ready?.state === 'uninitialized') {
-        actionCards.push({ title: publishedBeforeRestart ? '設定を公開しました' : '設定がまだ公開されていません',
+        // The store precedes its publication: until a registry exists there is nothing to generate
+        // a native configuration from, and the dashboard is the only surface that can create one.
+        const stored = !!state.registryValid
+        actionCards.push({ title: publishedBeforeRestart ? '設定を公開しました'
+            : stored ? '設定がまだ公開されていません' : '設定がまだありません',
           body: publishedBeforeRestart ? 'まず Host を再起動してください'
-            : '生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。',
-          action: ['設定を生成して適用', () => mutate('setup/publish', {})] })
+            : stored ? '生成して適用すると、dsh・Pi・Hermes のネイティブ設定ファイルが公開されます。dsh への反映には Host の再起動が必要です。'
+            : 'レジストリと推論キーを作成します。作成後に設定を公開し、Host を再起動すると会話を開始できます。',
+          action: stored ? ['設定を生成して適用', () => mutate('setup/publish', {})] : ['設定を作成', () => mutate('setup/initialize', {})] })
       } else if (state?.ready?.state === 'stale') {
         actionCards.push({ title: '設定を再公開してください',
           body: '公開済みの設定がレジストリと一致していません（ドリフト）。生成して適用すると、現在のレジストリの内容で再公開されます。',
@@ -511,7 +517,13 @@ window.__ModuleLoader__.load({
         actionCards.push({ title: '保留中の変更があります',
           body: '設定を適用します。', action: ['適用', () => mutate('apply', {})] })
       }
-      if (signedOut && state?.usesChatgpt) {
+      if (state?.localProvider?.state === 'failed') {
+        actionCards.push({ title: 'ローカルプロバイダを起動できません',
+          body: state.localProvider.reason === 'port-in-use'
+            ? 'このポートは他のプログラムが使用しています。そのプログラムを停止して Host を再起動してください。'
+            : '接続設定を読み込めませんでした。models.yml と .env を確認して Host を再起動してください。' })
+      }
+      if (signedOut && (state?.usesChatgpt || (state?.ready?.state === 'uninitialized' && !state?.registryValid))) {
         actionCards.push({ title: 'ChatGPT にログインしてください',
           body: chooseAccount ? '詳細の認証欄から、ログインするアカウントを選べます。'
             : 'ChatGPT セッションを作成するには、ダッシュボードでログインしてください。Host と同じマシンのブラウザで実行します（リモート WebUI 非対応）。',

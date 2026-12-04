@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path'
 import { startBackend, discoverBackend } from './backend.js'
 import { createApplyEngine } from './apply-engine.js'
 import { installProviderHostRoutes } from './local-provider-host.js'
+import { installLocalProvider } from './local-provider.js'
 import { createHermesLocalModels } from './hermes-local-models.js'
 import { installDashboardService } from './dashboard-service.js'
 import { connectGateway } from './gateway.js'
@@ -93,6 +94,8 @@ export async function apply(ctx, initialConfig = {}) {
   // so an unset value means "the loopback this registry declares" rather than "the cutover failed".
   const { localProviderDirectory: configuredProviderDirectory } = initialConfig
   const localProviderDirectory = configuredProviderDirectory ?? localDsh?.directory
+  // The Host serves that loopback itself, so a fresh profile needs no second terminal.
+  const localProvider = await installLocalProvider(ctx, { plan: prepared, external: configuredProviderDirectory })
   // Hermes has no per-child channel; its live listing is provider-scoped and verified once, then
   // shared by every owned view. The inference key is the same local key the projection publishes.
   const hermesLocal = createHermesLocalModels({ directory: localDsh?.directory,
@@ -106,7 +109,7 @@ export async function apply(ctx, initialConfig = {}) {
   if (readiness.state !== 'active' && readiness.state !== 'stale') {
     // Sign-in and initialization start here, so the dashboard is the one service
     // that exists before a configuration is applied; model routes and admissions wait for it.
-    installDashboardService(ctx, { directory: registryDirectory, ready, liveLocations, localProviderDirectory })
+    installDashboardService(ctx, { directory: registryDirectory, ready, liveLocations, localProviderDirectory, localProvider })
     return
   }
   // Declared before any listener consults it: a stream or apply arriving mid-mount must read
@@ -167,7 +170,7 @@ export async function apply(ctx, initialConfig = {}) {
       } catch { return false }
     } } })
   ctx.provide('pshermesApplyEngine', applyEngine)
-  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, liveLocations, localProviderDirectory })
+  installDashboardService(ctx, { directory: registryDirectory, applyEngine, ready, liveLocations, localProviderDirectory, localProvider })
   // The managed route uses a native provider row in the user's own home and ambient environment.
   const deps = { startBackend: backend.start, discoverBackend: backend.start, connectGateway, mappings, applyEngine, inheritedPending: inheritedHermes }
   const handles = new Map()
