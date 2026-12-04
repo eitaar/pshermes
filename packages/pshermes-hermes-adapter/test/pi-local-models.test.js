@@ -6,9 +6,10 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { piChildArgs } from '../src/pi-rpc.js'
+import { createConfigurationSnapshot } from '../src/configuration-snapshot.js'
 import * as localModels from '@pshermes/provider/local-model-capabilities'
 
-test('the Host supplies declared capabilities over the catalog channel', async t => {
+test('the catalog channel applies and clears the Host’s declared capabilities', async t => {
   const server = createServer((_request, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify({ data: [{ id: 'con/b', supported_endpoints: ['/v1/chat/completions'] },
@@ -37,21 +38,32 @@ test('the Host supplies declared capabilities over the catalog channel', async t
   await install(pi)
   // 'con/b' is the published default: it always has a bootstrap row, so the declaration has to
   // overlay that row instead of standing in for it.
-  await events.session_start({}, { modelRegistry: { getProvider: () => ({ baseUrl, getModels: () => [{ id: 'con/b' }] }),
+  await events.session_start({}, { modelRegistry: { getProvider: () => ({ baseUrl, getModels: () => [{ id: 'con/b', contextWindow: 64000 }] }),
     refresh: async () => ({}), getAvailable: () => [] } })
   t.after(() => events.session_shutdown?.())
   assert.ok(listener, 'the extension has to answer the catalog channel')
-  // The child never sees the plan, so the declaration arrives with the request.
-  listener({ type: 'pshermes/pi-models', id: 'one', refresh: false,
-    capabilities: { 'con/b': { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 },
-      'con/c': { contextWindow: 32000 } } })
-  const models = await refresh({ allowNetwork: true, baseUrl, credential: { type: 'api_key', key: 'k' },
-    signal: AbortSignal.timeout(2000) })
+  const prepared = { registry: { providers: {}, runtimes: { pi: {} } }, environments: {}, entries: { pi: [
+    { model: 'con/b', capabilities: { input: ['text', 'image'], contextWindow: 200000, maxTokens: 8192 } },
+    { model: 'con/c', capabilities: { contextWindow: 32000 } },
+  ] } }
+  const snapshot = createConfigurationSnapshot(prepared)
+  const readCatalog = async id => {
+    // JSON IPC omits undefined keys; the child must receive an explicit empty map to clear overrides.
+    await listener(JSON.parse(JSON.stringify({ type: 'pshermes/pi-models', id, refresh: false,
+      capabilities: snapshot.current.capabilitiesFor('pi') })))
+    return refresh({ allowNetwork: true, baseUrl, credential: { type: 'api_key', key: 'k' }, signal: AbortSignal.timeout(2000) })
+  }
+  const models = await readCatalog('one')
   const declared = models.find(model => model.id === 'con/b')
   assert.deepEqual(declared.input, ['text', 'image'], 'the default keeps its declared modalities')
   assert.equal(declared.contextWindow, 200000)
   assert.equal(declared.maxTokens, 8192)
   assert.equal(models.find(model => model.id === 'con/c').contextWindow, 32000, 'a model with no row still reads its declaration')
+
+  snapshot.swap({ ...prepared, entries: { pi: [] } })
+  const cleared = await readCatalog('two')
+  assert.equal(cleared.find(model => model.id === 'con/b').contextWindow, 64000)
+  assert.equal(cleared.find(model => model.id === 'con/c').contextWindow, 128000)
 })
 
 test('the catalog channel reports the plan flag a catalog-only install relies on', async t => {

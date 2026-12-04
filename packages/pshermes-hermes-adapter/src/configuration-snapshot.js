@@ -11,7 +11,7 @@ export function createConfigurationSnapshot(initial) {
     catalogFor: harness => entryCatalog(prepared?.entries[harness], harness),
     capabilitiesFor(harness) {
       const declared = (prepared?.entries[harness] ?? []).filter(entry => entry.capabilities !== undefined)
-      return declared.length ? Object.fromEntries(declared.map(entry => [entry.model, entry.capabilities])) : undefined
+      return Object.fromEntries(declared.map(entry => [entry.model, entry.capabilities]))
     },
     defaultEntryFor(harness) {
       // A loopback install serves every model under its catalog id, which is the name the projected

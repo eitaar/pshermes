@@ -282,11 +282,9 @@ export async function apply(ctx, initialConfig = {}) {
       const selected = snapshot.current.entriesFor('pi')?.find(entry => entry.model === route?.model
         && (snapshot.current.local || entry.provider === route?.provider))
       const piOptions = { ...options, modelRoute: route, efforts: allowedEfforts(selected, 'pi'),
-        // Declared capabilities travel to the child with every catalog read: its own rows name only
-        // the default model, so nothing else can tell it what a declared model accepts.
+        // An empty map tells the live child to clear its previous overrides.
         get pi() {
-          const capabilities = snapshot.current.capabilitiesFor('pi')
-          return capabilities === undefined ? config.pi : { ...config.pi, capabilities }
+          return { ...config.pi, capabilities: snapshot.current.capabilitiesFor('pi') }
         },
       }
       const handle = await mountAgent(ctx, piOptions,
