@@ -40,10 +40,11 @@ A local `git+file://` address installs the committed tree at the address you nam
 unpublished change is verified; commit first or append `#<commit>`. On Windows the address needs
 three slashes, for example
 `dsh plugin --profile web add "git+file:///C:/Users/you/src/pshermes"`. Once the repository is public
-the same command takes the repository address:
+the same command takes the repository address. Pin `#develop` until the bundle reaches the default
+branch; a ref without it installs nothing that mounts:
 
 ```sh
-dsh plugin --profile web add github:eitaar/pshermes
+dsh plugin --profile web add github:eitaar/pshermes#develop
 ```
 
 Install the repository root only. The bundle ships `@pshermes/provider`, `@pshermes/session` and

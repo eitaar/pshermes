@@ -1,5 +1,34 @@
 # Current implementation status
 
+## A fresh install reaches its first reply from the WebUI (2026-12-04)
+
+The repository root is now an installable dsh bundle, so a profile needs no hand-written file, no
+second terminal and no manual model row. Two changes made that true; both are on `develop` and
+verified on dsh 0.2.2-rc.5.
+
+- **One bundle.** `dsh plugin --profile web add <git address>` records `@pshermes/pshermes`, which
+  mounts the `pshermes-session` row then the `pshermes-hermes-adapter` row and ships the three
+  packages as source. The adapter's `@pshermes/provider` dependency is a local path, not the
+  unpublished registry version (`cd4ef7f`).
+- **The dashboard creates its own store.** `setup/initialize` writes `models.yml` for the account
+  already signed in — the loopback row, that account as the `chatgpt` provider, and the plan's first
+  chat model as every harness default — plus one generated `LOCAL_INFERENCE` key. The Host then
+  serves that loopback itself on the declared port (`packages/pshermes/src/serve.js`, shared with
+  the CLI). Publication stays an explicit step, and dsh still adopts it on the next Host start.
+
+A registry also exposed a boot defect, now fixed: dsh's own configuration editor waits for the
+profile the plugin is mounting, so seeding `agent-default-model` during the mount left the Host
+with a bound port and no printed URL. The seed runs past the mount, and the loopback's first
+catalog read is bounded in the background.
+
+Measured live on a disposable profile: install, real ChatGPT sign-in, initialize, publish, restart
+printing its URL in 16 s, the real SIWC catalog on the loopback, and one reply turn in the WebUI
+(`Reply with exactly: pong` → `pong`, 4 s). [Verification record](verification/2026-12-04-first-run-webui.md).
+
+What this does not establish: installing from `github:eitaar/pshermes` in a public, unauthenticated
+environment. The same install was verified through a GitHub ref with the local credentials and
+from a local Git path; the public path is untested until the repository is public.
+
 ## ADR-0147 complete: the harnesses read the loopback row (2026-11-26)
 
 [ADR-0147](adr/0147-retire-native-model-distribution-and-the-direct-siwc-bridge.md) is
