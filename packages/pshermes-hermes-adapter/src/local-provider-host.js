@@ -58,6 +58,17 @@ export function installProviderHostRoutes(ctx, directory, localDsh, dshEntry) {
   if (localDsh) return installLocalModels(ctx, localDsh, dshEntry)
 }
 
+/**
+ * Kick the loopback's first catalog read instead of awaiting it.
+ *
+ * That read reaches an upstream, and an account whose provider cannot be reached holds it for as
+ * long as its own budget allows. The mount that prints the Host's address must not wait for SIWC:
+ * the picker's next open retries, so a slow first listing is a later fact, not a boot condition.
+ */
+export function refreshInBackground(refresh, log) {
+  refresh(AbortSignal.timeout(15000)).catch(() => log?.('Local pshermes model list unavailable'))
+}
+
 async function installLocalModels(ctx, source, dshEntry) {
   const refresh = await registerLocalSender(ctx, source, (signal, headers) =>
     readLocalModels(source.directory, source.inferenceKey, signal, headers), dshEntry)
@@ -71,5 +82,5 @@ async function installLocalModels(ctx, source, dshEntry) {
     },
   }), 'pshermes-provider.models')
   // A stopped provider leaves just this route empty. The next picker open retries.
-  await refresh().catch(() => ctx.logger?.warn?.('Local pshermes model list unavailable'))
+  refreshInBackground(refresh, message => ctx.logger?.warn?.(message))
 }

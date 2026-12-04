@@ -74,6 +74,16 @@ publish step (the Setup tab on an uninitialized/stale mount, or the Overview's A
 are pending), never by hand. dsh's profile patch is not projected: pshermes writes nothing into it,
 and dsh keeps the default model you choose in its own picker.
 
+### First run: let the dashboard create the store
+
+A fresh profile needs no hand-written `models.yml`. Sign in from the dashboard first, then press
+**設定を作成**: the plugin writes `models.yml` with the loopback row, your ChatGPT account as its one
+connection, no model rows, and `.env` with one generated inference key. The port it names is the one
+the Host then serves. Press **設定を適用** to publish the native files, restart the Host, and pick a
+model from the live catalog. `models.yml` remains the place for API-key connections, capability
+overrides and different native locations — edit it there and publish again, or add an API-key
+connection from the Overview.
+
 There is no model-to-harness routing table. A harness carries every model whose
 `native.<harness>` mapping enables it, and `defaults.<harness>` names the model a new conversation
 starts on:
@@ -113,6 +123,13 @@ surface for account operations.
 Then publish from the dashboard's Setup tab: its publish checks the projection and
 validates installed Pi/dsh schemas before writing anything. Restart the Host so dsh
 adopts the published generation.
+
+The plugin also serves the Local Provider itself, on the loopback port `models.yml` declares, so
+no second terminal and no `provider.yml` are involved: the connections are the registry's providers
+— a `auth: chatgpt` provider becomes the SIWC connection bound to the account you just signed into,
+an API-key provider brings its adjacent `.env` value. If the port is already in use the dashboard
+says so and the rest of the panel stays usable. Keep an external provider by setting the plugin
+row's `localProviderDirectory`; that provider is then left alone.
 
 ## 5. Start dsh
 

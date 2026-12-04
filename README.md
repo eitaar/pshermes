@@ -70,6 +70,10 @@ dsh web --profile web
 Opening the WebUI, the sidebar's `pshermes` panel shows a **Setup** tab when nothing
 is published yet. Edit the local configuration files, then sign in and publish from the dashboard:
 
+0. **Let the dashboard create the store (fresh install).** With no `models.yml` yet, sign in
+   and press **設定を作成**. The plugin writes `models.yml` and `.env` for you: the loopback row,
+   your ChatGPT account as its one connection, no model rows, and one generated inference key.
+   Skip this step if you already have a `models.yml` — see the next step.
 1. **Add your models.** Use the [template](docs/examples/central-models.yml) to write
    `models.yml` in the folder above, with your provider URLs, model IDs, capabilities
    and native configuration paths. Choose an available default for each harness with
@@ -85,7 +89,9 @@ is published yet. Edit the local configuration files, then sign in and publish f
    **Generate and apply configuration**. pshermes validates the plan against the native
    schemas, writes each harness's files, and raises the per-runtime pending holds.
 4. **Restart the Host, then apply the runtimes.** dsh adopts the published generation only
-   at startup, so restart `dsh web` after publishing. After the restart the Setup tab is gone
+   at startup, so restart `dsh web` after publishing. The plugin itself serves the Local Provider
+   on the loopback port `models.yml` declares, so nothing else needs starting: no second terminal and
+   no `provider.yml`. After the restart the Setup tab is gone
    and the Overview and Runtimes tabs remain. Pi and Hermes keep a
    pending hold until their own runtime picks the files up: in **Runtimes**, press **Apply** —
    Hermes restarts and Pi applies at next spawn, and each hold badge disappears when its

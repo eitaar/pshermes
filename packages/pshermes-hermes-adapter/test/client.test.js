@@ -1172,3 +1172,42 @@ test('dashboard Overview offers Apply for pending settings but not for healthy o
   const active = await dashboardHarness(t, async () => Response.json({ ...overview(), ready: { state: 'active' }, pending: { hermes: 'none', pi: 'none', dsh: 'none' } }))
   assert.equal(applyButton(active.render()), undefined, 'nothing to apply')
 })
+
+// A fresh install has no registry at all, so the first action creates the store before anything
+// can be generated from it.
+const storelessOverview = () => ({ ...overview(), registryValid: false, incomplete: undefined, ready: { state: 'uninitialized' } })
+test('dashboard creates the missing store before offering a publish', async t => {
+  const created = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
+    ? Response.json({ ok: true, hostRestartRequired: true })
+    : Response.json(storelessOverview()))
+  const text = textOf(created.render())
+  assert.match(text, /設定がまだありません/)
+  assert.equal(nodes(created.render()).some(n => n.type === 'button' && textOf(n) === '設定を生成して適用'), false,
+    'nothing can be published before a registry exists')
+  await created.click('設定を作成')
+  const call = created.calls.find(entry => entry.url.endsWith('/setup/initialize'))
+  assert.equal(call.options.method, 'POST')
+  assert.deepEqual(call.body, {})
+  assert.equal(created.calls.filter(entry => entry.url.endsWith('/setup/publish')).length, 0)
+
+  // The store creation's refusal is an owner-facing copy, never the generic busy text.
+  const refused = await dashboardHarness(t, async (url, options) => options?.method === 'POST'
+    ? Response.json({ error: 'A configuration already exists here; reload the dashboard to see it.' }, { status: 409 })
+    : Response.json(storelessOverview()))
+  await refused.click('設定を作成')
+  assert.ok(nodes(refused.render()).filter(n => n.props?.role === 'alert')
+    .some(alert => /A configuration already exists here/.test(textOf(alert))))
+})
+
+test('dashboard reports a loopback that could not start without hiding the rest of the state', async t => {
+  for (const [reason, copy] of [['port-in-use', /このポートは他のプログラムが使用しています/],
+    ['connections-invalid', /接続設定を読み込めませんでした/]]) {
+    const h = await dashboardHarness(t, async () => Response.json({ ...overview(), localProvider: { state: 'failed', reason } }))
+    const text = textOf(h.render())
+    assert.match(text, /ローカルプロバイダを起動できません/)
+    assert.match(text, copy)
+    // The registry facts stay rendered: the failure is one card, not a replacement for the panel.
+    assert.match(text, /レジストリ 有効/)
+    h.dispose()
+  }
+})

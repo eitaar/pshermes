@@ -191,6 +191,18 @@ function ownedPaths(value) {
   return value
 }
 
+/**
+ * The connections a Host-served loopback serves, derived from the registry rather than declared in
+ * a second file: every provider's base URL, plus the credential only its adjacent `.env` holds.
+ */
+function loopbackConnections(providers, secrets) {
+  return Object.fromEntries(Object.entries(providers).filter(([id]) => id !== LOOPBACK_PROVIDER)
+    .map(([id, provider]) => [id, provider.auth === 'chatgpt'
+      ? { id, baseUrl: provider.baseUrl, auth: 'siwc' }
+      // The relay appends the route to this base, so the registry's trailing slash cannot stay.
+      : { id, baseUrl: provider.baseUrl.replace(/\/$/, ''), auth: 'api-key', apiKey: secrets[provider.apiKeyEnv] }]))
+}
+
 /** Read-only diagnostics; a missing key is reported by name, never supplied to a runtime. */
 export async function inspectRegistry(directory) {
   try {
@@ -282,8 +294,11 @@ export async function prepareModelConfiguration(requested) {
         + 'so declare providers.pshermes = { baseUrl: "http://127.0.0.1:<port>/v1", api: "openai-responses", apiKeyEnv: "LOCAL_INFERENCE" }')
     }
     // The loopback listener reads the same registry directory this Host resolved, so its location is
-    // the configuration directory itself rather than a value projected into dsh's patch.
-    localDsh = { directory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv] }
+    // the configuration directory itself rather than a value projected into dsh's patch. Its
+    // connections are the registry's own providers, which is what makes a separate provider config
+    // unnecessary: the Host serves exactly what it published.
+    localDsh = { directory, entries: localEntries, inferenceKey: secrets[localProvider.apiKeyEnv],
+      port: Number(new URL(localProvider.baseUrl).port), connections: loopbackConnections(registry.providers, secrets) }
     // A loopback install serves every model through its one row, under the catalog's offering id.
     // A declaration adds capabilities and efforts only, so its upstream identity must not reach a
     // catalog, a picker or a route: each of them would offer a model nothing here can run.

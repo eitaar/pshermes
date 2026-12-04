@@ -11,12 +11,16 @@
     ".": "./src/index.js",
     "./central-auth": "./src/central-auth.js",
     "./central-auth-store": "./src/central-auth-store.js",
+    "./config": "./src/config.js",
     "./control-file": "./src/control-file.js",
     "./local-model-capabilities": "./src/local-model-capabilities.js",
     "./model-discovery": "./src/model-discovery.js",
     "./model-id": "./src/model-id.js",
     "./private-file": "./src/private-file.js",
+    "./saved-connections": "./src/saved-connections.js",
+    "./serve": "./src/serve.js",
     "./siwc-auth-provider": "./src/siwc-auth-provider.js",
+    "./siwc-bridge": "./src/siwc-bridge.js",
     "./package.json": "./package.json"
   },
   "files": [
