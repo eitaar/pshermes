@@ -20,7 +20,7 @@ pshermesはdsh WebUIからHermesやPiも使えるようにするプラグイン�
 
 ## インストール
 
-すでに使っているdsh WebUIに、2つのプラグインを追加します。
+すでに使っているdsh WebUIに、1つのバンドルとして追加します。
 先に次の環境を用意してください。
 
 - Node.js：22.x系の22.19以降、または24以降。
@@ -31,27 +31,26 @@ pshermesはdsh WebUIからHermesやPiも使えるようにするプラグイン�
 
 [Windowsでの導入記録（英語）](docs/verification/2026-11-12-ordinary-install.md)では、npmでインストールしたdsh `0.2.2-rc.1`を使っています。
 
-このリポジトリのルートで、まず配布用のパッケージを作ります。
+このリポジトリのルートが、そのままインストールできるdshバンドルです。Gitのアドレスを指定してプロファイルに追加します。
+プロファイルのファイルを手で編集する必要はありません。
 
 ```sh
-npm pack ./packages/pshermes-session ./packages/pshermes-hermes-adapter
+dsh plugin --profile web add "git+file:///path/to/pshermes"
 ```
 
-続いて、できあがった2つのファイルをdshのプロファイルにインストールします。
-以下はPowerShellで`web`プロファイルを使う例です。
+`git+file://`は手元のコミット済みツリーを指すため、未公開の変更を確認できます（未コミットの変更は入らないため、先にコミットするか`#<commit>`を付けます）。
+Windowsではスラッシュ3つの絶対パス`git+file:///C:/Users/you/src/pshermes`を指定します。
+リポジトリを公開した後は、同じコマンドでリポジトリのアドレスを指定できます。
 
-```powershell
-$pshermesDshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME ".dsh" }
-$pshermesProfile = Join-Path $pshermesDshHome "profiles/web"
-npm install --prefix "$pshermesProfile" ./pshermes-session-0.0.1.tgz ./pshermes-hermes-adapter-0.0.1.tgz
+```sh
+dsh plugin --profile web add github:eitaar/pshermes
 ```
 
-プロファイルの`package.json`を開き、`dsh.profile.bundles`の末尾に`@pshermes/session`、`@pshermes/hermes-adapter`の順で追加してください。
-もともとある項目は残します。
-`session`を先に読み込む必要があり、アダプタだけでは起動できません。
-初回の公開には、対象プロファイルの`cordis.patch.yml`に有効な`pshermes-hermes-adapter`行が必要です
-（[プラグイン行の取り付け](docs/install.md#2-mount-the-plugin-rows)を参照。
-bundleへの追加だけではこの行は作られません）。
+インストールするのはリポジトリのルートだけです。
+バンドルは`@pshermes/provider`、`@pshermes/session`、`@pshermes/hermes-adapter`をソースのまま同梱し、
+`session`の行、続いてアダプタの行を追加します（[バンドルのインストール](docs/install.md#1-install-the-bundle)を参照）。
+`packages/`以下のパッケージだけを個別にインストールすると行は追加できますが、
+アダプタはルートが同梱するproviderとsessionがないと起動しません。
 
 ## 設定と起動
 

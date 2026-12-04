@@ -8,38 +8,55 @@ pshermes is a dsh plugin. It gives the dsh WebUI three things:
 
 Nothing else is required: no launcher, no second dsh installation, no ownership store.
 
-## 1. Install the package
+## 1. Install the bundle
 
-From the repository:
+The repository root is the installable dsh bundle. Install it into the profile you use, naming an
+absolute Git address:
 
 ```text
-npm --prefix packages/pshermes-session pack
-npm --prefix packages/pshermes-hermes-adapter pack
-npm install --prefix <profile-dir> path/to/pshermes-session-0.0.1.tgz path/to/pshermes-hermes-adapter-0.0.1.tgz
-```text
-
-Both packages are needed: `@pshermes/session` inserts the harness-selector seat and
-`@pshermes/hermes-adapter` patches it. Installing the adapter alone fails composition with
-`patch: entry "pshermes-session" not found`.
-
-The tarballs have no runtime peer on dsh itself; they depend on `openid-client` and `yaml` only.
-
-## 2. Mount the plugin rows
-
-Both packages ship `dsh-layer.yml`, listed under the `dsh.bundle.patch` field. Add them to the
-profile's bundle list, session first:
-
-```json
-"dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
-  "@pshermes/session", "@pshermes/hermes-adapter"] } }
+dsh plugin --profile <profile> add "git+file:///abs/path/to/pshermes"
 ```
 
-If your profile uses an explicit patch file, copy the rows into it:
+dsh records the bundle in that profile's `dsh.profile.bundles` and applies its layers in order:
+`packages/pshermes-session/dsh-layer.yml` inserts the harness-selector row, then
+`packages/pshermes-hermes-adapter/dsh-layer.yml` inserts the adapter row and disables the stock
+brand seat, which hosts the harness menu. The session row must exist first; the adapter cannot
+start on its own.
 
-- `pshermes-session` — the harness selector seat; it publishes a conversation only when a
-  caller names one, so no session id and no working directory is configured here
-- `pshermes-hermes-adapter` — the plugin itself
-- the isolate and insert rows in the file, unchanged
+The bundle ships `@pshermes/provider`, `@pshermes/session` and `@pshermes/hermes-adapter` as source,
+so a Git install builds nothing and runs no prepare step. A local `git+file://` address verifies an
+unpublished change, but installs the committed tree: commit first or append `#<commit>`. On Windows
+the address needs three slashes, `git+file:///C:/Users/you/src/pshermes`. Once the repository is
+public the same command takes its address:
+
+```text
+dsh plugin --profile <profile> add github:eitaar/pshermes
+```
+
+### Replacing a split install, and upgrading
+
+A profile that still lists `@pshermes/session` or `@pshermes/hermes-adapter` as its own bundles
+composes duplicate rows. Remove them once:
+
+```text
+dsh plugin --profile <profile> remove @pshermes/session @pshermes/hermes-adapter
+```
+
+Re-running `add` at an address that is already installed does not upgrade it. Use `update`:
+
+```text
+dsh plugin --profile <profile> update @pshermes/pshermes
+```
+
+## 2. Verify the composition
+
+```text
+dsh --profile <profile> --dump-config
+```
+
+The composed config ends with the `@pshermes/pshermes` layer holding the `pshermes-session` row and
+then the `pshermes-hermes-adapter` row. In a `web` profile the same layer also reports the brand
+row as patched, so no profile file, bundle list or mounted row needs an edit by hand.
 
 ## 3. Choose a configuration directory
 

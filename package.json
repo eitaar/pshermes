@@ -1,0 +1,40 @@
+{
+  "name": "@pshermes/pshermes",
+  "version": "0.0.1",
+  "description": "pshermes: use dsh, Pi and Hermes from the dsh WebUI, route by model, share one managed ChatGPT credential",
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "^1.14.0",
+    "@pshermes/hermes-adapter": "file:packages/pshermes-hermes-adapter",
+    "@pshermes/provider": "file:packages/pshermes",
+    "@pshermes/session": "file:packages/pshermes-session",
+    "hono": "^4.13.13",
+    "openid-client": "6.8.8",
+    "yaml": "^2.8.1"
+  },
+  "scripts": {
+    "test": "node --test test/packaging.test.js"
+  },
+  "files": [
+    "packages/pshermes/package.json",
+    "packages/pshermes/src",
+    "packages/pshermes-session/package.json",
+    "packages/pshermes-session/dsh-layer.yml",
+    "packages/pshermes-session/src",
+    "packages/pshermes-hermes-adapter/package.json",
+    "packages/pshermes-hermes-adapter/dsh-layer.yml",
+    "packages/pshermes-hermes-adapter/assets",
+    "packages/pshermes-hermes-adapter/src"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "packages/pshermes-session/dsh-layer.yml",
+        "packages/pshermes-hermes-adapter/dsh-layer.yml"
+      ]
+    }
+  }
+}
